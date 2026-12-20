@@ -6,7 +6,7 @@ First check whether hived is available, as `${CLAUDE_PLUGIN_ROOT}/docs/component
 
 1. Find the most relevant doc link. Decide `about`: `hive` if it's about hive itself (a hive command, agent, hook or file format misbehaving or unclear); otherwise `project`.
 2. Record it:
-   - **With hived:** call `ask(question, task?)`. Put the doc link at the end of the question text (`… (context: docs/x.md#y)`), and start it with `About hive:` when `about` is `hive`, since `ask` takes neither. Pass `task` only when the question blocks that task: hived moves the task to `needs-you` until it's answered. Report the `Q<n>` it returns.
+   - **With hived:** call `ask(question, task?, about, context)`, with the doc link as `context`. Pass `task` only when the question blocks that task: hived moves the task to `needs-you` until it's answered. Report the `Q<n>` it returns.
    - **Without hived:** read `.hive/questions.md` (create it with a `# Open questions` heading if missing). Format: `${CLAUDE_PLUGIN_ROOT}/docs/components/roundup.md#questions-file-format-hivequestionsmd`. Add the question as the next `Q<n>` with `status: open`, `about`, today's date and the link. Then run `${CLAUDE_PLUGIN_ROOT}/scripts/event.sh` `question.open '{"id":"Q<n>","text":"<the question>"}'`.
 3. If the docs already answer it, say so with the link, and ask whether to mark it answered.
 

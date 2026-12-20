@@ -10,4 +10,7 @@ description: Review the current branch with the hive reviewer and tester agents,
    `rm -f "$(git rev-parse --absolute-git-dir)/hive-agents-running"`
    Do this on every path out of the review, including errors or the user stopping it.
 5. Merge their findings, remove duplicates, and sort by severity. For each, run `${CLAUDE_PLUGIN_ROOT}/scripts/event.sh` `review.finding '{"severity":"<s>","file":"<path>","summary":"<one line>"}'`.
-6. Present them and ask which to fix. After fixing, the stop gate re-runs automatically.
+6. **Move the task** (with hived, and only if it's in `review`; without hived, leave the board as it is). Findings are blocking when they're `critical` or `high`, or a tester test fails.
+   - Blocking findings: `move_task(id, "building", "review")`, and list the blocking findings for the next build.
+   - None: `move_task(id, "needs-you", "merge")`; if `hive.toml`'s `[workflow] needs_you` is `failures` or `manual-checks` (the project doesn't ask for merges), `move_task(id, "done", "review clean")` instead.
+7. Present the findings and ask which to fix. After fixing, the stop gate re-runs automatically; a task sent back to `building` goes through `/hive:build`'s moves again.
