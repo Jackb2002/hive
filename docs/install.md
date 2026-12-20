@@ -31,7 +31,7 @@ The [panel mod](components/panel-mod.md) is a second plugin in the same marketpl
 ```bash
 claude plugin install hive-panel@hive-local --scope local
 ```
-It loads in the next session opened on that folder; `/hive-board` opens the pane.
+It loads in the next session opened on that folder (or after `/reload-plugins`); `/hive-board` opens the pane. Its actions need a hived with the v2 write routes, which reads its token from `~/.hive/token` (created by hived on first start). After `marketplace.json` or the mod changes, run `claude plugin marketplace update hive-local` first.
 
 ## Per project
 Add `.hive/events.jsonl` to the project's `.gitignore`: it's a local log ([events](events.md)).

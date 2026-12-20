@@ -46,7 +46,7 @@ All bodies JSON. Errors `{"error": "<message>"}`: `400` bad input or bad move, `
 | R0 | Desktop app research | What a desktop-app mod can do for hive, and a plan for W3 | `docs/research/**` (new), scratch folders |
 | W1 | hived actions | Host check, token, write routes, events route, settings read/write, presets, migration 0003 | `hived/src/http.rs`, new `hived/src/settings.rs`, new `hived/src/store/actions.rs`, `store/mod.rs`, `store/state.rs`, `event.rs`, `db.rs`, `migrations/0003_*`, `hived/tests/http_*`, `hived/tests/settings_*` |
 | W2 | Dashboard | Buttons on needs-you items and cards (tick, answer, approve, send back, release), settings screen with presets, role on cards | `hived/assets/**` |
-| W3 | App integration | Built from R0's plan | `mod/hive-panel/**` (and whatever R0 proposes) |
+| W3 | App integration | Built from [R0's brief](research/w3-brief.md): hive-panel 0.2 with the live board pane, needs-you actions, organiser band and buttons, toasts, status line, commands | `mod/hive-panel/**`, `docs/components/panel-mod.md` |
 | W4 | Merge and retro | `/hive:merge`, `/hive:retro` | `skills/merge/**`, `skills/retro/**` |
 | W5 | Organiser | `/hive:organise`, child-brief form in `/hive:handover`, organiser doc | `skills/organise/**`, `skills/handover/**`, `docs/components/organiser.md`, `docs/components/handover.md` |
 | W6 | Roles | `role:` on the board and in hived, four new agents, `/hive:build` and `/hive:plan` picking agents by role and level from `[roles]` | `agents/**`, `hived/src/board.rs`, `hived/src/model.rs`, `migrations/0004_*`, `skills/build/**`, `skills/plan/**`, `hived/tests/roles_*`, `docs/roles.md` |
@@ -56,6 +56,6 @@ R0, W1, W2, W4, W5 and W6 run in parallel; W3 starts after R0. Shared files: `st
 **Live system:** kiln runs on hived throughout. Tests use `HIVE_DB`, `HIVE_PORT` and temp folders; never `~/.hive`, port 7473 or the kiln folder; no `cargo build --release` or `cargo install`.
 
 ## Status
-R0, W1, W2, W4, W5 and W6 are merged on `main` (135 tests). Fixed at merge: migrations ordered `0003` then `0004`; the token side file is unique per call (a race W1's own test caught); `demo.js` is served; `/hive:review` always hands clean tasks to `needs-you` (merge) so `/hive:merge` never misses one; `/hive:build` without hived reports instead of editing the board in a worktree. Desktop-app research: [desktop-app](research/desktop-app.md). Next: W3, from R0's plan.
+R0, W1, W2, W4, W5 and W6 are merged on `main` (135 tests). Fixed at merge: migrations ordered `0003` then `0004`; the token side file is unique per call (a race W1's own test caught); `demo.js` is served; `/hive:review` always hands clean tasks to `needs-you` (merge) so `/hive:merge` never misses one; `/hive:build` without hived reports instead of editing the board in a worktree. Desktop-app research: [desktop-app](research/desktop-app.md). W3 is merged too: in the app, button presses and live updates were seen working; Enter in a text box never reached the mod, so each input has a send button. kiln has hive-panel 0.2 installed.
 
 Open, from the sessions: `TaskView` has no needs-you reason (the organiser reads it from the project's `needs_you` items); `approve_plans` isn't enforced; nothing real has run yet with roles, `/hive:organise` or `/hive:merge`.

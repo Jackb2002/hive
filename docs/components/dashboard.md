@@ -2,7 +2,7 @@
 
 [← plan](../../PLAN.md)
 
-A live control room for each project, served by [hived](hived.md). Open it in the desktop app's browser pane, a normal browser, or the [panel mod](panel-mod.md).
+A live control room for each project, served by [hived](hived.md). Open it in the desktop app's browser pane or a normal browser. Inside the app, the [panel mod](panel-mod.md) covers everything you act on; the dashboard keeps settings, the projects overview and the full event log.
 
 ```
  kiln ▾                                           3 agents active · 2 need you
