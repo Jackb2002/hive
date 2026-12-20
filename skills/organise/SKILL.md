@@ -23,7 +23,7 @@ Report, then offer:
 
 **Approving a plan** (only on the person's yes in this session, to all of the `spec` tasks or the ones they name):
 1. With hived: `move_task(id, "planned", "plan approved")` for each. Once the mirror shows them `planned`, commit it alone (`board: plan approved`).
-2. Without hived: set each one's `status: planned` in `.hive/board.md`, run `${CLAUDE_PLUGIN_ROOT}/scripts/event.sh` `task.stage '{"from":"spec","to":"planned"}' <id>` for each, then commit the board alone (`board: plan approved`).
+2. Without hived: set each one's `status: planned` in `.hive/board.md`, run `${CLAUDE_PLUGIN_ROOT}/scripts/event.sh` `task.stage '{"from":"spec","to":"planned","reason":"plan approved"}' <id>` for each, then commit the board alone (`board: plan approved`).
 3. The rest stay `spec` and stay in the queue.
 
 ## `/hive:organise start T3 T5`

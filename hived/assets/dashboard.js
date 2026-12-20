@@ -233,19 +233,22 @@ async function loadProjects() {
 async function refresh() {
   const name = S.name;
   if (!name || S.mode !== "project") return;
+  // Only the latest refresh may write: an older one finishing late would bring back old state.
+  const seq = (S.refreshSeq = (S.refreshSeq || 0) + 1);
+  const stale = () => name !== S.name || seq !== S.refreshSeq;
   try {
     const st = await getJSON(`/api/projects/${enc(name)}`);
-    if (name !== S.name) return;
+    if (stale()) return;
     // Plan approval is offered only when the project asks for it; hive.toml is read only
     // while some task is in spec.
     const approve = st.tasks.some((t) => t.stage === "spec") && (await approvePlans(name));
-    if (name !== S.name) return;
+    if (stale()) return;
     S.state = st;
     S.approvePlans = approve;
     mergeEvents(st.events, false);
     banner(null);
   } catch (e) {
-    if (name !== S.name) return;
+    if (stale()) return;
     banner(e.status === 404 ? `No project “${name}” in hived.` : `Can't reach hived: ${e.message}`);
   }
   renderProject();
