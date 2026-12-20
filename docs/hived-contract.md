@@ -68,17 +68,18 @@ One `hived --mcp` per session, bound to the project whose `hive.toml` is in its 
 | `answer(id, text)` | `Question` | `UnknownQuestion`, `AlreadyAnswered` | `question.answered` |
 | `roundup()` | `Roundup {counts, ready, open_questions, next_step}` | | |
 
-`TaskView` = the task's fields plus `ready`, `claim {agent, level, branch, session, since}`, `stage_since`, `blocked_reason`. Every tool can also fail with `NoProject` or `Storage`. An error becomes an MCP tool error whose text is the message.
+`TaskView` = the task's fields plus `ready`, `claim {agent, level, branch, session, since}`, `stage_since`, `blocked_reason`. Every tool can also fail with `NoProject` or `Storage`. An error becomes an MCP tool error whose text is the message. Arguments that don't fit a tool's schema also come back as a tool error (not a JSON-RPC `invalid params` error), with text naming the field. Answers are JSON text; there's no structured output yet, because the output types have no schemas.
 
 ## HTTP
-Binds 127.0.0.1:7473 only. Errors are `{"error": "<message>"}`.
+Binds 127.0.0.1 only, port 7473 (`HIVE_PORT` overrides it once H5 wires it, matching the hooks). Errors are `{"error": "<message>"}`.
 
 | Route | Answer |
 |---|---|
-| `GET /` | Dashboard HTML (placeholder for now) |
+| `GET /` | The [dashboard](components/dashboard.md) |
+| `GET /assets/{file}` | The dashboard's CSS and JS. Built into the binary; `HIVED_ASSETS=<dir>` serves them from disk instead, so changes show without rebuilding |
 | `POST /events` | Body: one `Event`. `202 {"id": n}`; `400` when it doesn't parse or validate |
 | `GET /api/projects` | `[ProjectSummary {name, root, agents_active, counts, needs_you}]` |
 | `GET /api/projects/{p}` | `ProjectState {name, root, tasks, agents, needs_you, open_questions, events}` or `404`. `events` = latest 100, oldest first |
-| `GET /api/projects/{p}/stream` | Server-sent events: `id: <event id>`, `data: <Event JSON>`; resumes after `Last-Event-ID` by polling `Store::events_after` (stub for now) |
+| `GET /api/projects/{p}/stream` | Server-sent events: `id: <event id>`, `data: <Event JSON>`; polls `Store::events_after` every 500 ms. Starts after the browser's `Last-Event-ID`, else after `?after=<id>` (a browser can't send `Last-Event-ID` on its first connection), else after the newest event. `404` for an unknown project |
 
-`counts` always has every stage. `needs_you` items: `{reason, task?, question?, detail, since}`, oldest first. The routes read through the `Store` trait; `EmptyStore` stands in until storage lands.
+`counts` always has every stage. `needs_you` items: `{reason, task?, question?, detail, since}`, oldest first. The routes read through the `Store` trait; `SqliteStore` (H1) implements it, and H5 wires it into `main.rs` with `http::bind(port)` and `http::serve(listener, store)`. Known gap: a task's timeline only covers the latest 100 events plus what streams in; a per-task events route can fix that later. Imports of `.hive/events.jsonl` skip events already stored (same in every field), so an event that reached both hived and the file is kept once.

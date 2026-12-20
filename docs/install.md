@@ -35,3 +35,10 @@ It loads in the next session opened on that folder; `/hive-board` opens the pane
 
 ## Per project
 Add `.hive/events.jsonl` to the project's `.gitignore`: it's a local log ([events](events.md)).
+
+## hived (v1)
+The plugin's MCP server needs the `hived` binary. Build and install it once, and again after hived changes:
+```bash
+cargo install --path /Users/jackpersonal/Projects/hive-kiln/hive/hived
+```
+Or set `HIVED` to a binary's path. Details: [hived](components/hived.md#starting-it).
