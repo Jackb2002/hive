@@ -71,6 +71,7 @@ impl Stage {
                 | (Verifying, NeedsYou)
                 | (Review, Building)
                 | (Review, NeedsYou)
+                | (Review, Done) // clean review, project doesn't ask for merges
                 | (NeedsYou, Building)
                 | (NeedsYou, Review)
                 | (NeedsYou, Done)
@@ -239,6 +240,7 @@ mod tests {
         assert!(!Building.can_move_to(Building));
         assert!(Stage::can_unblock_to(Building, Building));
         assert!(!Stage::can_unblock_to(Building, Review));
+        assert!(Review.can_move_to(Done));
     }
 
     #[test]

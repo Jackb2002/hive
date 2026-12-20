@@ -45,7 +45,7 @@ Tests in `db.rs` insert every `Stage`, `EventKind` and `Level` to keep the SQL a
 | `planned` | `building` (by `claim_task`) |
 | `building` | `verifying`, `planned` (by `release_task`) |
 | `verifying` | `review`, `building` (gate failed), `needs-you` (manual items, or retries used up) |
-| `review` | `needs-you` (merge, decision), `building` (blocking findings) |
+| `review` | `needs-you` (merge, decision), `building` (blocking findings), `done` (clean, and the project doesn't ask for merges; v1.1) |
 | `needs-you` | `review` (manual checks ticked), `building` (decision), `done` (merged) |
 
 ## Events
@@ -66,8 +66,9 @@ One `hived --mcp` per session, bound to the project whose `hive.toml` is in its 
 | `claim_task(id, agent, level, branch)` | `TaskView` (now `building`) | `UnknownTask`, `AlreadyClaimed`, `NotReady`, `FilesOverlap` | `task.claim`, `task.stage` |
 | `move_task(id, to, reason?)` | `TaskView` | `UnknownTask`, `BadMove` | `task.stage` (+ `needs-you`) |
 | `release_task(id)` | `TaskView` (back to `planned`) | `UnknownTask`, `NotClaimed` | `task.release`, `task.stage` |
-| `ask(question, task?)` | `Question`; its task goes to `needs-you` | `UnknownTask` | `question.open` |
+| `ask(question, task?, about?, context?)` | `Question`; its task goes to `needs-you` | `UnknownTask` | `question.open` |
 | `answer(id, text)` | `Question` | `UnknownQuestion`, `AlreadyAnswered` | `question.answered` |
+| `tick(id, item, done?)` | `TaskView` | `UnknownTask`, `UnknownItem` | `task.tick` |
 | `roundup()` | `Roundup {counts, ready, open_questions, next_step}` | | |
 
 `TaskView` = the task's fields plus `ready`, `claim {agent, level, branch, session, since}`, `stage_since`, `blocked_reason`. Every tool can also fail with `NoProject` or `Storage`. An error becomes an MCP tool error whose text is the message. Arguments that don't fit a tool's schema also come back as a tool error (not a JSON-RPC `invalid params` error), with text naming the field. Answers are JSON text; there's no structured output yet, because the output types have no schemas.

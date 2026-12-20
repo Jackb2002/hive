@@ -11,7 +11,7 @@ Each project tailors hive to its workflow in `hive.toml`. The settings screen (v
 | Roles in use | Switch [roles](roles.md) on or off, e.g. no Designer for a CLI | `[roles] enabled` | v0.7 |
 | Level per role | Lead, Senior or Junior for each role | `[roles] <role> = "<level>"` | v0.7 |
 | Stages | Skip the design step; require your approval of plans | `[workflow]` | v0.7 |
-| When to involve you | Every merge, only failures, or manual checks only | `[workflow] needs_you` | v0.6 |
+| When to involve you | Every merge, only failures, or manual checks only. With `failures` or `manual-checks`, a clean review goes straight to `done` | `[workflow] needs_you` | v0.6 |
 | Parallel limit | How many task sessions run at once | `[organiser] max_children` | v0.6 |
 | Session housekeeping | Naming format, archive after merge | `[organiser]` | v0.6 |
 

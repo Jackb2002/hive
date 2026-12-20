@@ -18,7 +18,7 @@ backlog → spec → planned → building → verifying → review → needs-you
 | `planned` | On the board with dependencies and file limits. **Ready** = planned with every dependency `done` | Lead (planner) | An agent claims it |
 | `building` | An agent is working on it in its own worktree | Senior | The agent tries to finish |
 | `verifying` | The gate is running (lint + tests) | Gate hook | Pass → `review`, or `needs-you` if [manual items](board-format.md#manual-items) are unticked; fail → back to `building`, or `needs-you` after the retry limit |
-| `review` | Reviewer and tester agents on the diff | Lead + Junior | No blocking findings |
+| `review` | Reviewer and tester agents on the diff | Lead + Junior | No blocking findings (critical or high, or a failing tester test). Clean → `needs-you` to merge, or `done` if the project doesn't ask for merges |
 | `needs-you` | Waiting for a person: manual checks, merge, decision, answer or permission | You | You act; after manual checks are ticked → `review` |
 | `done` | Merged | — | — |
 | `blocked` | Can't continue; the reason is recorded | Whoever unblocks it | Reason cleared |
