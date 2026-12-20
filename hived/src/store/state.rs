@@ -72,6 +72,19 @@ pub(crate) fn needs_you(
             since: v.stage_since.clone(),
         });
     }
+    // With `[workflow] approve_plans = "yes"`, each task in `spec` waits for the person to
+    // approve the plan (move it to `planned`). hive.toml is only read when there is one.
+    if views.iter().any(|v| v.task.stage == Stage::Spec) && approve_plans(conn, project)? {
+        for v in views.iter().filter(|v| v.task.stage == Stage::Spec) {
+            items.push(NeedsYouItem {
+                reason: NeedsYouReason::Decision,
+                task: Some(v.task.id.clone()),
+                question: None,
+                detail: PLAN_TO_APPROVE.into(),
+                since: v.stage_since.clone(),
+            });
+        }
+    }
     for q in open_questions
         .iter()
         .filter(|q| !shown.contains(&q.id.as_str()))
@@ -86,6 +99,26 @@ pub(crate) fn needs_you(
     }
     items.sort_by(|a, b| a.since.cmp(&b.since));
     Ok(items)
+}
+
+/// The detail of a needs-you item for a task in `spec` waiting for plan approval.
+pub(crate) const PLAN_TO_APPROVE: &str = "plan to approve: move it to planned to start it";
+
+/// Whether the project's `hive.toml` has `[workflow] approve_plans = "yes"`. No project, no
+/// file or an unreadable one reads as no.
+fn approve_plans(conn: &Connection, project: &str) -> rusqlite::Result<bool> {
+    let root: Option<String> = conn
+        .query_row(
+            "SELECT root FROM projects WHERE name = ?1",
+            [project],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(root) = root else { return Ok(false) };
+    let Ok(s) = crate::settings::load(&crate::settings::file(std::path::Path::new(&root))) else {
+        return Ok(false);
+    };
+    Ok(s.values.get("workflow.approve_plans").map(String::as_str) == Some("yes"))
 }
 
 fn default_detail(reason: NeedsYouReason, task: &Task) -> String {

@@ -488,6 +488,17 @@ function approveAction(where, t) {
     run: (note) => act(key, "Approved", "POST", taskPath(t.id, "approve"), note ? { note } : {}),
   });
 }
+/** Approves a task waiting in `spec` for plan approval (`[workflow] approve_plans`): moves it to planned. */
+function planAction(where, t) {
+  if (t.stage !== "spec" || !needFor(t.id)) return null;
+  const key = `${where}:${t.id}:plan`;
+  return formAction(key, {
+    label: "Approve plan", cls: "go", title: "Move it to planned, so it can start",
+    prompt: `Approve ${t.id}? It moves to planned and can start once its dependencies are done.`,
+    confirm: "Approve",
+    run: () => act(key, "Approved; now planned", "POST", taskPath(t.id, "move"), { to: "planned", reason: "plan approved" }),
+  });
+}
 function sendBackAction(where, t) {
   if (!BACK_FROM.has(t.stage)) return null;
   const key = `${where}:${t.id}:back`;
@@ -652,6 +663,7 @@ function needActions(n, t) {
   }
   const row = [];
   if (t.stage === "needs-you" && (n.reason === "merge" || t.approved)) row.push(approveAction("need", t));
+  row.push(planAction("need", t));
   if (n.reason === "permission") row.push(h("span", { class: "muted small" }, "Answer the prompt in the Claude app."));
   if (n.reason !== "answer" || !q) row.push(sendBackAction("need", t));
   if (row.filter(Boolean).length) out.push(h("div", { class: "acts" }, row));
@@ -737,10 +749,11 @@ function cardMeta(t) {
   return [bits, line2, extra].filter((l) => l.length).map((l) => h("div", { class: "meta" }, l));
 }
 
-/** The one thing worth doing from the board, if any: approve a merge or release a claim. */
+/** The one thing worth doing from the board, if any: approve a merge or a plan, or release a claim. */
 function cardActions(t) {
   const acts = [];
   if (t.stage === "needs-you" && (t.approved || needFor(t.id)?.reason === "merge")) acts.push(approveAction("card", t));
+  acts.push(planAction("card", t));
   acts.push(releaseAction("card", t));
   const shown = acts.filter(Boolean);
   return shown.length ? h("div", { class: "card-actions" }, shown) : null;
@@ -860,6 +873,7 @@ function renderDrawer() {
   const qs = questionsFor(t.id);
   const acts = [
     t.stage === "needs-you" ? approveAction("drawer", t) : null,
+    planAction("drawer", t),
     sendBackAction("drawer", t),
     releaseAction("drawer", t),
   ].filter(Boolean);
