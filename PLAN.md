@@ -4,7 +4,7 @@
 
 **What:** a Claude Code plugin that turns a spec into a task board, then has agents build tasks in parallel worktrees, gated by checks you can run (tests, lint) and reviewed by a separate agent. It works with any language; checks are configured per project in `hive.toml`.
 
-**Status:** v0, scaffolded. Nothing tested yet.
+**Status:** v0 and v0.5 built; kiln is being built with them. v1 (hived) in progress: contract merged, [H0–H6](docs/v1-plan.md) next.
 
 ## Contents
 
@@ -23,6 +23,8 @@
 | [docs/stages.md](docs/stages.md) | **Contract:** the stages every task moves through |
 | [docs/events.md](docs/events.md) | **Contract:** the event format the live dashboard is built from |
 | [docs/components/hived.md](docs/components/hived.md) | v1: `hived`, the Rust server holding the shared board and events |
+| [docs/hived-contract.md](docs/hived-contract.md) | **Contract:** hived's schema, MCP tools, HTTP routes and stage moves |
+| [docs/v1-plan.md](docs/v1-plan.md) | v1 build tasks H0–H6 |
 | [docs/components/dashboard.md](docs/components/dashboard.md) | v1: live dashboard per project: stages, agents, levels, what needs you |
 | [docs/components/panel-mod.md](docs/components/panel-mod.md) | Panel beside the chat in the desktop app: board and status line (v0), live from hived (v1), actions (v2) |
 | [docs/roadmap.md](docs/roadmap.md) | Milestones v0 → v3 |
@@ -37,8 +39,11 @@ hive/
 ├── .claude-plugin/   plugin.json, marketplace.json
 ├── agents/           planner, implementer, reviewer, tester
 ├── skills/           plan, build, review, status, roundup, ask, handover
-├── hooks/hooks.json  wires up the gate scripts
-├── scripts/          post-edit.sh, gate.sh
+├── hooks/hooks.json  wires up the scripts below
+├── scripts/          post-edit.sh, gate.sh, lifecycle.sh (session/agent events),
+│                     events.sh (event helper), event.sh (events from skills), lib.sh
 ├── templates/        hive.toml and board starter files
+├── mod/hive-panel/   the panel beside the chat (a second plugin)
+├── hive.toml         hive's own checks, so hive builds itself
 └── hived/            (v1) Rust server: shared board, events, dashboard
 ```

@@ -1,4 +1,5 @@
 # hive config. Format: docs/config.md in the hive plugin.
+# Also add .hive/events.jsonl to the project .gitignore (a local event log).
 [project]
 name = "my-project"
 spec = "PLAN.md"

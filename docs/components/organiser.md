@@ -2,7 +2,7 @@
 
 [← plan](../../PLAN.md)
 
-**Status:** draft, from kiln's first run of parallel child sessions. Not built; placement in the [roadmap](../roadmap.md) is still to be decided.
+**Status:** draft, from kiln's first run of parallel child sessions. Not built yet; planned as v0.6 in the [roadmap](../roadmap.md).
 
 **Why:** with several worktree sessions, each one edits its own copy of `.hive/board.md`, asks you for manual checks in its own window, and nobody owns the merge order ([the known problem in v0](../architecture.md#the-known-problem-in-v0)). The organiser is one session that owns all of that, so children only build.
 

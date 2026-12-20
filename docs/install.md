@@ -32,3 +32,6 @@ The [panel mod](components/panel-mod.md) is a second plugin in the same marketpl
 claude plugin install hive-panel@hive-local --scope local
 ```
 It loads in the next session opened on that folder; `/hive-board` opens the pane.
+
+## Per project
+Add `.hive/events.jsonl` to the project's `.gitignore`: it's a local log ([events](events.md)).
