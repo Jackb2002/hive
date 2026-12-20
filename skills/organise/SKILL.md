@@ -1,0 +1,73 @@
+---
+name: organise
+description: Run a project as its organiser session - start one child session per ready task in its own worktree, keep one needs-you queue, apply children's reports, merge in order and archive merged children. Forms - /hive:organise, /hive:organise start T3 T5, /hive:organise report, /hive:organise merge [T<n>].
+---
+The role and its rules: `${CLAUDE_PLUGIN_ROOT}/docs/components/organiser.md`. Child briefs: `/hive:handover T<n>` (`${CLAUDE_PLUGIN_ROOT}/docs/components/handover.md#child-brief`).
+
+## Every form starts here
+1. **hived or the files:** check once, as `${CLAUDE_PLUGIN_ROOT}/docs/components/skills.md#hived-or-the-files` says (one `list_tasks`). With hived, also call `roundup` for open questions.
+2. **Where this session is:** the organiser runs in the project's main checkout, on the default branch (`origin/HEAD`, else `main`, else `master`). If `git rev-parse --absolute-git-dir` differs from `git rev-parse --path-format=absolute --git-common-dir` (a linked worktree; the plain forms differ in any subfolder) or the branch isn't the default, say so and stop: children branch from the default branch, and with hived the board mirror pauses while the main checkout is elsewhere. Never `git switch` the main checkout.
+3. **Settings** from `hive.toml`: `project.name`, `project.serial_files`, `[organiser] max_children` (2 if unset), `[organiser] archive_after_merge` (`yes` if unset), `[workflow] needs_you` (`every-merge` if unset).
+4. **App or terminal:** the app path is used when this session has the Claude desktop app's session tools (`mcp__ccd_session__start_session`, `mcp__ccd_session_mgmt__list_sessions`, `archive_session`, `set_session_title`; they may be deferred: load them with tool search `select:<names>`). Otherwise the terminal path: print what to run and let the person run it.
+5. **Names:** this session is `{Project} : Organiser`, each child `{Project} : T<n> <Title>`, where `{Project}` is `project.name` with a capital first letter and `<Title>` is the task title cut to a few words (`Kiln : T3 Hotkeys`). On the app path, if this session's title isn't `{Project} : Organiser`, rename it with `set_session_title("self", …)` once.
+
+**Children** are the tasks the organiser started and that aren't `done`: a task with a brief at `.hive/briefs/T<n>.md` (written at start), or a claim (hived) / an `owner` (files). A brief with no claim yet is a child that is still starting; count it.
+
+## `/hive:organise`
+Report, then offer:
+- **Needs you** (one queue, the same list the dashboard shows): tasks in `needs-you` with their reason (unticked `Manual check:` items with the child's steps, `merge`, `gate-exhausted`, a question), and open questions (`roundup`; files: `status: open` in `.hive/questions.md`). With hived, `list_tasks` carries no needs-you reason: infer it (unticked manual items → manual checks; an open question on the task → that question; `approved` true → approved, waiting for `/hive:merge`; else merge), and if that's unclear, read the task's last `needs-you` event from `GET http://127.0.0.1:<port>/api/projects/<project>/events?task=T<n>&kind=needs-you` (port `HIVE_PORT`, else 7473; read only). Order by what it unblocks: merges and answers that release the most `planned` tasks (through `depends`, counted transitively) first, then manual checks, then `about: hive` questions last. One line each, with what to do.
+- **Children:** each with stage, branch, how long in that stage, and, on the app path, the session's state from `list_sessions` (matched by title). Flag a child whose session is gone or `failed`, and a brief older than 10 minutes with no claim.
+- **Ready to start:** the set the `start` form would pick (rules below), and how many slots are free (`max_children` minus children).
+- Then ask once whether to start that set. On yes, run the `start` form for it.
+
+## `/hive:organise start T3 T5`
+With no ids, use the set from the rules. With ids, check each against the rules and refuse (with the reason) the ones that break them; start the rest.
+
+**Picking** (from `next_ready` with hived, else `planned` tasks whose dependencies are `done`):
+- Never more children than `max_children`.
+- No two children whose `files` globs could match the same file; compare against every child, including ones still starting (`next_ready` only checks claimed tasks).
+- A task whose `files` could match a `serial_files` path runs with no other child touching serial files. Start those first: they merge first, and later tasks usually depend on them.
+- Lower task ids first otherwise.
+
+**For each task:**
+1. Run `/hive:handover T<n>`: it writes the child brief to `.hive/briefs/T<n>.md` in this checkout. Don't commit briefs.
+2. Start the child:
+   - **App path:** `start_session` with `initiation: "user_asked"` (the person asked by running this form or saying yes above), `context: "fresh"`, `use_worktree: true`, `source_branch` = the default branch, `branch_name: "t<n>-<short-slug>"`, `title` = the child's name, `prompt` = the brief, `background` = two lines: what the project is, and that this is one task of several run by `{Project} : Organiser`, which merges. The app adds a prefix and suffix to the branch; the child claims with the branch it's actually on.
+   - **Terminal path:** print, for the person to run:
+     ```
+     git worktree add ../<repo>-t<n> -b t<n>-<short-slug> <default-branch>
+     cd ../<repo>-t<n> && claude -n "<child name>" "$(cat <main checkout>/.hive/briefs/T<n>.md)"
+     ```
+3. **Board:** with hived, nothing: the child claims through `claim_task` when it runs `/hive:build T<n>`. Without hived, set the task's `status: building` and `owner:` to the branch in `.hive/board.md` here (on the app path, the branch from `start_session`'s result, else `t<n>-<short-slug>`), then commit the board alone (`board: T3 building`).
+
+Reply with one line per child started (name, branch) and what's left ready.
+
+## `/hive:organise report`
+Applies children's reports. A report is the child's last message in the fixed form (`${CLAUDE_PLUGIN_ROOT}/docs/components/handover.md#report`): on the app path it reaches this conversation by itself when the child ends a turn; otherwise the person pastes it after the command. Apply every report not yet applied in this conversation; if there are none, say so.
+
+For each report:
+1. **Check it against the branch:** the branch exists and its head is the reported commit (`git rev-parse <branch>`); every file in `git diff --name-only <default>...<branch>` matches the task's `files` (list the ones that don't); every done-when item has a "how it was met". A report that fails a check is not applied: say what's wrong, and on the app path send the child one message saying it (`SendMessage` to its session), else show the person what to tell it.
+2. **Board:**
+   - With hived the child has already moved and ticked through the tools. Compare `list_tasks` with the report: if they disagree (a stage the report doesn't claim, an item reported met but not ticked), say so; don't fix it with your own `move_task` or `tick` unless the person says to. Never edit `.hive/board.md` to fix state.
+   - Without hived: set `status` (the stage the report gives: `review`, `needs-you`, or back to `building`), tick the reported items in `.hive/board.md`, and commit the board alone.
+3. **Manual checks** go into the needs-you queue with the child's steps, as written for a person. When the person confirms one here, tick it (`tick(id, item)`, or in the board file); once all are ticked, the task moves to `review` (`move_task(id, "review", "manual checks ticked")`).
+4. **Friction with hive** becomes an `about: hive` question, unless the child already asked it (check open questions): `ask(question, about: "hive", context: <link>)` with no `task` (a task on the question would move that task to `needs-you`); without hived, an entry in `.hive/questions.md` with `- about: hive`, as `/hive:ask` writes them.
+5. **Left open** items: ask the person whether each becomes a new task (they add it to `.hive/board.md`; with hived it syncs in) or a question.
+
+Then show the needs-you queue as in the bare form.
+
+## `/hive:organise merge [T<n>]`
+1. Run `/hive:merge` (with `T<n>` if given). It owns the order (serial-file tasks first, one at a time), the rebase, the gate on the default branch, `move_task done`, and what counts as approved under `[workflow] needs_you`. If `/hive:merge` isn't available, say so and stop.
+2. Without hived, commit `.hive/board.md` if `/hive:merge` left it changed. With hived, if the mirror changed, commit it alone (`board: T3 done`).
+3. **For each task now `done`:** delete `.hive/briefs/T<n>.md`. If `archive_after_merge` is `yes`, ask the person once, naming every child session to archive. On yes:
+   - **App path:** find each session by its exact title in `list_sessions` and `archive_session` it (with its `label`), reason `T<n> merged`. Archiving removes its worktree. Never clear or reuse a child session for another task.
+   - **Terminal path:** print `git worktree remove ../<repo>-t<n>` and `git branch -d <branch>` for each.
+4. Children still running were branched before this merge: `/hive:merge` rebases each when its turn comes, so don't message them about it.
+5. Show what became ready and offer the `start` form for it.
+
+## Always
+- Start children only when the person asked: by the `start` form, or a yes to the offer. Archive only on the person's yes.
+- One writer per file: never start a child, or edit files here, for a task whose files a running child may touch. If a child is waiting on the person, don't do its work here.
+- A child that messages this session while blocked: answer from the docs if the answer is there; otherwise put the question in the queue (with hived `ask(question, task)` moves its task to `needs-you`).
+- Tool errors are answers (`T5 touches the same files as T2 in progress`): report them and stop, as the shared rule says.
+- The organiser doesn't build tasks itself, not even a small serial one: `/hive:build` would switch the main checkout to a task branch. Every task gets a child.
