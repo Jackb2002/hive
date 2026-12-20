@@ -27,6 +27,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
+/// The environment variable holding the Claude Code session id in `hived --mcp`.
+pub const SESSION_ENV: &str = "CLAUDE_CODE_SESSION_ID";
+
 pub struct SqliteStore {
     conn: Mutex<Connection>,
     project: Option<String>,
@@ -60,10 +63,30 @@ impl SqliteStore {
         self
     }
 
-    /// The Claude Code session this store serves: recorded on claims, agents and events.
+    /// The Claude Code session this store serves: recorded on claims, agents and events, so
+    /// the hooks' `session.end` for it stops the agents its claims started.
     pub fn with_session(mut self, session: impl Into<String>) -> Self {
         self.session = Some(session.into());
         self
+    }
+
+    /// [`with_session`](Self::with_session) from `$CLAUDE_CODE_SESSION_ID`, which Claude Code
+    /// sets for the MCP servers it starts (the same id the hooks get as `session_id`).
+    /// Unset or empty: no session, as in v1.
+    pub fn with_env_session(self) -> Self {
+        self.with_session_from(std::env::var(SESSION_ENV).ok())
+    }
+
+    /// [`with_session`](Self::with_session) when `session` holds an id; blank means none.
+    pub fn with_session_from(mut self, session: Option<String>) -> Self {
+        self.session = session
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        self
+    }
+
+    pub fn session(&self) -> Option<&str> {
+        self.session.as_deref()
     }
 
     pub fn project_name(&self) -> Option<&str> {

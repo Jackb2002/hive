@@ -2,10 +2,10 @@
 //! in-process pipe, against an in-memory fake of [`HiveTools`].
 
 use super::*;
-use crate::model::{Question, Stage, Task};
+use crate::model::{CheckItem, Question, QuestionAbout, QuestionStatus, Stage, Task};
 use crate::tools::{
     AnswerInput, AskInput, Claim, ClaimTaskInput, ListTasksInput, MoveTaskInput, Roundup,
-    TaskIdInput, TaskView,
+    TaskIdInput, TaskView, TickInput,
 };
 use serde_json::{Value, json};
 use std::sync::Mutex;
@@ -40,8 +40,13 @@ fn task(id: &str, stage: Stage) -> TaskView {
 
 impl FakeBoard {
     fn new() -> Self {
+        let mut t1 = task("T1", Stage::Planned);
+        t1.task.done_when = vec![
+            CheckItem::new("builds", false),
+            CheckItem::new("Manual check: looks right", false),
+        ];
         FakeBoard {
-            tasks: Mutex::new(vec![task("T1", Stage::Planned), task("T2", Stage::Backlog)]),
+            tasks: Mutex::new(vec![t1, task("T2", Stage::Backlog)]),
         }
     }
 }
@@ -101,8 +106,48 @@ impl HiveTools for FakeBoard {
         Err(ToolError::NotClaimed { id: input.id })
     }
 
+    fn tick(&self, input: TickInput) -> ToolResult<TaskView> {
+        let mut tasks = self.tasks.lock().unwrap();
+        let t = tasks
+            .iter_mut()
+            .find(|t| t.task.id == input.id)
+            .ok_or_else(|| ToolError::UnknownTask(input.id.clone()))?;
+        let count = t.task.done_when.len();
+        let item = (input.item as usize)
+            .checked_sub(1)
+            .and_then(|i| t.task.done_when.get_mut(i))
+            .ok_or(ToolError::UnknownItem {
+                id: input.id,
+                item: input.item,
+                count,
+            })?;
+        item.done = input.done;
+        Ok(t.clone())
+    }
+
+    /// Echoes the question back, so a test can see what reached the tool.
     fn ask(&self, input: AskInput) -> ToolResult<Question> {
-        Err(ToolError::UnknownTask(input.task.unwrap_or_default()))
+        if let Some(task) = &input.task
+            && !self
+                .tasks
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|t| &t.task.id == task)
+        {
+            return Err(ToolError::UnknownTask(task.clone()));
+        }
+        Ok(Question {
+            id: "Q1".into(),
+            text: input.question,
+            task: input.task,
+            about: input.about.unwrap_or(QuestionAbout::Project),
+            context: input.context,
+            status: QuestionStatus::Open,
+            answer: None,
+            raised_at: "2026-12-20T10:06:00Z".into(),
+            answered_at: None,
+        })
     }
 
     fn answer(&self, input: AnswerInput) -> ToolResult<Question> {
@@ -222,7 +267,8 @@ async fn lists_every_tool_with_its_schema() {
             "move_task",
             "next_ready",
             "release_task",
-            "roundup"
+            "roundup",
+            "tick"
         ]
     );
 
@@ -250,6 +296,28 @@ async fn lists_every_tool_with_its_schema() {
     assert!(
         serde_json::to_string(list).unwrap().contains("needs-you"),
         "{list}"
+    );
+
+    let tick = &tool("tick")["inputSchema"];
+    let mut required: Vec<&str> = tick["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    required.sort();
+    assert_eq!(required, ["id", "item"], "{tick}");
+    assert_eq!(tick["properties"]["item"]["minimum"], 1, "{tick}");
+    assert_eq!(tick["properties"]["done"]["type"], "boolean", "{tick}");
+
+    let ask = &tool("ask")["inputSchema"];
+    assert_eq!(ask["required"], json!(["question"]), "{ask}");
+    for field in ["task", "about", "context"] {
+        assert!(ask["properties"][field].is_object(), "{field}: {ask}");
+    }
+    assert!(
+        serde_json::to_string(ask).unwrap().contains("\"hive\""),
+        "{ask}"
     );
 
     assert_eq!(tool("roundup")["annotations"]["readOnlyHint"], true);
@@ -293,6 +361,29 @@ async fn calls_reach_the_tools_and_answer_json() {
     assert!(!is_error, "{text}");
     let roundup: Roundup = serde_json::from_str(&text).unwrap();
     assert_eq!(roundup.next_step, "Claim T1.");
+
+    let (is_error, text) = client.call("tick", json!({"id": "T1", "item": 2})).await;
+    assert!(!is_error, "{text}");
+    let ticked: TaskView = serde_json::from_str(&text).unwrap();
+    let done: Vec<bool> = ticked.task.done_when.iter().map(|c| c.done).collect();
+    assert_eq!(done, [false, true]);
+    let (is_error, text) = client
+        .call("tick", json!({"id": "T1", "item": 2, "done": false}))
+        .await;
+    assert!(!is_error, "{text}");
+    let unticked: TaskView = serde_json::from_str(&text).unwrap();
+    assert!(unticked.task.done_when.iter().all(|c| !c.done));
+
+    let (is_error, text) = client
+        .call(
+            "ask",
+            json!({"question": "Is the tray icon right?", "task": "T1", "about": "hive", "context": "https://example.com/t1"}),
+        )
+        .await;
+    assert!(!is_error, "{text}");
+    let q: Question = serde_json::from_str(&text).unwrap();
+    assert_eq!(q.about, QuestionAbout::Hive);
+    assert_eq!(q.context.as_deref(), Some("https://example.com/t1"));
 }
 
 #[tokio::test]
@@ -319,6 +410,16 @@ async fn tool_errors_come_back_as_error_results_with_the_message() {
         .await;
     assert!(is_error);
     assert_eq!(text, "no question Q4 in this project");
+
+    let (is_error, text) = client.call("tick", json!({"id": "T9", "item": 1})).await;
+    assert!(is_error);
+    assert_eq!(text, "no task T9 in this project");
+    let (is_error, text) = client.call("tick", json!({"id": "T1", "item": 3})).await;
+    assert!(is_error);
+    assert_eq!(
+        text,
+        "T1 has no done-when item 3: it has 2 (numbered from 1)"
+    );
 }
 
 /// rmcp answers arguments that don't fit the schema with an error result (so the agent can

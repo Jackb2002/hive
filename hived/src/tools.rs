@@ -5,7 +5,7 @@
 //! One `hived --mcp` process serves one project: the one whose `hive.toml` is in its working
 //! directory (a worktree counts), identified by `project.name`. So no tool takes a project.
 
-use crate::model::{Level, Question, Stage, Task};
+use crate::model::{Level, Question, QuestionAbout, Stage, Task};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -38,10 +38,30 @@ pub struct TaskIdInput {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TickInput {
+    pub id: String,
+    /// 1-based position in the task's done-when list, as `list_tasks` returns it.
+    pub item: u32,
+    /// Ticked (the default) or unticked.
+    #[serde(default = "ticked")]
+    pub done: bool,
+}
+
+fn ticked() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AskInput {
     pub question: String,
     #[serde(default)]
     pub task: Option<String>,
+    /// What it is about: the project (the default) or hive itself.
+    #[serde(default)]
+    pub about: Option<QuestionAbout>,
+    /// Where to read more: a link or path.
+    #[serde(default)]
+    pub context: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,6 +110,8 @@ pub struct Roundup {
 pub enum ToolError {
     #[error("no task {0} in this project")]
     UnknownTask(String),
+    #[error("{id} has no done-when item {item}: it has {count} (numbered from 1)")]
+    UnknownItem { id: String, item: u32, count: usize },
     #[error("no question {0} in this project")]
     UnknownQuestion(String),
     #[error("{id} is already claimed by {branch}")]
@@ -126,7 +148,8 @@ fn waiting_note(waiting_on: &[String]) -> String {
 pub type ToolResult<T> = Result<T, ToolError>;
 
 /// The tool surface. Every call that changes state also appends its event
-/// (`task.claim`, `task.release`, `task.stage`, `question.open`, `question.answered`, `needs-you`).
+/// (`task.claim`, `task.release`, `task.stage`, `task.tick`, `question.open`, `question.answered`,
+/// `needs-you`).
 pub trait HiveTools {
     /// `list_tasks(stage?)`: tasks in board order, optionally only one stage.
     fn list_tasks(&self, input: ListTasksInput) -> ToolResult<Vec<TaskView>>;
@@ -149,8 +172,14 @@ pub trait HiveTools {
     /// Errors: `UnknownTask`, `NotClaimed`. Sends `task.release` and `task.stage`.
     fn release_task(&self, input: TaskIdInput) -> ToolResult<TaskView>;
 
-    /// `ask(question, task?)`: opens a question; with a task, moves it to `needs-you`
-    /// (reason `answer`). Errors: `UnknownTask`. Sends `question.open`.
+    /// `tick(id, item, done?)`: ticks (or with `done: false` unticks) the task's done-when item
+    /// at 1-based position `item`. Errors: `UnknownTask`, `UnknownItem`.
+    /// Sends `task.tick {item, text, done}`.
+    fn tick(&self, input: TickInput) -> ToolResult<TaskView>;
+
+    /// `ask(question, task?, about?, context?)`: opens a question, storing `about` (default
+    /// `project`) and `context`; with a task, moves it to `needs-you` (reason `answer`).
+    /// Errors: `UnknownTask`. Sends `question.open`.
     fn ask(&self, input: AskInput) -> ToolResult<Question>;
 
     /// `answer(id, text)`: answers a question. The task stays in `needs-you` until moved.
@@ -176,6 +205,11 @@ mod tests {
         assert_eq!(m.to, Stage::NeedsYou);
         let l: ListTasksInput = serde_json::from_str("{}").unwrap();
         assert!(l.stage.is_none());
+        let t: TickInput = serde_json::from_str(r#"{"id":"T3","item":2}"#).unwrap();
+        assert!(t.done);
+        let a: AskInput =
+            serde_json::from_str(r#"{"question":"Which crate?","about":"hive"}"#).unwrap();
+        assert_eq!(a.about, Some(QuestionAbout::Hive));
     }
 
     #[test]
@@ -188,6 +222,15 @@ mod tests {
         assert_eq!(
             e.to_string(),
             "T3 is not ready: it is `planned`, waiting on T1, T2"
+        );
+        let e = ToolError::UnknownItem {
+            id: "T3".into(),
+            item: 4,
+            count: 2,
+        };
+        assert_eq!(
+            e.to_string(),
+            "T3 has no done-when item 4: it has 2 (numbered from 1)"
         );
     }
 }

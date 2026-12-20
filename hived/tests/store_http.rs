@@ -48,6 +48,8 @@ fn projects_summarise_each_registered_project() {
     s.ask(AskInput {
         question: "Which licence?".into(),
         task: None,
+        about: None,
+        context: None,
     })
     .unwrap();
     let ps = s.projects().unwrap();
@@ -82,6 +84,8 @@ fn project_state_has_everything_the_dashboard_draws() {
     s.ask(AskInput {
         question: "Which tray icon size?".into(),
         task: Some("T1".into()),
+        about: None,
+        context: None,
     })
     .unwrap();
     let p = s.project("kiln").unwrap().unwrap();

@@ -5,7 +5,7 @@ use crate::event::{EventKind, NeedsYouReason};
 use crate::model::{Question, QuestionAbout, QuestionStatus};
 use crate::tools::{
     AnswerInput, AskInput, ClaimTaskInput, HiveTools, ListTasksInput, MoveTaskInput, Roundup,
-    TaskIdInput, ToolResult,
+    TaskIdInput, TickInput, ToolResult,
 };
 use rusqlite::{Transaction, TransactionBehavior};
 use serde_json::{Value, json};
@@ -430,6 +430,43 @@ impl HiveTools for SqliteStore {
         })
     }
 
+    fn tick(&self, input: TickInput) -> ToolResult<TaskView> {
+        self.write(|tx, project| {
+            let rows = load_tasks(tx, project).map_err(storage)?;
+            let row = find(&rows, &input.id)?;
+            let mut items = row.task.done_when.clone();
+            let count = items.len();
+            let item = (input.item as usize)
+                .checked_sub(1)
+                .and_then(|i| items.get_mut(i))
+                .ok_or_else(|| ToolError::UnknownItem {
+                    id: input.id.clone(),
+                    item: input.item,
+                    count,
+                })?;
+            item.done = input.done;
+            let text = item.text.clone();
+            let done_when = serde_json::to_string(&items).map_err(storage)?;
+            tx.execute(
+                "UPDATE tasks SET done_when = ?3, updated_at = ?4 WHERE project = ?1 AND id = ?2",
+                params![project, input.id, done_when, time::now()],
+            )
+            .map_err(storage)?;
+            let claims = open_claims(tx, project).map_err(storage)?;
+            self.send(
+                tx,
+                self.event(
+                    project,
+                    EventKind::TaskTick,
+                    Some(&input.id),
+                    claims.get(&input.id),
+                    json!({"item": input.item, "text": text, "done": input.done}),
+                ),
+            )?;
+            self.view(tx, project, &input.id)
+        })
+    }
+
     fn ask(&self, input: AskInput) -> ToolResult<Question> {
         self.write(|tx, project| {
             let rows = load_tasks(tx, project).map_err(storage)?;
@@ -442,9 +479,14 @@ impl HiveTools for SqliteStore {
                 )
                 .map_err(storage)?;
             let id = format!("Q{}", n + 1);
+            let about = match input.about.unwrap_or(QuestionAbout::Project) {
+                QuestionAbout::Project => "project",
+                QuestionAbout::Hive => "hive",
+            };
             tx.execute(
-                "INSERT INTO questions (project, id, text, task, raised_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![project, id, input.question, input.task, time::now()],
+                "INSERT INTO questions (project, id, text, task, about, context, raised_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![project, id, input.question, input.task, about, input.context, time::now()],
             )
             .map_err(storage)?;
             let claims = open_claims(tx, project).map_err(storage)?;

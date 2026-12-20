@@ -1,12 +1,17 @@
 //! SQLite storage: opening `~/.hive/hive.db` and applying the schema.
-//! Schema: migrations/0001_init.sql. Contract: docs/hived-contract.md#storage.
+//! Schema: migrations/0001_init.sql, then each later migration in order.
+//! Contract: docs/hived-contract.md#storage.
 
 use anyhow::{Context, Result};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 
 /// Migrations in order; `PRAGMA user_version` records how many have run.
-pub const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_init.sql")];
+pub const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_init.sql"),
+    // v1.1: `task.tick` events.
+    include_str!("../migrations/0002_task_tick.sql"),
+];
 
 /// `~/.hive/hive.db`, or `$HIVE_DB` when set (tests, experiments).
 pub fn default_path() -> Result<PathBuf> {
@@ -80,6 +85,39 @@ mod tests {
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
         assert_eq!(v as usize, MIGRATIONS.len());
+    }
+
+    /// A database made by v1 (only the first migration) keeps its events and their ids, and
+    /// then takes `task.tick` and new ids after the old ones.
+    #[test]
+    fn upgrading_keeps_events() {
+        let mut c = Connection::open_in_memory().unwrap();
+        c.execute_batch(MIGRATIONS[0]).unwrap();
+        c.pragma_update(None, "user_version", 1).unwrap();
+        for kind in ["task.stage", "session.end"] {
+            c.execute(
+                "INSERT INTO events (ts, project, kind, data) VALUES (?1, 'kiln', ?2, '{}')",
+                params![TS, kind],
+            )
+            .unwrap();
+        }
+        c.execute("DELETE FROM events WHERE id = 2", []).unwrap();
+        migrate(&mut c).unwrap();
+        let kinds: Vec<(i64, String)> = c
+            .prepare("SELECT id, kind FROM events ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(kinds, [(1, "task.stage".to_string())]);
+        c.execute(
+            "INSERT INTO events (ts, project, kind, task) VALUES (?1, 'kiln', 'task.tick', 'T1')",
+            [TS],
+        )
+        .unwrap();
+        // AUTOINCREMENT: the deleted id 2 is not reused.
+        assert_eq!(c.last_insert_rowid(), 3);
     }
 
     #[test]
