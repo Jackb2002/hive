@@ -134,3 +134,22 @@ fn a_worktree_session_syncs_the_main_checkouts_board() {
         2
     );
 }
+
+#[test]
+fn the_mirror_pauses_while_the_main_checkout_is_on_a_task_branch() {
+    let tmp = TempDir::new("branch");
+    let (main, wt) = repo(&tmp.0, "");
+    assert_eq!(project::off_default_branch(&main.join(".hive")), None);
+    // A task worktree being on its own branch doesn't matter: only the main checkout is synced.
+    assert_eq!(
+        project::off_default_branch(&wt),
+        Some("wt/task".to_string())
+    );
+    git(&main, &["switch", "-q", "-c", "t3-hotkeys"]);
+    assert_eq!(
+        project::off_default_branch(&main.join(".hive")),
+        Some("t3-hotkeys".to_string())
+    );
+    let outside = TempDir::new("nogit");
+    assert_eq!(project::off_default_branch(&outside.0), None);
+}

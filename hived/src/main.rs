@@ -162,6 +162,12 @@ impl Syncer {
     fn round(&mut self, project: &str, board: &Path) {
         let who = self.who;
         let file = board.display();
+        if let Some(branch) = board.parent().and_then(mcp::project::off_default_branch) {
+            return self.once(
+                project,
+                format!("{who}: not syncing {file}: the main checkout is on `{branch}`, not the default branch"),
+            );
+        }
         let r = match self.store.sync_board(project, board) {
             Ok(r) => r,
             Err(e) => {

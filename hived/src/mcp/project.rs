@@ -72,6 +72,46 @@ pub fn main_checkout(dir: &Path) -> PathBuf {
     resolve().unwrap_or_else(|| dir.to_path_buf())
 }
 
+/// The branch `dir`'s checkout is on when that isn't the repository's default branch
+/// (`origin/HEAD`, else `main`, else `master`), or `"detached HEAD"`. `None` on the default
+/// branch, or outside git. The board mirror only syncs on the default branch, so it never
+/// writes into a task branch's working tree.
+pub fn off_default_branch(dir: &Path) -> Option<String> {
+    let run = |args: &[&str]| -> Option<String> {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .ok()?;
+        let text = String::from_utf8(out.stdout).ok()?;
+        let text = text.trim();
+        (out.status.success() && !text.is_empty()).then(|| text.to_string())
+    };
+    run(&["rev-parse", "--git-dir"])?;
+    let Some(head) = run(&["symbolic-ref", "--quiet", "--short", "HEAD"]) else {
+        return Some("detached HEAD".to_string());
+    };
+    let default = run(&[
+        "symbolic-ref",
+        "--quiet",
+        "--short",
+        "refs/remotes/origin/HEAD",
+    ])
+    .and_then(|r| r.strip_prefix("origin/").map(str::to_string))
+    .or_else(|| {
+        ["main", "master"].into_iter().find_map(|b| {
+            run(&[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{b}"),
+            ])
+            .map(|_| b.to_string())
+        })
+    })?;
+    (head != default).then_some(head)
+}
+
 /// `git rev-parse <arg>` in `dir`, trimmed; `None` if git fails or isn't there.
 fn git(dir: &Path, arg: &str) -> Option<String> {
     let out = Command::new("git")
