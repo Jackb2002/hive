@@ -4,6 +4,8 @@ description: Build one task from the hive board (e.g. /hive:build T3) with the i
 ---
 Argument: a task id like `T3`. (v0 needs the id; v1 will claim the next ready task.)
 
+**Events:** each time this skill changes a task's `status`, run `${CLAUDE_PLUGIN_ROOT}/scripts/event.sh` `task.stage '{"from":"<old>","to":"<new>"}' <id>`; when it moves to `needs-you`, also `needs-you '{"reason":"manual-check"}' <id>`. See `${CLAUDE_PLUGIN_ROOT}/docs/events.md`.
+
 1. Read `.hive/board.md`. Stop if the task doesn't exist, isn't `planned`, or has a dependency that isn't `done`.
 2. **Branch:** if this session is on the main branch, create and switch to `t<n>-<short-slug>` (for example `t3-procmon-sampler`) with `git switch -c`; stop if there are uncommitted changes. If already on another branch, use it. (In the desktop app, a session started in its own worktree is already on its own branch.)
 3. Set the task's `status: building` and `owner:` to the branch.

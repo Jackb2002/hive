@@ -56,15 +56,25 @@ max="$(hive_get max_stop_retries)"; max="${max:-3}"
 session="$(field session_id)"; agent="$(field agent_id)"
 counter="${TMPDIR:-/tmp}/hive-gate-${session:-unknown}${agent:+-$agent}"
 
+agent_type="$(field agent_type)"
+gate_event() {  # gate_event <pass|fail> <attempt>
+  hive_event gate.run "{\"result\":\"$1\",\"attempt\":$2,\"max\":$max,\"seconds\":$(( SECONDS - started ))}" \
+    "$agent_type" "$session"
+}
+
+started=$SECONDS
+tries=$(( $(cat "$counter" 2>/dev/null || echo 0) + 1 ))
 if out="$(cd "$PROJECT_DIR" && bash -c "$cmd" 2>&1)"; then
+  gate_event pass "$tries"
   rm -f "$counter"
   exit 0
 fi
 
-tries=$(( $(cat "$counter" 2>/dev/null || echo 0) + 1 ))
+gate_event fail "$tries"
 echo "$tries" > "$counter"
 if [ "$tries" -gt "$max" ]; then
   rm -f "$counter"
+  hive_event needs-you '{"reason":"gate-exhausted"}' "$agent_type" "$session"
   echo "hive gate: still failing after $max attempts; stopping so a person can look." >&2
   exit 0
 fi

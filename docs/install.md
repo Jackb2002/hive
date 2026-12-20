@@ -24,7 +24,7 @@ claude plugin validate /Users/jackpersonal/Projects/hive-kiln/hive
 ```bash
 claude plugin details hive@hive-local
 ```
-`details` should list 7 skills, 4 agents and 2 hooks.
+`details` should list 7 skills, 4 agents and 6 hook events.
 
 ## Panel
 The [panel mod](components/panel-mod.md) is a second plugin in the same marketplace. From the project folder (for example kiln):

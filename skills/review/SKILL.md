@@ -9,5 +9,5 @@ description: Review the current branch with the hive reviewer and tester agents,
 4. Once **both** have reported (or failed), resume the gate:
    `rm -f "$(git rev-parse --absolute-git-dir)/hive-agents-running"`
    Do this on every path out of the review, including errors or the user stopping it.
-5. Merge their findings, remove duplicates, and sort by severity.
+5. Merge their findings, remove duplicates, and sort by severity. For each, run `${CLAUDE_PLUGIN_ROOT}/scripts/event.sh` `review.finding '{"severity":"<s>","file":"<path>","summary":"<one line>"}'`.
 6. Present them and ask which to fix. After fixing, the stop gate re-runs automatically.
