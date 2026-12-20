@@ -56,9 +56,9 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [ ] Manual check: a scratch project's events no longer appear in the live dashboard's projects list
 
 ## T5: Learn from kiln's first milestone
-- status: building
+- status: done
 - depends: none
-- owner: claude/t5-kiln-retro-4e01a0
+- owner: none
 - role: analyst
 - files: docs/lessons.md, docs/retros/**
 - spec: skills/retro/SKILL.md
