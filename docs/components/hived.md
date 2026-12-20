@@ -29,9 +29,9 @@
 |---|---|
 | `list_tasks(stage?)` | Tasks, optionally filtered by stage |
 | `next_ready()` | Ready tasks whose `files` don't overlap anything in progress |
-| `claim_task(id, agent, level, branch)` | Atomic: fails if already claimed or not ready. Sends `task.claim` |
-| `move_task(id, to, reason?)` | Changes stage, checking the move is allowed by the stages contract |
-| `release_task(id)` | Gives up a claim |
+| `claim_task(id, agent, level, branch)` | Atomic: fails if already claimed, not ready, or its files overlap a task in progress. Moves it to `building`; sends `task.claim` |
+| `move_task(id, to, reason?)` | Changes stage, checking the move is [allowed](../hived-contract.md#stage-moves) |
+| `release_task(id)` | Gives up a claim; the task goes back to `planned` |
 | `ask(question, task?)` / `answer(id, text)` | Questions; an open question puts its task in `needs-you` |
 | `roundup()` | Status counts, ready tasks, open questions, next step ([roundup](roundup.md)) |
 
@@ -45,8 +45,11 @@
 
 Binds to `127.0.0.1` only. No login; it never leaves the machine.
 
-## Crates to try (check versions when starting)
-`tokio`, `axum` (web server and live stream), `rusqlite` or `sqlx` (SQLite), `rmcp` (official Rust MCP SDK), `serde_json`, `globset` (file-overlap checks).
+## Contract
+Schema, types, stage moves, tool inputs/outputs/errors and JSON shapes: **[hived contract](../hived-contract.md)**. Code: `hived/` (a Cargo project; logic in the library, `hived` binary on top).
+
+## Crates
+`tokio`, `axum` (web server and live stream), `rusqlite` (SQLite; [why not sqlx](../hived-contract.md#crates)), `rmcp` (official Rust MCP SDK, added with the MCP server), `serde`/`serde_json`, `anyhow`/`thiserror`, `globset` (file-overlap checks, added with storage).
 
 ## Starting it
-The plugin's `.mcp.json` starts `hived --mcp` for each session (MCP over stdio). The first copy also starts the web server; later copies find it running and only serve MCP, all sharing the same database.
+The plugin's `.mcp.json` starts `hived --mcp` for each session (MCP over stdio), bound to the project whose `hive.toml` is in that session's folder. The first copy also starts the web server; later copies find it running and only serve MCP, all sharing the same database. `hived` with no arguments runs only the web server. `$HIVE_DB` overrides the database path.

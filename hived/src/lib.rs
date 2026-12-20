@@ -1,0 +1,10 @@
+//! hived: hive's per-machine server. Shared task board and event log in SQLite,
+//! MCP tools for agents, HTTP for hooks and the live dashboard.
+//! Contract: docs/components/hived.md and docs/hived-contract.md.
+
+pub mod board;
+pub mod db;
+pub mod event;
+pub mod http;
+pub mod model;
+pub mod tools;
