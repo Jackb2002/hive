@@ -12,10 +12,12 @@
 mod import;
 pub mod overlap;
 mod state;
+mod sync;
 pub mod time;
 mod tools_impl;
 
 pub use import::EventImport;
+pub use sync::SyncReport;
 
 use crate::db;
 use crate::event::Event;

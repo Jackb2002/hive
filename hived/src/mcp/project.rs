@@ -1,15 +1,20 @@
 //! Which project an `hived --mcp` serves: the nearest `hive.toml` at or above the working
 //! directory (a worktree has its own copy, so it counts), named by its `project.name`.
+//! Its root is the main checkout, even from a task worktree: that is where the board file is.
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// A project found on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Project {
     /// `project.name` in `hive.toml`.
     pub name: String,
-    /// The directory holding `hive.toml`.
+    /// The same folder in the project's main checkout ([`main_checkout`]): `projects.root`,
+    /// and where `.hive/board.md` lives.
     pub root: PathBuf,
+    /// The directory holding the `hive.toml` found (a task worktree's own, say).
+    pub dir: PathBuf,
     /// The `hive.toml` text, for the `projects` table.
     pub config: String,
 }
@@ -36,11 +41,47 @@ pub fn find(start: &Path) -> Result<Project, FindError> {
         let name = project_name(&config).ok_or(FindError::NoName(path))?;
         return Ok(Project {
             name,
-            root: dir.to_path_buf(),
+            root: main_checkout(dir),
+            dir: dir.to_path_buf(),
             config,
         });
     }
     Err(FindError::NotFound(start.to_path_buf()))
+}
+
+/// `dir`'s counterpart in the main checkout of its git repository: the parent of
+/// `git rev-parse --git-common-dir`, plus `dir`'s place inside its own worktree. In the main
+/// checkout that is `dir` itself; in a task worktree it is the same folder in the main one.
+/// Outside git, or when git can't say (a bare repository, a separate git dir), `dir`.
+pub fn main_checkout(dir: &Path) -> PathBuf {
+    let resolve = || -> Option<PathBuf> {
+        let here = dir.canonicalize().ok()?;
+        let common = here
+            .join(git(&here, "--git-common-dir")?)
+            .canonicalize()
+            .ok()?;
+        if common.file_name()? != ".git" {
+            return None;
+        }
+        let top = Path::new(&git(&here, "--show-toplevel")?)
+            .canonicalize()
+            .ok()?;
+        let inside = here.strip_prefix(&top).ok()?;
+        Some(common.parent()?.join(inside))
+    };
+    resolve().unwrap_or_else(|| dir.to_path_buf())
+}
+
+/// `git rev-parse <arg>` in `dir`, trimmed; `None` if git fails or isn't there.
+fn git(dir: &Path, arg: &str) -> Option<String> {
+    let out = Command::new("git")
+        .args(["rev-parse", arg])
+        .current_dir(dir)
+        .output()
+        .ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    let text = text.trim();
+    (out.status.success() && !text.is_empty()).then(|| text.to_string())
 }
 
 /// `name` under `[project]`, read the way the hook scripts read `hive.toml` (docs/config.md):
@@ -99,7 +140,8 @@ mod tests {
 
         let p = find(&deep).unwrap();
         assert_eq!(p.name, "demo");
-        assert_eq!(p.root, tmp.join("proj"));
+        assert_eq!(p.root, tmp.join("proj"), "outside git, the folder itself");
+        assert_eq!(p.dir, tmp.join("proj"));
 
         std::fs::write(tmp.join("proj/hive.toml"), "[project]\n").unwrap();
         assert!(matches!(find(&deep), Err(FindError::NoName(_))));

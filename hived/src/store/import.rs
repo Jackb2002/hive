@@ -34,64 +34,7 @@ impl SqliteStore {
             "project {project} is not registered"
         );
         let existing = load_tasks(&tx, project)?;
-        let now = time::now();
-        for t in &board.tasks {
-            let old = existing.iter().find(|r| r.task.id == t.id);
-            let since = match old {
-                Some(o) if o.task.stage == t.stage => o.stage_since.clone(),
-                _ => now.clone(),
-            };
-            // The board has no `blocked_from`: keep what we know if it is still blocked.
-            let blocked_from = old
-                .filter(|o| t.stage == Stage::Blocked && o.task.stage == Stage::Blocked)
-                .and_then(|o| o.blocked_from.map(Stage::as_str));
-            let blocked_reason = old
-                .filter(|_| t.stage == Stage::Blocked)
-                .and_then(|o| o.blocked_reason.clone());
-            tx.execute(
-                "INSERT INTO tasks (project, id, title, stage, depends, files, spec, done_when,
-                                    blocked_from, blocked_reason, stage_since, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
-                 ON CONFLICT(project, id) DO UPDATE SET title = ?3, stage = ?4, depends = ?5,
-                   files = ?6, spec = ?7, done_when = ?8, blocked_from = ?9, blocked_reason = ?10,
-                   stage_since = ?11, updated_at = ?12",
-                params![
-                    project,
-                    t.id,
-                    t.title,
-                    t.stage.as_str(),
-                    serde_json::to_string(&t.depends)?,
-                    serde_json::to_string(&t.files)?,
-                    t.spec,
-                    serde_json::to_string(&t.done_when)?,
-                    blocked_from,
-                    blocked_reason,
-                    since,
-                    now
-                ],
-            )?;
-            let held = old.and_then(|o| o.task.owner.as_deref());
-            if held != t.owner.as_deref() {
-                tx.execute(
-                    "UPDATE assignments SET ended_at = ?3, end_reason = 'abandoned'
-                     WHERE project = ?1 AND task = ?2 AND ended_at IS NULL",
-                    params![project, t.id, now],
-                )?;
-                if let Some(branch) = &t.owner {
-                    tx.execute(
-                        "INSERT INTO agents (project, role, level, started_at, stopped_at)
-                         VALUES (?1, ?2, 'senior', ?3, ?3)",
-                        params![project, IMPORTED_ROLE, now],
-                    )?;
-                    let agent = tx.last_insert_rowid();
-                    tx.execute(
-                        "INSERT INTO assignments (project, task, agent, branch, started_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5)",
-                        params![project, t.id, agent, branch, now],
-                    )?;
-                }
-            }
-        }
+        import_tasks(&tx, project, &board.tasks, &existing)?;
         tx.commit()?;
         Ok(board.tasks.len())
     }
@@ -120,23 +63,13 @@ impl SqliteStore {
         })
     }
 
-    /// Writes the board to `path`, keeping the `## Rules` of the board already there (if it
-    /// parses). Writes a temporary file and renames it, so readers never see half a board.
+    /// Writes the board to `path`, keeping the `## Rules` (if it parses) and the sections
+    /// hived doesn't know of the board already there. Writes a temporary file and renames it,
+    /// so readers never see half a board.
     pub fn write_board_file(&self, project: &str, path: &Path) -> anyhow::Result<()> {
-        let mut b = self.export_board(project)?;
-        if let Ok(old) = std::fs::read_to_string(path)
-            && let Ok(old) = board::parse(&old)
-        {
-            b.rules = old.rules;
-        }
-        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = path.with_extension("md.tmp");
-        std::fs::write(&tmp, board::render(&b))
-            .with_context(|| format!("writing {}", tmp.display()))?;
-        std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
-        Ok(())
+        let b = self.export_board(project)?;
+        let old = std::fs::read_to_string(path).unwrap_or_default();
+        write_atomic(path, &render_over(b, &old))
     }
 
     /// Imports a `.hive/events.jsonl` (one event per line, as v0 hooks write it). Bad lines are
@@ -173,6 +106,96 @@ impl SqliteStore {
         tx.commit()?;
         Ok(report)
     }
+}
+
+/// Inserts or updates `tasks` as a board states them (see [`SqliteStore::import_board`]);
+/// `existing` is the project's tasks before. Runs in the caller's transaction.
+pub(super) fn import_tasks(
+    tx: &Connection,
+    project: &str,
+    tasks: &[crate::model::Task],
+    existing: &[TaskRow],
+) -> anyhow::Result<()> {
+    let now = time::now();
+    for t in tasks {
+        let old = existing.iter().find(|r| r.task.id == t.id);
+        let since = match old {
+            Some(o) if o.task.stage == t.stage => o.stage_since.clone(),
+            _ => now.clone(),
+        };
+        // The board has no `blocked_from`: keep what we know if it is still blocked.
+        let blocked_from = old
+            .filter(|o| t.stage == Stage::Blocked && o.task.stage == Stage::Blocked)
+            .and_then(|o| o.blocked_from.map(Stage::as_str));
+        let blocked_reason = old
+            .filter(|_| t.stage == Stage::Blocked)
+            .and_then(|o| o.blocked_reason.clone());
+        tx.execute(
+            "INSERT INTO tasks (project, id, title, stage, depends, files, spec, done_when,
+                                blocked_from, blocked_reason, stage_since, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             ON CONFLICT(project, id) DO UPDATE SET title = ?3, stage = ?4, depends = ?5,
+               files = ?6, spec = ?7, done_when = ?8, blocked_from = ?9, blocked_reason = ?10,
+               stage_since = ?11, updated_at = ?12",
+            params![
+                project,
+                t.id,
+                t.title,
+                t.stage.as_str(),
+                serde_json::to_string(&t.depends)?,
+                serde_json::to_string(&t.files)?,
+                t.spec,
+                serde_json::to_string(&t.done_when)?,
+                blocked_from,
+                blocked_reason,
+                since,
+                now
+            ],
+        )?;
+        let held = old.and_then(|o| o.task.owner.as_deref());
+        if held != t.owner.as_deref() {
+            tx.execute(
+                "UPDATE assignments SET ended_at = ?3, end_reason = 'abandoned'
+                 WHERE project = ?1 AND task = ?2 AND ended_at IS NULL",
+                params![project, t.id, now],
+            )?;
+            if let Some(branch) = &t.owner {
+                tx.execute(
+                    "INSERT INTO agents (project, role, level, started_at, stopped_at)
+                     VALUES (?1, ?2, 'senior', ?3, ?3)",
+                    params![project, IMPORTED_ROLE, now],
+                )?;
+                let agent = tx.last_insert_rowid();
+                tx.execute(
+                    "INSERT INTO assignments (project, task, agent, branch, started_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![project, t.id, agent, branch, now],
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `board` as the file at hand should read: its rules and the sections hived doesn't know are
+/// taken from `old` (the file's current text, which need not parse).
+pub(super) fn render_over(mut board: Board, old: &str) -> String {
+    if let Ok(parsed) = board::parse(old) {
+        board.rules = parsed.rules;
+    }
+    board::render_keeping(&board, &board::extras(old))
+}
+
+/// Writes a temporary file next to `path` (named for this process, so two writers never share
+/// one) and renames it over `path`.
+pub(super) fn write_atomic(path: &Path, text: &str) -> anyhow::Result<()> {
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension(format!("md.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
+    Ok(())
 }
 
 fn is_stored(conn: &Connection, e: &Event) -> rusqlite::Result<bool> {
