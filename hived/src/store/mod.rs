@@ -9,6 +9,7 @@
 //! The tools act on the bound project ([`SqliteStore::with_project`]); `Store` (HTTP) and the
 //! imports name their project.
 
+mod actions;
 mod import;
 pub mod overlap;
 mod state;
@@ -27,24 +28,29 @@ use anyhow::Context;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// The environment variable holding the Claude Code session id in `hived --mcp`.
 pub const SESSION_ENV: &str = "CLAUDE_CODE_SESSION_ID";
 
 pub struct SqliteStore {
-    conn: Mutex<Connection>,
+    /// Shared with the stores [`acting_for`](Self::acting_for) makes, never across processes.
+    conn: Arc<Mutex<Connection>>,
     project: Option<String>,
     session: Option<String>,
+    /// Who the tools' events name instead of the claim's agent: `you` for actions taken in
+    /// the dashboard or app (docs/v2-plan.md#new-routes). Those events carry no level or session.
+    actor: Option<String>,
 }
 
 impl SqliteStore {
     /// Wraps an open connection that already has the schema (`db::open`).
     pub fn new(conn: Connection) -> Self {
         SqliteStore {
-            conn: Mutex::new(conn),
+            conn: Arc::new(Mutex::new(conn)),
             project: None,
             session: None,
+            actor: None,
         }
     }
 
@@ -279,6 +285,7 @@ fn is_ready(row: &TaskRow, rows: &[TaskRow]) -> bool {
 pub(crate) fn task_views(conn: &Connection, project: &str) -> rusqlite::Result<Vec<TaskView>> {
     let rows = load_tasks(conn, project)?;
     let mut claims = open_claims(conn, project)?;
+    let approved = approved_tasks(conn, project)?;
     Ok(rows
         .iter()
         .map(|r| TaskView {
@@ -287,8 +294,25 @@ pub(crate) fn task_views(conn: &Connection, project: &str) -> rusqlite::Result<V
             claim: claims.remove(&r.task.id),
             stage_since: r.stage_since.clone(),
             blocked_reason: r.blocked_reason.clone(),
+            approved: r.task.stage == Stage::NeedsYou && approved.contains(&r.task.id),
         })
         .collect())
+}
+
+/// Tasks with a `merge.approved` newer than their latest `task.stage`: approved since they
+/// last moved. `TaskView.approved` also needs the task to still be in `needs-you`.
+pub(crate) fn approved_tasks(
+    conn: &Connection,
+    project: &str,
+) -> rusqlite::Result<HashSet<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT task FROM events WHERE project = ?1 AND task IS NOT NULL
+           AND kind IN ('task.stage', 'merge.approved')
+         GROUP BY task
+         HAVING MAX(CASE WHEN kind = 'merge.approved' THEN id END)
+              > COALESCE(MAX(CASE WHEN kind = 'task.stage' THEN id END), 0)",
+    )?;
+    stmt.query_map([project], |r| r.get(0))?.collect()
 }
 
 pub(crate) fn task_view(

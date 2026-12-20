@@ -16,6 +16,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+/// The write token these servers use (`serve_with`, so `~/.hive/token` is never read).
+const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
 // ---------- fake store ----------
 
 #[derive(Default)]
@@ -178,6 +181,7 @@ fn view(t: Task, since: u64) -> TaskView {
         claim: None,
         stage_since: iso(since),
         blocked_reason: None,
+        approved: false,
         task: t,
     }
 }
@@ -564,7 +568,7 @@ fn sample() -> FakeStore {
 async fn start(store: Arc<FakeStore>) -> SocketAddr {
     let listener = http::bind(0).await.unwrap();
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(http::serve(listener, store));
+    tokio::spawn(http::serve_with(listener, store, TOKEN.into()));
     addr
 }
 
@@ -906,5 +910,7 @@ async fn demo_server() {
                 .unwrap();
         }
     });
-    http::serve(listener, store).await.unwrap();
+    http::serve_with(listener, store, TOKEN.into())
+        .await
+        .unwrap();
 }

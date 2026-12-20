@@ -50,7 +50,7 @@ impl SqliteStore {
         claim: Option<&Claim>,
         data: Value,
     ) -> Event {
-        Event {
+        let mut e = Event {
             id: None,
             ts: time::now(),
             project: project.to_string(),
@@ -64,7 +64,12 @@ impl SqliteStore {
                 .or_else(|| claim.and_then(|c| c.session.clone())),
             branch: claim.map(|c| c.branch.clone()),
             data,
+        };
+        // An action from the dashboard or app: the person, not the claim's agent (v2).
+        if let Some(actor) = &self.actor {
+            (e.agent, e.level, e.session) = (Some(actor.clone()), None, None);
         }
+        e
     }
 
     fn send(&self, tx: &Connection, e: Event) -> ToolResult<()> {

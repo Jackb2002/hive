@@ -92,6 +92,9 @@ pub struct TaskView {
     /// When it entered its current stage.
     pub stage_since: String,
     pub blocked_reason: Option<String>,
+    /// You approved its merge (`merge.approved`) and it is still in `needs-you` (v2).
+    #[serde(default)]
+    pub approved: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
