@@ -4,13 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
+<!-- hived fills in its write token when it serves this page (docs/v2-plan.md). -->
+<meta name="hive-token" content="">
 <title>hive</title>
 <link rel="stylesheet" href="/assets/dashboard.css">
 </head>
 <body>
-<!-- The hive dashboard (docs/components/dashboard.md). Read-only; plain HTML, CSS and JS,
-     no build step. Data: GET /api/projects, GET /api/projects/{p}, and the live
-     server-sent events from GET /api/projects/{p}/stream. -->
+<!-- The hive dashboard (docs/components/dashboard.md). Plain HTML, CSS and JS, no build
+     step. Data: GET /api/projects, GET /api/projects/{p}, the live server-sent events from
+     GET /api/projects/{p}/stream; actions and settings through the v2 write routes. -->
 <header class="top">
   <a class="brand" href="#/">hive</a>
   <nav class="crumb" id="crumb"></nav>

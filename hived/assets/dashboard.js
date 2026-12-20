@@ -1,7 +1,11 @@
-// hive dashboard (docs/components/dashboard.md). Read-only, no build step.
-// Routes: #/ projects · #/p/<project> board · #/p/<project>/t/<task> task detail.
+// hive dashboard (docs/components/dashboard.md). No build step.
+// Routes: #/ projects · #/p/<project> board · #/p/<project>/t/<task> task detail ·
+// #/p/<project>/settings the project's hive.toml as a form.
 // Live: the project's state from GET /api/projects/{p}, then new events from the
 // server-sent stream; each event is added to the log and the state is fetched again.
+// Actions (tick, answer, approve, send back, release, save settings) go to hived's write
+// routes with the X-Hive-Token header from <meta name="hive-token">; the page shows the
+// result or the error's text, and the stream brings the change in.
 "use strict";
 
 const STAGES = ["backlog", "spec", "planned", "building", "verifying", "review", "needs-you", "done", "blocked"];
@@ -16,10 +20,25 @@ const REASON_LABEL = {
   "manual-check": "Manual check", merge: "Merge", decision: "Decision",
   answer: "Answer", permission: "Permission", "gate-exhausted": "Gate gave up",
 };
+// docs/roles.md: what each does and its default level.
+const ROLES = [
+  ["product", "Product", "Direction, scope, what done means", "lead"],
+  ["architect", "Architect", "Interfaces and structure; splits specs into tasks", "lead"],
+  ["designer", "Designer", "UI and interaction design; checks built UI", "senior"],
+  ["developer", "Developer", "Builds one task to its spec", "senior"],
+  ["tester", "Tester", "Tries to break things; writes tests", "junior"],
+  ["reviewer", "Reviewer", "Finds bugs and rule breaks", "lead"],
+  ["analyst", "Analyst", "Benchmarks and numbers", "junior"],
+  ["writer", "Writer", "Docs and release notes", "junior"],
+];
+const ROLE_LABEL = Object.fromEntries(ROLES.map(([k, label]) => [k, label]));
+// Stages a task can be sent back to building from (Stage::can_move_to).
+const BACK_FROM = new Set(["verifying", "review", "needs-you"]);
 const MAX_EVENTS = 1000;
 
 const S = {
   route: { view: "projects" },
+  mode: null,       // "project" or "settings" once a project is open
   projects: [],
   name: null,       // project shown
   state: null,      // its ProjectState
@@ -28,6 +47,10 @@ const S = {
   es: null,         // EventSource
   refreshTimer: null,
   filter: { task: "", agent: "", kind: "" },
+  // Actions in flight, inline forms open, typed text and results, by key ("need:T5:approve").
+  ui: { open: {}, text: {}, busy: {}, msg: {} },
+  timeline: null,   // {task, events, loading, error}: GET .../events?task= for the open task
+  settings: null,   // the settings screen; see loadSettings
 };
 
 // ---------- small helpers ----------
@@ -39,6 +62,7 @@ function h(tag, attrs, ...kids) {
     if (k === "class") el.className = v;
     else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
     else if (k === "dataset") Object.assign(el.dataset, v);
+    else if (k === "value" || k === "checked") el[k] = v;
     else el.setAttribute(k, v === true ? "" : v);
   }
   for (const kid of kids.flat(Infinity)) {
@@ -53,6 +77,7 @@ const put = (el, ...kids) => el.replaceChildren(...kids.flat(Infinity).filter((k
 const since = (ts) => (ago(ts) === "now" ? "just now" : `${ago(ts)}`);
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + "s"}`;
+const enc = encodeURIComponent;
 
 function ago(ts) {
   const t = Date.parse(ts);
@@ -83,6 +108,35 @@ async function getJSON(url) {
   return r.json();
 }
 
+/** hived's token for write routes, from the page it served. */
+function token() {
+  for (const m of document.querySelectorAll('meta[name="hive-token"]')) if (m.content) return m.content;
+  return "";
+}
+
+/** A write route: JSON in and out, the token header; throws with hived's error text. */
+async function send(method, url, body) {
+  const r = await fetch(url, {
+    method,
+    headers: { "content-type": "application/json", accept: "application/json", "X-Hive-Token": token() },
+    body: JSON.stringify(body || {}),
+  });
+  let data = null;
+  try { data = await r.json(); } catch (_) { /* empty or not JSON */ }
+  if (!r.ok) {
+    const err = new Error((data && data.error) || `${r.status} ${r.statusText}`.trim());
+    err.status = r.status;
+    throw err;
+  }
+  return data;
+}
+function errText(e) {
+  if (e.status === 401) return `hived refused the token: ${e.message}. Reload the page to pick up a new one.`;
+  if (e.status === 404 && /^404/.test(e.message)) return "This hived doesn't have that action yet (404). Update hived.";
+  if (!e.status) return `Can't reach hived: ${e.message}`;
+  return e.message;
+}
+
 function banner(msg) {
   const b = $("banner");
   b.hidden = !msg;
@@ -95,16 +149,43 @@ function setLive(mode) {
   el.querySelector("span").textContent = mode === "live" ? "live" : mode === "wait" ? "reconnecting" : "offline";
 }
 
+/** Runs a redraw, keeping focus and the caret in the control with the same data-fk. */
+function keepFocus(fn) {
+  const a = document.activeElement;
+  const key = a && a.dataset ? a.dataset.fk : null;
+  let sel = null;
+  try { if (key && typeof a.selectionStart === "number") sel = [a.selectionStart, a.selectionEnd]; } catch (_) { /* no selection */ }
+  fn();
+  if (!key) return;
+  const b = document.querySelector(`[data-fk="${CSS.escape(key)}"]`);
+  if (!b || b === document.activeElement) return;
+  b.focus({ preventScroll: true });
+  if (sel) try { b.setSelectionRange(sel[0], sel[1]); } catch (_) { /* not a text field */ }
+}
+
 // ---------- routing ----------
 
 function parseRoute() {
   const parts = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
+  if (parts[0] === "p" && parts[1] && parts[2] === "settings") return { view: "settings", name: parts[1] };
   if (parts[0] === "p" && parts[1]) return { view: "project", name: parts[1], task: parts[2] === "t" ? parts[3] : null };
   return { view: "projects" };
 }
-const projectHref = (name) => `#/p/${encodeURIComponent(name)}`;
-const taskHref = (name, id) => `${projectHref(name)}/t/${encodeURIComponent(id)}`;
+const projectHref = (name) => `#/p/${enc(name)}`;
+const settingsHref = (name) => `${projectHref(name)}/settings`;
+const taskHref = (name, id) => `${projectHref(name)}/t/${enc(id)}`;
 function openTask(id) { location.hash = taskHref(S.name, id); }
+
+function resetProject(name) {
+  closeStream();
+  S.name = name;
+  S.state = null;
+  S.events = [];
+  S.lastId = 0;
+  S.filter = { task: "", agent: "", kind: "" };
+  S.ui = { open: {}, text: {}, busy: {}, msg: {} };
+  S.timeline = null;
+}
 
 async function onRoute() {
   S.route = parseRoute();
@@ -112,19 +193,26 @@ async function onRoute() {
     closeStream();
     S.name = null;
     S.state = null;
+    S.mode = null;
     await loadProjects();
     renderProjects();
-  } else if (S.route.name !== S.name) {
+  } else if (S.route.view === "settings") {
+    if (S.route.name !== S.name) resetProject(S.route.name);
     closeStream();
-    S.name = S.route.name;
-    S.state = null;
-    S.events = [];
-    S.lastId = 0;
-    S.filter = { task: "", agent: "", kind: "" };
+    S.mode = "settings";
+    renderHeader();
+    loadProjects().then(renderHeader);
+    await loadSettings();
+  } else if (S.route.name !== S.name || S.mode !== "project") {
+    if (S.route.name !== S.name) resetProject(S.route.name);
+    S.mode = "project";
     buildProjectSkeleton();
     loadProjects().then(renderHeader);
     await refresh();
     openStream();
+  }
+  if (S.route.view === "project" && S.route.task && (!S.timeline || S.timeline.task !== S.route.task)) {
+    loadTimeline(S.route.task);
   }
   renderDrawer();
 }
@@ -142,9 +230,9 @@ async function loadProjects() {
 
 async function refresh() {
   const name = S.name;
-  if (!name) return;
+  if (!name || S.mode !== "project") return;
   try {
-    const st = await getJSON(`/api/projects/${encodeURIComponent(name)}`);
+    const st = await getJSON(`/api/projects/${enc(name)}`);
     if (name !== S.name) return;
     S.state = st;
     mergeEvents(st.events, false);
@@ -176,7 +264,7 @@ function mergeEvents(list, fresh) {
 function openStream() {
   closeStream();
   if (!S.state) return;
-  const url = `/api/projects/${encodeURIComponent(S.name)}/stream?after=${S.lastId}`;
+  const url = `/api/projects/${enc(S.name)}/stream?after=${S.lastId}`;
   const es = new EventSource(url);
   S.es = es;
   es.onopen = () => setLive("live");
@@ -186,7 +274,7 @@ function openStream() {
     try { ev = JSON.parse(m.data); } catch (_) { return; }
     if (mergeEvents([ev], true).length) {
       renderLog();
-      renderDrawer();
+      keepFocus(renderDrawer);
       scheduleRefresh();
     }
   };
@@ -197,10 +285,41 @@ function closeStream() {
   setLive("off");
 }
 
+/** The open task's whole timeline from the events route, a page of up to 1000 at a time. */
+async function loadTimeline(id) {
+  const name = S.name;
+  const tl = { task: id, events: [], loading: true, error: null };
+  S.timeline = tl;
+  try {
+    let after = 0;
+    for (let page = 0; page < 10; page++) {
+      const q = `task=${enc(id)}&limit=1000${page ? `&after=${after}` : ""}`;
+      const evs = await getJSON(`/api/projects/${enc(name)}/events?${q}`);
+      if (S.timeline !== tl) return;
+      tl.events.push(...evs);
+      if (evs.length < 1000) break;
+      after = evs[evs.length - 1].id;
+    }
+  } catch (e) {
+    if (S.timeline !== tl) return;
+    tl.error = e.status === 404 && /^404/.test(e.message) ? "this hived has no events route yet" : e.message;
+  }
+  tl.loading = false;
+  keepFocus(renderDrawer);
+}
+
 // ---------- derived ----------
 
 const tasksById = () => new Map((S.state?.tasks || []).map((t) => [t.id, t]));
 const eventsFor = (id) => S.events.filter((e) => e.task === id);
+/** The task's events: the full timeline merged with live ones, oldest first. */
+function timelineFor(id) {
+  const live = eventsFor(id);
+  if (!S.timeline || S.timeline.task !== id || !S.timeline.events.length) return live;
+  const byId = new Map(S.timeline.events.map((e) => [e.id, e]));
+  for (const e of live) byId.set(e.id, e);
+  return [...byId.values()].sort((a, b) => a.id - b.id);
+}
 function lastOf(id, kind) {
   for (let i = S.events.length - 1; i >= 0; i--) {
     const e = S.events[i];
@@ -210,6 +329,9 @@ function lastOf(id, kind) {
 }
 const findings = (id) => eventsFor(id).filter((e) => e.kind === "review.finding");
 const agentOn = (id) => (S.state?.agents || []).find((a) => a.task === id);
+const needFor = (id) => (S.state?.needs_you || []).find((x) => x.task === id);
+const questionsFor = (id) => (S.state?.open_questions || []).filter((q) => q.task === id);
+const taskPath = (id, what) => `/api/projects/${enc(S.name)}/tasks/${enc(id)}/${what}`;
 
 function summary(e) {
   const d = e.data || {};
@@ -217,6 +339,7 @@ function summary(e) {
     case "task.stage": return `${STAGE_LABEL[d.from] || d.from} → ${STAGE_LABEL[d.to] || d.to}${d.reason ? ` · ${d.reason}` : ""}`;
     case "task.claim": return `claimed${e.agent ? ` by ${e.agent}` : ""}${e.branch ? ` on ${e.branch}` : ""}`;
     case "task.release": return "released";
+    case "task.tick": return `${d.done === false ? "unticked" : "ticked"} ${d.text || `item ${d.item}`}`;
     case "gate.run": {
       const gaveUp = d.result === "fail" && d.attempt > d.max;
       return `gate ${d.result}${gaveUp ? ", gave up" : ""} · attempt ${d.attempt} of ${d.max} · ${Math.round(d.seconds)}s`;
@@ -225,6 +348,8 @@ function summary(e) {
     case "question.open": return `${d.id} asked: ${d.text}`;
     case "question.answered": return `${d.id} answered: ${d.text}`;
     case "needs-you": return `needs you: ${REASON_LABEL[d.reason] || d.reason}`;
+    case "merge.approved": return `merge approved${d.note ? `: ${d.note}` : ""}`;
+    case "settings.changed": return `settings changed: ${(d.keys || []).join(", ")}`;
     case "agent.start": return `${d.role} started${d.model ? ` (${d.model})` : ""}`;
     case "agent.stop": return `${d.role} stopped`;
     case "session.start": return `session started${d.source ? ` (${d.source})` : ""}${d.model ? ` · ${d.model}` : ""}`;
@@ -235,12 +360,174 @@ function summary(e) {
 }
 function kindClass(e) {
   if (e.kind === "gate.run") return e.data?.result === "pass" ? "k-gate-pass" : "k-gate-fail";
+  if (e.kind === "merge.approved") return "k-gate-pass";
   if (e.kind === "needs-you") return "k-needs";
   if (e.kind.startsWith("task.")) return "k-task";
   if (e.kind === "review.finding") return "k-review";
   if (e.kind.startsWith("question.")) return "k-question";
   if (e.kind.startsWith("agent.")) return "k-agent";
   return "";
+}
+
+// ---------- actions ----------
+
+function redraw() {
+  keepFocus(() => {
+    if (S.mode === "project" && $("board")) { renderNeeds(); renderBoard(); }
+    renderDrawer();
+  });
+}
+
+/** Sends one action; `done` is the message shown when it worked. */
+async function act(key, done, method, url, body) {
+  if (S.ui.busy[key]) return;
+  S.ui.busy[key] = true;
+  delete S.ui.msg[key];
+  redraw();
+  try {
+    await send(method, url, body);
+    S.ui.msg[key] = { ok: true, text: done };
+    delete S.ui.open[key];
+    delete S.ui.text[key];
+    scheduleRefresh();
+    // The item often goes away once the change lands; then say it in a toast instead.
+    setTimeout(() => {
+      if (!document.querySelector(`[data-msg="${CSS.escape(key)}"]`)) toast(done);
+    }, 700);
+    setTimeout(() => {
+      if (S.ui.msg[key] && S.ui.msg[key].text === done) { delete S.ui.msg[key]; redraw(); }
+    }, 6000);
+  } catch (e) {
+    S.ui.msg[key] = { ok: false, text: errText(e) };
+  } finally {
+    delete S.ui.busy[key];
+    redraw();
+  }
+}
+
+function actMsg(key) {
+  const m = S.ui.msg[key];
+  if (!m) return null;
+  return h("div", { class: `act-msg ${m.ok ? "ok" : "bad"}`, role: m.ok ? "status" : "alert", "data-msg": key }, m.ok ? `✓ ${m.text}` : m.text);
+}
+
+let toastTimer = null;
+function toast(text) {
+  let el = $("toast");
+  if (!el) {
+    el = h("div", { id: "toast", class: "toast", role: "status" });
+    document.body.append(el);
+  }
+  el.textContent = `✓ ${text}`;
+  el.classList.add("on");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("on"), 3500);
+}
+
+/**
+ * A button that opens a small inline form (or, with `always`, just the form): an optional
+ * text field, a confirm button and Cancel. `run(text)` sends the action.
+ */
+function formAction(key, o) {
+  const busy = !!S.ui.busy[key];
+  const open = o.always || S.ui.open[key];
+  if (!open) {
+    return h("div", { class: "act" },
+      h("button", {
+        class: `btn ${o.cls || ""}`, type: "button", "data-fk": key, title: o.title,
+        onclick: (ev) => { ev.stopPropagation(); S.ui.open[key] = true; delete S.ui.msg[key]; redraw(); focusField(key); },
+      }, o.label),
+      actMsg(key));
+  }
+  const text = S.ui.text[key] || "";
+  const submit = () => {
+    const v = (S.ui.text[key] || "").trim();
+    if (o.required && !v) {
+      S.ui.msg[key] = { ok: false, text: o.required };
+      redraw();
+      focusField(key);
+      return;
+    }
+    o.run(v);
+  };
+  const cancel = () => { delete S.ui.open[key]; delete S.ui.text[key]; delete S.ui.msg[key]; redraw(); };
+  const fieldAttrs = {
+    class: "act-field", "data-fk": `${key}:text`, placeholder: o.placeholder, "aria-label": o.placeholder || o.label,
+    value: text, disabled: busy,
+    oninput: (ev) => { S.ui.text[key] = ev.target.value; },
+    onkeydown: (ev) => {
+      if (ev.key === "Escape" && !o.always) { ev.stopPropagation(); cancel(); }
+      if (ev.key === "Enter" && (o.field !== "textarea" || ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); submit(); }
+    },
+    onclick: (ev) => ev.stopPropagation(),
+  };
+  return h("div", { class: "act-form", onclick: (ev) => ev.stopPropagation() },
+    o.prompt ? h("div", { class: "act-prompt" }, o.prompt) : null,
+    o.field === "textarea" ? h("textarea", { ...fieldAttrs, rows: 2 })
+      : o.field ? h("input", { ...fieldAttrs, type: "text" }) : null,
+    h("div", { class: "act-row" },
+      h("button", { class: `btn primary ${o.cls || ""}`, type: "button", disabled: busy, "data-fk": `${key}:go`, onclick: submit },
+        busy ? (o.busyLabel || "Sending…") : o.confirm),
+      o.always ? null : h("button", { class: "btn quiet", type: "button", disabled: busy, onclick: cancel }, "Cancel"),
+      o.field === "textarea" && !busy ? h("span", { class: "hint" }, "⌘↵ to send") : null),
+    actMsg(key));
+}
+function focusField(key) {
+  requestAnimationFrame(() => {
+    const el = document.querySelector(`[data-fk="${CSS.escape(`${key}:text`)}"]`) ||
+      document.querySelector(`[data-fk="${CSS.escape(`${key}:go`)}"]`);
+    if (el) el.focus();
+  });
+}
+
+function approveAction(where, t) {
+  if (t.approved) return h("span", { class: "badge ok", title: "Approved; the organiser merges it next" }, "approved");
+  const key = `${where}:${t.id}:approve`;
+  return formAction(key, {
+    label: "Approve merge", cls: "go", field: "input", placeholder: "Note for the merge (optional)", confirm: "Approve",
+    run: (note) => act(key, "Approved", "POST", taskPath(t.id, "approve"), note ? { note } : {}),
+  });
+}
+function sendBackAction(where, t) {
+  if (!BACK_FROM.has(t.stage)) return null;
+  const key = `${where}:${t.id}:back`;
+  return formAction(key, {
+    label: "Send back", field: "input", placeholder: "What needs fixing?", confirm: "Send back to building",
+    required: "Say what needs fixing, so the agent knows.",
+    run: (reason) => act(key, "Sent back to building", "POST", taskPath(t.id, "move"), { to: "building", reason }),
+  });
+}
+function releaseAction(where, t) {
+  if (t.stage !== "building" || !t.claim) return null;
+  const key = `${where}:${t.id}:release`;
+  return formAction(key, {
+    label: "Release", title: "End the agent's claim and put the task back in planned",
+    prompt: `Release ${t.id}? ${t.claim.agent}'s claim ends and the task goes back to planned.`,
+    confirm: "Release", cls: "warn",
+    run: () => act(key, "Released", "POST", taskPath(t.id, "release")),
+  });
+}
+function answerAction(where, q) {
+  const key = `${where}:${q.id}:answer`;
+  return formAction(key, {
+    always: true, field: "textarea", placeholder: `Answer ${q.id}`, confirm: "Answer",
+    required: "Write an answer first.",
+    run: (text) => act(key, `Answered ${q.id}`, "POST", `/api/projects/${enc(S.name)}/questions/${enc(q.id)}/answer`, { text }),
+  });
+}
+/** One done-when item as a checkbox that ticks or unticks it. */
+function tickBox(where, t, c, i) {
+  const key = `${where}:${t.id}:tick:${i + 1}`;
+  const busy = !!S.ui.busy[key];
+  return h("li", { class: c.done ? "done" : "" },
+    h("label", { class: "tick" },
+      h("input", {
+        type: "checkbox", checked: busy ? !c.done : c.done, disabled: busy, "data-fk": key,
+        onchange: (ev) => act(key, ev.target.checked ? "Ticked" : "Unticked", "POST", taskPath(t.id, "tick"), { item: i + 1, done: ev.target.checked }),
+      }),
+      h("span", { class: "text" }, c.text.replace(/^Manual check:\s*/i, "")),
+      where === "drawer" && !c.done ? h("span", { class: "badge warn" }, "you") : null),
+    actMsg(key));
 }
 
 // ---------- header ----------
@@ -250,20 +537,27 @@ function renderHeader() {
   crumb.replaceChildren();
   const sum = $("summary");
   sum.replaceChildren();
+  const inProject = S.route.view === "project" || S.route.view === "settings";
   $("live").hidden = S.route.view !== "project";
-  if (S.route.view !== "project") {
+  if (!inProject) {
     document.title = "hive";
     return;
   }
   const names = S.projects.map((p) => p.name);
   if (!names.includes(S.name)) names.push(S.name);
+  const settings = S.route.view === "settings";
   crumb.append(
     h("span", { class: "faint" }, "/"),
-    h("select", { "aria-label": "Project", onchange: (ev) => { location.hash = projectHref(ev.target.value); } },
-      names.map((n) => h("option", { value: n, selected: n === S.name }, n))),
+    h("select", {
+      "aria-label": "Project",
+      onchange: (ev) => { location.hash = (settings ? settingsHref : projectHref)(ev.target.value); },
+    }, names.map((n) => h("option", { value: n, selected: n === S.name }, n))),
+    h("nav", { class: "tabs", "aria-label": "Views" },
+      h("a", { href: projectHref(S.name), class: settings ? "" : "on", "aria-current": settings ? null : "page" }, "Board"),
+      h("a", { href: settingsHref(S.name), class: settings ? "on" : "", "aria-current": settings ? "page" : null }, "Settings")),
   );
-  document.title = `${S.name} · hive`;
-  if (!S.state) return;
+  document.title = `${S.name}${settings ? " settings" : ""} · hive`;
+  if (settings || !S.state) return;
   const agents = S.state.agents.length;
   const needs = S.state.needs_you.length;
   sum.append(
@@ -330,12 +624,38 @@ function buildProjectSkeleton() {
 
 function renderProject() {
   renderHeader();
-  if (S.route.view !== "project" || !$("board")) return;
-  renderNeeds();
-  renderBoard();
-  renderAgents();
-  renderLog();
-  renderDrawer();
+  if (S.mode !== "project" || !$("board")) return;
+  keepFocus(() => {
+    renderNeeds();
+    renderBoard();
+    renderAgents();
+    renderLog();
+    renderDrawer();
+  });
+}
+
+/** What you can do about one needs-you item, right on it. */
+function needActions(n, t) {
+  const out = [];
+  const q = n.question ? (S.state.open_questions || []).find((x) => x.id === n.question) : null;
+  if (q) {
+    if (q.text && q.text !== n.detail) out.push(h("div", { class: "question" }, q.text));
+    if (q.context) out.push(h("div", { class: "faint small" }, "More: ", /^https?:\/\//.test(q.context) ? h("a", { href: q.context, target: "_blank", rel: "noopener" }, q.context) : h("span", { class: "mono" }, q.context)));
+    out.push(answerAction("need", q));
+  }
+  if (!t) return out;
+  if (n.reason === "manual-check") {
+    const items = t.done_when.map((c, i) => [c, i]).filter(([c]) => c.manual);
+    const shown = items.filter(([c, i]) => !c.done || S.ui.busy[`need:${t.id}:tick:${i + 1}`] || S.ui.msg[`need:${t.id}:tick:${i + 1}`]);
+    if (shown.length) out.push(h("ul", { class: "checks" }, shown.map(([c, i]) => tickBox("need", t, c, i))));
+    else if (items.length) out.push(h("div", { class: "muted small" }, "All manual checks ticked."));
+  }
+  const row = [];
+  if (t.stage === "needs-you" && (n.reason === "merge" || t.approved)) row.push(approveAction("need", t));
+  if (n.reason === "permission") row.push(h("span", { class: "muted small" }, "Answer the prompt in the Claude app."));
+  if (n.reason !== "answer" || !q) row.push(sendBackAction("need", t));
+  if (row.filter(Boolean).length) out.push(h("div", { class: "acts" }, row));
+  return out;
 }
 
 function renderNeeds() {
@@ -353,19 +673,27 @@ function renderNeeds() {
     h("div", { class: "needs-items" }, items.map((n) => {
       const t = n.task ? byId.get(n.task) : null;
       const what = t ? `${t.id} ${t.title}` : n.task || n.question || "";
-      return h("button", { class: "need", type: "button", disabled: !n.task, onclick: () => n.task && openTask(n.task) },
+      return h("div", { class: "need", dataset: { reason: n.reason } },
         h("div", { class: "row" },
           h("span", { class: "reason" }, REASON_LABEL[n.reason] || n.reason),
-          h("span", { class: "what" }, what),
+          n.task
+            ? h("button", { class: "what link", type: "button", title: `Open ${n.task}`, onclick: () => openTask(n.task) }, what)
+            : h("span", { class: "what" }, what),
           h("span", { class: "age", title: n.since }, ago(n.since))),
-        h("div", { class: "detail" }, n.detail));
+        h("div", { class: "detail" }, n.detail),
+        needActions(n, t));
     })),
   );
+}
+
+function roleChip(role) {
+  return role ? h("span", { class: "role-chip", title: "Role" }, ROLE_LABEL[role] || role) : null;
 }
 
 function cardMeta(t) {
   const bits = [];
   const ag = agentOn(t.id);
+  if (t.role) bits.push(roleChip(t.role));
   if (t.claim) {
     bits.push(h("span", { class: `level ${t.claim.level}` }, cap(t.claim.level)));
     bits.push(h("span", null, [t.claim.agent, ag?.model].filter(Boolean).join(" · ")));
@@ -398,7 +726,7 @@ function cardMeta(t) {
   }
   if (t.stage === "blocked" && t.blocked_reason) extra.push(h("span", { class: "badge bad" }, t.blocked_reason));
   if (t.stage === "needs-you") {
-    const n = (S.state.needs_you || []).find((x) => x.task === t.id);
+    const n = needFor(t.id);
     if (n) extra.push(h("span", { class: "badge warn" }, REASON_LABEL[n.reason] || n.reason));
   }
   const checks = t.done_when || [];
@@ -407,6 +735,15 @@ function cardMeta(t) {
     extra.push(h("span", { title: "done-when items ticked" }, `☑ ${done}/${checks.length}`));
   }
   return [bits, line2, extra].filter((l) => l.length).map((l) => h("div", { class: "meta" }, l));
+}
+
+/** The one thing worth doing from the board, if any: approve a merge or release a claim. */
+function cardActions(t) {
+  const acts = [];
+  if (t.stage === "needs-you" && (t.approved || needFor(t.id)?.reason === "merge")) acts.push(approveAction("card", t));
+  acts.push(releaseAction("card", t));
+  const shown = acts.filter(Boolean);
+  return shown.length ? h("div", { class: "card-actions" }, shown) : null;
 }
 
 function renderBoard() {
@@ -420,9 +757,11 @@ function renderBoard() {
       h("div", { class: "col-head" }, h("span", { class: "dot" }), STAGE_LABEL[s], h("span", { class: "n" }, String(by[s].length))),
       by[s].length
         ? h("div", { class: "cards" }, by[s].map((t) =>
-          h("button", { class: "card", type: "button", dataset: { stage: t.stage }, onclick: () => openTask(t.id) },
-            h("div", { class: "title" }, h("span", { class: "id" }, t.id), t.title),
-            cardMeta(t))))
+          h("div", { class: "card", dataset: { stage: t.stage } },
+            h("button", { class: "card-main", type: "button", onclick: () => openTask(t.id) },
+              h("div", { class: "title" }, h("span", { class: "id" }, t.id), t.title),
+              cardMeta(t)),
+            cardActions(t))))
         : h("div", { class: "col-empty" }, "—"))));
 }
 
@@ -500,14 +839,16 @@ function renderDrawer() {
     return;
   }
   const ag = agentOn(t.id);
-  const evs = eventsFor(t.id);
+  const evs = timelineFor(t.id);
   const gates = evs.filter((e) => e.kind === "gate.run");
   const fs = evs.filter((e) => e.kind === "review.finding");
-  const need = (S.state.needs_you || []).find((x) => x.task === t.id);
+  const need = needFor(t.id);
   const facts = [
     ["Stage", h("span", { class: "stage-pill", dataset: { stage: t.stage } }, STAGE_LABEL[t.stage]), ` · ${since(t.stage_since)}`],
     need && ["Needs you", h("span", { class: "reason" }, REASON_LABEL[need.reason] || need.reason), ` ${need.detail}`],
+    t.approved && ["Merge", h("span", { class: "badge ok" }, "approved"), " waiting for the organiser"],
     t.blocked_reason && ["Blocked", t.blocked_reason],
+    t.role && ["Role", roleChip(t.role)],
     t.claim && ["Agent", h("span", { class: `level ${t.claim.level}` }, cap(t.claim.level)), ` ${t.claim.agent}${ag?.model ? ` · ${ag.model}` : ""} · claimed ${since(t.claim.since)}`],
     (t.claim?.branch || t.owner) && ["Branch", h("span", { class: "mono" }, t.claim?.branch || t.owner)],
     ["Spec", /^https?:\/\//.test(t.spec) ? h("a", { href: t.spec, target: "_blank", rel: "noopener" }, t.spec) : h("span", { class: "mono" }, t.spec || "—")],
@@ -516,16 +857,32 @@ function renderDrawer() {
     t.stage === "planned" && ["Ready", t.ready ? h("span", { class: "badge ok" }, "ready") : "not yet"],
   ].filter(Boolean);
 
+  const qs = questionsFor(t.id);
+  const acts = [
+    t.stage === "needs-you" ? approveAction("drawer", t) : null,
+    sendBackAction("drawer", t),
+    releaseAction("drawer", t),
+  ].filter(Boolean);
+
+  const tl = S.timeline && S.timeline.task === t.id ? S.timeline : null;
   put(drawer,
     h("button", { class: "close", type: "button", onclick: closeDrawer }, "Close"),
     h("div", { class: "mono muted" }, t.id),
     h("h1", null, t.title),
     h("dl", { class: "facts" }, facts.map(([k, ...v]) => [h("dt", null, k), h("dd", null, v)])),
+    qs.length ? h("section", null, h("h2", null, qs.length === 1 ? "Question" : `Questions · ${qs.length}`),
+      qs.map((q) => h("div", { class: "qa" },
+        h("div", { class: "question" }, h("span", { class: "mono muted" }, q.id), " ", q.text),
+        q.context ? h("div", { class: "faint small" }, "More: ", h("span", { class: "mono" }, q.context)) : null,
+        answerAction("drawer", q)))) : null,
+    acts.length ? h("section", null, h("h2", null, "Actions"), h("div", { class: "acts" }, acts)) : null,
     t.done_when.length ? h("section", null, h("h2", null, `Done when · ${t.done_when.filter((c) => c.done).length}/${t.done_when.length}`),
-      h("ul", { class: "checks" }, t.done_when.map((c) => h("li", { class: c.done ? "done" : "" },
-        h("span", { class: "box" }, c.done ? "[x]" : "[ ]"),
-        h("span", { class: "text" }, c.text),
-        c.manual && !c.done ? h("span", { class: "badge warn" }, "you") : null)))) : null,
+      h("ul", { class: "checks" }, t.done_when.map((c, i) => c.manual
+        ? tickBox("drawer", t, c, i)
+        : h("li", { class: c.done ? "done" : "" },
+          h("span", { class: "box" }, c.done ? "[x]" : "[ ]"),
+          h("span", { class: "text" }, c.text)))),
+      t.done_when.some((c) => c.manual) ? h("p", { class: "faint small" }, "Manual checks are yours: try it, then tick it.") : null) : null,
     gates.length ? h("section", null, h("h2", null, "Gate runs"),
       h("ul", { class: "findings" }, gates.map((g) => h("li", { class: kindClass(g) },
         h("span", { class: `badge ${g.data.result === "pass" ? "ok" : "bad"}` }, g.data.result),
@@ -535,14 +892,317 @@ function renderDrawer() {
       h("ul", { class: "findings" }, fs.map((f) => h("li", null,
         h("span", { class: `badge ${/block|high|crit/i.test(f.data.severity) ? "bad" : "plain"}` }, f.data.severity), " ",
         h("span", { class: "mono" }, f.data.file), ": ", f.data.summary)))) : null,
-    h("section", null, h("h2", null, "Timeline"),
+    h("section", null, h("h2", null, `Timeline${evs.length ? ` · ${evs.length}` : ""}`),
+      tl && tl.loading && !evs.length ? h("p", { class: "muted" }, "Loading…") : null,
+      tl && tl.error ? h("p", { class: "faint small" }, `Showing recent events only (${tl.error}).`) : null,
       evs.length
         ? h("ol", { class: "timeline" }, evs.map((e) => h("li", { class: kindClass(e) },
-          h("time", { datetime: e.ts, title: e.ts }, clock(e.ts)),
+          h("time", { datetime: e.ts, title: e.ts }, ago(e.ts) === "now" || Date.now() - Date.parse(e.ts) < 864e5 ? clock(e.ts) : new Date(e.ts).toLocaleDateString([], { month: "short", day: "numeric" })),
           summary(e) || e.kind,
           e.agent ? h("span", { class: "faint" }, ` — ${e.agent}`) : null)))
-        : h("p", { class: "muted" }, "No events for this task in the recent log.")),
+        : tl && tl.loading ? null : h("p", { class: "muted" }, "No events for this task yet.")),
   );
+}
+
+// ---------- settings ----------
+
+// Every key the form edits, with the value assumed when hive.toml leaves it out.
+const SETTING_DEFAULTS = {
+  "project.serial_files": "",
+  "checks.on_edit": "",
+  "checks.on_stop": "",
+  "checks.max_stop_retries": "3",
+  "roles.enabled": ROLES.map(([k]) => k).join(", "),
+  ...Object.fromEntries(ROLES.map(([k, , , lvl]) => [`roles.${k}`, lvl])),
+  "workflow.needs_you": "every-merge",
+  "workflow.approve_plans": "no",
+  "workflow.design_review": "no",
+  "organiser.max_children": "3",
+  "organiser.archive_after_merge": "no",
+};
+const NUMBER_KEYS = { "checks.max_stop_retries": [0, 20], "organiser.max_children": [1, 32] };
+// Sections a preset sets; checks, files and the project's name stay yours.
+const PRESET_SECTIONS = ["roles", "workflow", "organiser"];
+const NEEDS_YOU = [
+  ["every-merge", "Every merge", "You approve each reviewed task before it's merged."],
+  ["failures", "Only failures", "Clean reviews merge on their own; you hear about gates that give up and decisions."],
+  ["manual-checks", "Manual checks", "Clean reviews merge on their own; you tick the checks tests can't reach."],
+];
+
+/** Reads `key = value` lines into {"section.key": value} (docs/config.md's simple format). */
+function parseToml(toml) {
+  const out = {};
+  let sec = "";
+  for (const line of String(toml || "").split("\n")) {
+    const s = line.match(/^\s*\[([^\]]+)\]/);
+    if (s) { sec = s[1].trim(); continue; }
+    const kv = line.match(/^\s*([A-Za-z0-9_-]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^#\s]+))/);
+    if (kv) out[sec ? `${sec}.${kv[1]}` : kv[1]] = kv[2] != null ? kv[2].replace(/\\(.)/g, "$1") : kv[3];
+  }
+  return out;
+}
+
+const roleList = (v) => String(v || "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+/** Known roles in docs order, then any others as written. */
+function normRoles(v) {
+  const list = roleList(v);
+  const known = ROLES.map(([k]) => k).filter((k) => list.includes(k));
+  return [...known, ...list.filter((k) => !ROLE_LABEL[k])].join(", ");
+}
+/** The form's values: defaults, then what hive.toml has, all as strings. */
+function formFrom(values) {
+  const f = { ...SETTING_DEFAULTS };
+  for (const [k, v] of Object.entries(values || {})) if (k in f) f[k] = v == null ? "" : String(v);
+  f["roles.enabled"] = normRoles(f["roles.enabled"]);
+  return f;
+}
+function changedKeys(st) {
+  return Object.keys(st.form).filter((k) => st.form[k] !== st.orig[k]);
+}
+
+async function loadSettings(keepEdits) {
+  const name = S.name;
+  const prev = S.settings && S.settings.name === name ? S.settings : null;
+  const st = {
+    name, loading: true, error: null, toml: "", etag: null, orig: {}, form: {},
+    presets: prev ? prev.presets : null, presetErr: prev ? prev.presetErr : null, preset: prev ? prev.preset : "",
+    saving: false, msg: null, conflict: false,
+  };
+  S.settings = st;
+  renderSettings();
+  if (!st.presets) {
+    getJSON("/api/presets").then((p) => { st.presets = p; if (!st.preset && p.length) st.preset = p[0].name; },
+      (e) => { st.presetErr = e.message; }).then(() => { if (S.settings === st) keepFocus(renderSettings); });
+  }
+  try {
+    const r = await getJSON(`/api/projects/${enc(name)}/settings`);
+    if (S.settings !== st) return;
+    st.toml = r.toml || "";
+    st.etag = r.etag;
+    st.orig = formFrom(r.values && Object.keys(r.values).length ? r.values : parseToml(r.toml));
+    st.form = { ...st.orig };
+    if (keepEdits) {
+      for (const k of keepEdits.keys) st.form[k] = keepEdits.form[k];
+      st.msg = { ok: true, text: `Loaded the new hive.toml and kept your ${plural(keepEdits.keys.length, "change")}. Check, then Save.` };
+    }
+  } catch (e) {
+    if (S.settings !== st) return;
+    st.error = e.status === 404 && /^404/.test(e.message) ? "This hived can't read settings yet (404). Update hived."
+      : e.status === 404 ? `No project “${name}” in hived (${e.message}).` : `Can't load settings: ${e.message}`;
+  }
+  st.loading = false;
+  keepFocus(renderSettings);
+}
+
+async function saveSettings() {
+  const st = S.settings;
+  const keys = changedKeys(st);
+  if (!keys.length || st.saving) return;
+  for (const k of keys) {
+    const range = NUMBER_KEYS[k];
+    if (!range) continue;
+    const n = Number(st.form[k]);
+    if (!Number.isInteger(n) || n < range[0] || n > range[1]) {
+      st.msg = { ok: false, text: `${LABEL_OF[k] || k} must be a whole number from ${range[0]} to ${range[1]}.` };
+      keepFocus(renderSettings);
+      return;
+    }
+  }
+  const values = Object.fromEntries(keys.map((k) => [k, NUMBER_KEYS[k] ? Number(st.form[k]) : st.form[k]]));
+  st.saving = true;
+  st.msg = null;
+  keepFocus(renderSettings);
+  try {
+    await send("PUT", `/api/projects/${enc(st.name)}/settings`, { values, etag: st.etag });
+    if (S.settings !== st) return;
+    await loadSettings();
+    S.settings.msg = { ok: true, text: `Saved ${plural(keys.length, "setting")} to hive.toml.` };
+    keepFocus(renderSettings);
+    return;
+  } catch (e) {
+    if (S.settings !== st) return;
+    st.conflict = e.status === 409;
+    st.msg = { ok: false, text: e.status === 409
+      ? "hive.toml changed since this page read it (an agent or an editor saved it). Nothing was saved."
+      : `Not saved: ${errText(e)}` };
+  }
+  st.saving = false;
+  keepFocus(renderSettings);
+}
+
+function applyPreset() {
+  const st = S.settings;
+  const p = (st.presets || []).find((x) => x.name === st.preset);
+  if (!p) return;
+  const vals = parseToml(p.toml);
+  for (const k of Object.keys(SETTING_DEFAULTS)) {
+    if (!PRESET_SECTIONS.includes(k.split(".")[0])) continue;
+    st.form[k] = k in vals ? String(vals[k]) : SETTING_DEFAULTS[k];
+  }
+  st.form["roles.enabled"] = normRoles(st.form["roles.enabled"]);
+  st.msg = { ok: true, text: `Filled roles, involvement and parallel work from “${p.title}”. Your checks and files are unchanged. Review, then Save.` };
+  st.conflict = false;
+  keepFocus(renderSettings);
+}
+
+const LABEL_OF = {
+  "checks.max_stop_retries": "Retries", "organiser.max_children": "Tasks at once",
+};
+
+function setForm(k, v, redrawAll, input) {
+  S.settings.form[k] = v;
+  if (input) input.closest(".field").classList.toggle("changed", v !== S.settings.orig[k]);
+  if (S.settings.msg && S.settings.msg.ok) S.settings.msg = null;
+  if (redrawAll) keepFocus(renderSettings);
+  else renderSaveBar();
+}
+
+function yesNo(k, label, hint) {
+  const f = S.settings.form;
+  return h("label", { class: "switch-row" },
+    h("input", { type: "checkbox", checked: f[k] === "yes", "data-fk": `set:${k}`, onchange: (e) => setForm(k, e.target.checked ? "yes" : "no", true) }),
+    h("span", null, h("span", { class: "lbl" }, label), hint ? h("span", { class: "hint" }, hint) : null),
+    f[k] !== "yes" && f[k] !== "no" ? h("span", { class: "badge warn" }, `now “${f[k]}”`) : null);
+}
+function textField(k, label, hint, attrs) {
+  const changed = S.settings.form[k] !== S.settings.orig[k];
+  return h("label", { class: `field${changed ? " changed" : ""}` },
+    h("span", { class: "lbl" }, label),
+    h("input", {
+      type: "text", value: S.settings.form[k], "data-fk": `set:${k}`, spellcheck: "false",
+      oninput: (e) => setForm(k, e.target.value, false, e.target),
+      ...attrs,
+    }),
+    hint ? h("span", { class: "hint" }, hint) : null);
+}
+
+function renderSaveBar() {
+  const bar = $("savebar");
+  if (!bar) return;
+  const st = S.settings;
+  const n = st.loading || st.error ? 0 : changedKeys(st).length;
+  put(bar,
+    h("div", { class: "savebar-msg" },
+      st.msg ? h("span", { class: `act-msg ${st.msg.ok ? "ok" : "bad"}`, role: st.msg.ok ? "status" : "alert" }, st.msg.ok ? `✓ ${st.msg.text}` : st.msg.text) : null,
+      st.conflict ? h("button", { class: "btn", type: "button", onclick: () => loadSettings({ keys: changedKeys(st), form: { ...st.form } }) }, "Load the new file, keep my changes") : null,
+      n ? h("span", { class: "muted" }, `${plural(n, "unsaved change")}`) : null,
+      !st.msg && !n && !st.loading && !st.error ? h("span", { class: "faint" }, "No changes") : null),
+    h("div", { class: "act-row" },
+      h("button", { class: "btn quiet", type: "button", disabled: !n || st.saving, onclick: () => { st.form = { ...st.orig }; st.msg = null; st.conflict = false; keepFocus(renderSettings); } }, "Discard"),
+      h("button", { class: "btn primary", type: "button", disabled: !n || st.saving || st.conflict, onclick: saveSettings }, st.saving ? "Saving…" : "Save")));
+}
+
+function renderSettings() {
+  if (S.mode !== "settings") return;
+  renderHeader();
+  const main = $("main");
+  const st = S.settings;
+  if (!st || st.loading && !st.etag) {
+    main.replaceChildren(h("p", { class: "muted pad" }, "Loading settings…"));
+    return;
+  }
+  if (st.error) {
+    main.replaceChildren(h("div", { class: "settings" }, h("h2", null, "Settings"), h("div", { class: "act-msg bad" }, st.error),
+      h("p", null, h("button", { class: "btn", type: "button", onclick: () => loadSettings() }, "Try again"))));
+    return;
+  }
+  const f = st.form;
+  const enabled = new Set(roleList(f["roles.enabled"]));
+  const unknownRoles = [...enabled].filter((r) => !ROLE_LABEL[r]);
+  const preset = (st.presets || []).find((p) => p.name === st.preset);
+  const needsOpts = NEEDS_YOU.some(([v]) => v === f["workflow.needs_you"]) ? NEEDS_YOU
+    : [...NEEDS_YOU, [f["workflow.needs_you"], `“${f["workflow.needs_you"]}”`, "Set by hand; hive doesn't know this value."]];
+
+  main.replaceChildren(h("div", { class: "settings" },
+    h("div", { class: "set-head" },
+      h("h1", null, "Settings"),
+      h("p", { class: "muted" }, "A friendly editor for ", h("span", { class: "mono" }, "hive.toml"), " in the project's main checkout. Saving changes only the keys you changed; comments and other keys stay.")),
+
+    h("section", { class: "panel preset", "aria-label": "Presets" },
+      h("h2", null, "Start from a preset"),
+      st.presetErr ? h("p", { class: "faint small" }, `Presets unavailable: ${st.presetErr}`)
+        : !st.presets ? h("p", { class: "muted small" }, "Loading presets…")
+          : h("div", { class: "preset-row" },
+            h("select", { "aria-label": "Preset", "data-fk": "set:preset", onchange: (e) => { st.preset = e.target.value; keepFocus(renderSettings); } },
+              st.presets.map((p) => h("option", { value: p.name, selected: p.name === st.preset }, p.title))),
+            h("button", { class: "btn", type: "button", disabled: !preset, onclick: applyPreset }, "Fill the form"),
+            preset ? h("p", { class: "hint" }, preset.summary) : null)),
+
+    h("section", { class: "panel", "aria-label": "Roles" },
+      h("h2", null, "Roles"),
+      h("p", { class: "hint" }, "Which roles work on this project, and how senior each one is. Lead runs on opus, Senior and Junior on lighter models."),
+      h("div", { class: "roles" }, ROLES.map(([k, label, does]) => {
+        const on = enabled.has(k);
+        const lk = `roles.${k}`;
+        return h("div", { class: `role-row${on ? "" : " off"}` },
+          h("label", { class: "role-on" },
+            h("input", {
+              type: "checkbox", checked: on, "data-fk": `set:role:${k}`,
+              onchange: (e) => {
+                const next = new Set(roleList(f["roles.enabled"]));
+                if (e.target.checked) next.add(k); else next.delete(k);
+                setForm("roles.enabled", normRoles([...next].join(", ")), true);
+              },
+            }),
+            h("span", null, h("span", { class: "lbl" }, label), h("span", { class: "hint" }, does))),
+          h("select", {
+            "aria-label": `${label} level`, disabled: !on, "data-fk": `set:${lk}`,
+            onchange: (e) => setForm(lk, e.target.value, true),
+          }, [...new Set([...LEVELS, f[lk]])].map((l) => h("option", { value: l, selected: l === f[lk] }, cap(l)))));
+      })),
+      unknownRoles.length ? h("p", { class: "faint small" }, `Also enabled, unknown to hive: ${unknownRoles.join(", ")}`) : null),
+
+    h("section", { class: "panel", "aria-label": "When to involve you" },
+      h("h2", null, "When to involve you"),
+      h("div", { class: "choices", role: "radiogroup", "aria-label": "When to involve you" }, needsOpts.map(([v, label, hint]) =>
+        h("label", { class: `choice${f["workflow.needs_you"] === v ? " on" : ""}` },
+          h("input", { type: "radio", name: "needs_you", value: v, checked: f["workflow.needs_you"] === v, "data-fk": `set:needs:${v}`, onchange: () => setForm("workflow.needs_you", v, true) }),
+          h("span", null, h("span", { class: "lbl" }, label), h("span", { class: "hint" }, hint))))),
+      yesNo("workflow.approve_plans", "Approve plans", "You sign off a new board before building starts."),
+      h("label", { class: "switch-row" },
+        h("input", {
+          type: "checkbox", checked: f["workflow.design_review"] === "ui-tasks", "data-fk": "set:workflow.design_review",
+          disabled: !enabled.has("designer"),
+          onchange: (e) => setForm("workflow.design_review", e.target.checked ? "ui-tasks" : "no", true),
+        }),
+        h("span", null, h("span", { class: "lbl" }, "Design review"),
+          h("span", { class: "hint" }, enabled.has("designer") ? "The Designer checks tasks with UI against the design." : "Needs the Designer role on."))),
+    ),
+
+    h("section", { class: "panel", "aria-label": "Parallel work" },
+      h("h2", null, "Parallel work"),
+      h("label", { class: `field narrow${f["organiser.max_children"] !== st.orig["organiser.max_children"] ? " changed" : ""}` },
+        h("span", { class: "lbl" }, "Tasks at once"),
+        h("input", {
+          type: "number", min: 1, max: 32, step: 1, value: f["organiser.max_children"], "data-fk": "set:organiser.max_children",
+          oninput: (e) => setForm("organiser.max_children", e.target.value, false, e.target),
+        }),
+        h("span", { class: "hint" }, "How many task sessions the organiser runs at once.")),
+      yesNo("organiser.archive_after_merge", "Archive sessions after merge", "Task sessions are archived once their branch is merged.")),
+
+    h("section", { class: "panel", "aria-label": "Checks" },
+      h("h2", null, "Checks"),
+      textField("checks.on_edit", "After each edit", "Fast: formatting. Runs after every file edit.", { class: "mono", placeholder: "cargo fmt --all" }),
+      textField("checks.on_stop", "Before an agent stops", "Lint and tests. Must pass before an agent can finish.", { class: "mono", placeholder: "cargo clippy … && cargo test" }),
+      h("label", { class: `field narrow${f["checks.max_stop_retries"] !== st.orig["checks.max_stop_retries"] ? " changed" : ""}` },
+        h("span", { class: "lbl" }, "Retries"),
+        h("input", {
+          type: "number", min: 0, max: 20, step: 1, value: f["checks.max_stop_retries"], "data-fk": "set:checks.max_stop_retries",
+          oninput: (e) => setForm("checks.max_stop_retries", e.target.value, false, e.target),
+        }),
+        h("span", { class: "hint" }, "How many times the gate sends an agent back before it gives up and asks you."))),
+
+    h("section", { class: "panel", "aria-label": "Serial files" },
+      h("h2", null, "Serial files"),
+      textField("project.serial_files", "Files only one task may change at a time", "Comma-separated, usually manifests and lock files.", { class: "mono", placeholder: "package.json, package-lock.json" })),
+
+    h("details", { class: "panel raw" },
+      h("summary", null, "hive.toml as saved"),
+      h("pre", { class: "mono" }, st.toml || "(empty)")),
+
+    h("div", { id: "savebar", class: "savebar" }),
+  ));
+  renderSaveBar();
 }
 
 // ---------- start ----------
@@ -553,6 +1213,15 @@ window.addEventListener("hashchange", onRoute);
 // Times ("12m") and the projects list go stale; redraw them now and then.
 setInterval(() => {
   if (S.route.view === "projects") loadProjects().then(renderProjects);
-  else if (S.state) { renderNeeds(); renderBoard(); renderAgents(); }
+  else if (S.mode === "project" && S.state) keepFocus(() => { renderNeeds(); renderBoard(); renderAgents(); });
 }, 15000);
-onRoute();
+
+// ?demo: fake the v2 routes in the page (demo.js) for trying the dashboard without them.
+if (new URLSearchParams(location.search).has("demo")) {
+  const s = document.createElement("script");
+  s.src = "/assets/demo.js";
+  s.onload = s.onerror = () => onRoute();
+  document.head.append(s);
+} else {
+  onRoute();
+}
