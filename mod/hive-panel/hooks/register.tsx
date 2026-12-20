@@ -32,9 +32,7 @@ const COMMANDS: { name: string; description: string }[] = [
 ]
 
 async function openPane($: EngineInterface): Promise<boolean> {
-  const { isPlaced } = await $.ui.open({ id: PANE, title: TITLE })
-
-  return isPlaced
+  return (await $.ui.open({ id: PANE, title: TITLE })).isPlaced
 }
 
 /** Opens the pane by itself where there is something to show. */
@@ -88,9 +86,16 @@ export const register: Register = on => {
 
   on('command.run', { command: 'hive-board' }, async $ => {
     startLive($)
-    const isPlaced = await openPane($)
+    const r = await $.ui.open({ id: PANE, title: TITLE })
+    if (r.isPlaced) return { text: 'hive board opened.' }
+    // Most often the app hasn't attached to this session yet: a second try works.
+    const why = 'reason' in r && typeof r.reason === 'string' ? r.reason : ''
 
-    return { text: isPlaced ? 'hive board opened.' : 'This app has no room for a pane here.' }
+    return {
+      text: why.startsWith('no-surface')
+        ? 'The app is still attaching to this session: run /hive-board again.'
+        : `No pane here${why ? ` (${why})` : ''}.`,
+    }
   })
 
   on('command.run', { command: 'hive-dashboard' }, async $ => ({ text: await openDashboard($) }))
