@@ -2,5 +2,9 @@
   "name": "hive-panel",
   "version": "0.2.0",
   "description": "hive in the desktop app: live board from hived, needs-you actions (tick, answer, approve, send back, release), organiser band and buttons, status line",
+  "author": {
+    "name": "Jack"
+  },
+  "license": "MIT",
   "types": "./types/index.d.ts"
 }
