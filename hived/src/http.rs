@@ -319,6 +319,9 @@ pub type SharedStore = Arc<dyn Store>;
 
 /// How often a stream asks the store for new events.
 pub const STREAM_POLL: Duration = Duration::from_millis(500);
+/// How often a quiet stream sends a `: ping` comment, so a client (or a proxy in between)
+/// notices a dead connection within seconds rather than minutes.
+pub const STREAM_PING: Duration = Duration::from_secs(5);
 /// Most events one `events_after` call returns to a stream.
 pub const STREAM_BATCH: usize = 200;
 
@@ -676,7 +679,8 @@ pub struct StreamQuery {
 /// `GET /api/projects/{p}/stream`: server-sent events, one per stored event:
 /// `id: <event id>` and `data: <Event JSON>`, polling [`Store::events_after`] every
 /// [`STREAM_POLL`]. Starts after `Last-Event-ID`, else `?after=<id>`, else after the
-/// newest event (only new ones). 404 for an unknown project.
+/// newest event (only new ones). When no event is sent for [`STREAM_PING`] it sends a
+/// `: ping` comment line. 404 for an unknown project.
 pub async fn stream(
     State(store): State<SharedStore>,
     Path(p): Path<String>,
@@ -697,7 +701,8 @@ pub async fn stream(
     let (tx, rx) = mpsc::channel(64);
     tokio::spawn(pump(store, p, after, tx));
     Sse::new(ReceiverStream::new(rx))
-        .keep_alive(KeepAlive::default())
+        // axum writes a comment as `: <text>`, so this is `: ping` on the wire.
+        .keep_alive(KeepAlive::new().interval(STREAM_PING).text("ping"))
         .into_response()
 }
 
