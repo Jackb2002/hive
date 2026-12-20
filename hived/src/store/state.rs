@@ -222,7 +222,8 @@ impl Store for SqliteStore {
         let needs_you = needs_you(&tx, name, &tasks, &open_questions)?;
         let mut events: Vec<Event> = tx
             .prepare(&format!(
-                "SELECT {EVENT_COLUMNS} FROM events WHERE project = ?1 ORDER BY id DESC LIMIT ?2"
+                "SELECT {EVENT_COLUMNS} FROM events WHERE project = ?1 AND {} ORDER BY id DESC LIMIT ?2",
+                known_kinds()
             ))?
             .query_map(params![name, RECENT_EVENTS as i64], event_from_row)?
             .collect::<rusqlite::Result<_>>()?;
@@ -252,7 +253,8 @@ impl Store for SqliteStore {
         let conn = self.lock();
         let events = conn
             .prepare(&format!(
-                "SELECT {EVENT_COLUMNS} FROM events WHERE project = ?1 AND id > ?2 ORDER BY id LIMIT ?3"
+                "SELECT {EVENT_COLUMNS} FROM events WHERE project = ?1 AND id > ?2 AND {} ORDER BY id LIMIT ?3",
+                known_kinds()
             ))?
             .query_map(
                 params![project, after, limit.min(i64::MAX as usize) as i64],

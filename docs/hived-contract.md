@@ -49,6 +49,7 @@ Tests in `db.rs` insert every `Stage`, `EventKind` and `Level` to keep the SQL a
 | `needs-you` | `review` (manual checks ticked), `building` (decision), `done` (merged) |
 
 ## Events
+Reads of event lists (`ProjectState.events`, the stream) return only the kinds the running build knows, so a copy older than the database skips newer kinds instead of failing. Found when kiln's organiser, still on a v1 hived, hit `task.tick`.
 `Event` is the JSON in [events](events.md), plus `id` once stored. `Event::validate` rejects: a `ts` not shaped `YYYY-MM-DDTHH:MM:SS[.fff]Z`, an empty `project`, `task.claim`/`task.release`/`task.stage` without `task` (`gate.run` has one only when the branch owns a task), and `data` missing the fields its kind lists (unknown extra fields are kept). `session.start` data decodes `{source?, model?}`, `session.end` `{reason?}`, `agent.*` `{role, model?, id?}`. A test checks the lines the hook scripts actually write. `needs-you` reasons: `manual-check`, `merge`, `decision`, `answer`, `permission`, `gate-exhausted`.
 
 ## Board file

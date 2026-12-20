@@ -329,6 +329,17 @@ pub(crate) fn insert_event(conn: &Connection, e: &Event) -> rusqlite::Result<i64
 pub(crate) const EVENT_COLUMNS: &str =
     "id, ts, project, kind, task, agent, level, session, branch, data";
 
+/// `kind IN (...)` over the kinds this build knows. Lists of events read only these, so a
+/// copy of hived older than the database (still running in some session after an upgrade)
+/// skips kinds added later instead of failing every read.
+pub(crate) fn known_kinds() -> String {
+    let kinds: Vec<String> = crate::event::EventKind::ALL
+        .iter()
+        .map(|k| format!("'{}'", k.as_str()))
+        .collect();
+    format!("kind IN ({})", kinds.join(", "))
+}
+
 pub(crate) fn event_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Event> {
     let level: Option<String> = r.get(6)?;
     let data: String = r.get(9)?;
