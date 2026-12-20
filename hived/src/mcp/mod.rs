@@ -8,18 +8,18 @@
 //! blocking pool.
 //!
 //! ## How the plugin starts it
-//! The plugin's `.mcp.json` (repo root) runs a one-line `sh` script that execs the first
-//! `hived` it finds with `--mcp`:
+//! `.claude-plugin/plugin.json` declares the `hive` server (`mcpServers`): a one-line `sh`
+//! script that execs the first `hived` it finds with `--mcp`:
 //! 1. `$HIVED`, if set (for working on hived itself: point it at `hived/target/debug/hived`);
 //! 2. `hived` on `PATH`: install it once with `cargo install --path hived` from the hive repo;
 //! 3. `$CLAUDE_PLUGIN_ROOT/hived/target/release/hived`, after `cargo build --release` there.
 //!    A plugin from a marketplace added by local path loads in place, so this works for a
 //!    checkout; a copied (git-hosted) install has no `target/`, so there 2 is the way.
 //!
-//! The script reads `CLAUDE_PLUGIN_ROOT` from the environment rather than as `${…}` in `args`:
-//! in the hive repo itself the same file also loads as a project server, where `${…}` would
-//! warn that the variable is missing.
-//! If none is there it says so on stderr and exits 1, which Claude Code shows as a failed server.
+//! It is in the manifest rather than a root `.mcp.json` because that file also loads as a
+//! project server in sessions inside the hive repo, which gave them two `hive` servers.
+//! If no `hived` is there it says so on stderr and exits 1, which Claude Code shows as a
+//! failed server.
 //! The server runs in the session's folder, so [`project::find`] picks the project from there.
 
 pub mod params;
@@ -167,15 +167,6 @@ impl Unavailable {
     pub fn no_project() -> Self {
         Unavailable {
             error: || ToolError::NoProject,
-        }
-    }
-
-    /// Until task H5 wires the SQLite store into `hived --mcp`.
-    pub fn storage_not_wired() -> Self {
-        Unavailable {
-            error: || {
-                ToolError::Storage("hived's storage is not wired into --mcp yet (task H5)".into())
-            },
         }
     }
 }
