@@ -15,22 +15,22 @@ Every change in a project is an event: one JSON object per line. The dashboard i
 | `ts` | yes | UTC, ISO 8601 |
 | `project` | yes | `project.name` from `hive.toml` |
 | `kind` | yes | From the table below |
-| `task`, `agent`, `level`, `session`, `branch` | when known | |
+| `task`, `agent`, `level`, `session`, `branch` | when known | `agent` is the agent's name without the plugin prefix (`implementer`); `level` comes from the `model:` line of hive's own agents, so other agents (`Explore`) have none. Main-session events have no `agent` |
 | `data` | no | Extra fields for that kind |
 
 ## Kinds
 | Kind | Sent by | `data` |
 |---|---|---|
-| `session.start` / `session.end` | Hooks | |
-| `agent.start` / `agent.stop` | Hooks, skills | `{role, model}` |
+| `session.start` / `session.end` | Hooks | `{source, model}` / `{reason}`, as Claude Code gives them (`source` is startup, resume, clear or compact) |
+| `agent.start` / `agent.stop` | Hooks, skills | `{role, model, id}`: `id` pairs a start with its stop when agents run in parallel. `agent.stop` is only sent when the stop is allowed, not when the gate blocks it |
 | `task.claim` / `task.release` | hived (MCP) | |
 | `task.stage` | hived, skills | `{from, to, reason?}` |
-| `gate.run` | Gate hook | `{result: "pass"\|"fail", attempt, max, seconds}` |
+| `gate.run` | Gate hook | `{result: "pass"\|"fail", attempt, max, seconds}`: `attempt` counts from 1; a fail with `attempt` > `max` is the one where the gate gives up |
 | `review.finding` | `/hive:review` | `{severity, file, summary}` |
 | `question.open` / `question.answered` | `/hive:ask`, hived | `{id, text}` |
 | `needs-you` | Anything | `{reason}`: manual-check, merge, decision, answer, permission, gate-exhausted |
 | `tool.use` | Hooks (optional, noisy) | `{tool}` |
 
 ## Where events go
-- **Before hived exists:** appended to `.hive/events.jsonl` in the project. Worktrees each have their own copy, which is the same problem the board has.
+- **Before hived exists:** appended to `.hive/events.jsonl` in the project by `scripts/events.sh` (needs `jq`, which macOS has at `/usr/bin/jq`). Worktrees each have their own copy, which is the same problem the board has. Projects should gitignore it. A hook never fails because of an event: if one can't be written, it's skipped.
 - **With hived:** hooks send them to hived (local HTTP); if hived isn't running, they fall back to the file and hived imports it later.
