@@ -1,6 +1,6 @@
 {
   "name": "hive-panel",
-  "version": "0.1.0",
-  "description": "Read-only hive board beside the chat: tasks by stage, open questions, and a status line",
+  "version": "0.2.0",
+  "description": "hive in the desktop app: live board from hived, needs-you actions (tick, answer, approve, send back, release), organiser band and buttons, status line",
   "types": "./types/index.d.ts"
 }

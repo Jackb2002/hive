@@ -1,0 +1,53 @@
+// Which hived project this session is in.
+import type { EngineInterface } from 'claude-code'
+
+import type { ProjectSummary } from '../types'
+
+const trim = (p: string) => p.replace(/\/+$/, '')
+
+/** The project whose `root` is the longest prefix of `folder` (whole path parts only). */
+export function matchProject(projects: ProjectSummary[], folder: string): ProjectSummary | undefined {
+  const f = trim(folder)
+  let best: ProjectSummary | undefined
+  for (const p of projects) {
+    const r = trim(p.root)
+    if (r === '' || !(f === r || f.startsWith(`${r}/`))) continue
+    if (!best || r.length > trim(best.root).length) best = p
+  }
+
+  return best
+}
+
+/** `git rev-parse --git-common-dir` output → the main checkout's folder. */
+export function mainCheckout(commonDir: string, cwd: string): string {
+  let d = commonDir.trim()
+  if (d === '') return ''
+  if (!d.startsWith('/')) d = `${trim(cwd)}/${d}`
+
+  return trim(d.replace(/\/\.git\/?$/, '').replace(/\/\.$/, ''))
+}
+
+/**
+ * The session's hived project: by its root folder, else by the main checkout of the git
+ * repository it is in (a worktree outside the main folder).
+ */
+export async function findProject(
+  $: EngineInterface,
+  projects: ProjectSummary[],
+): Promise<{ project: ProjectSummary; main: string } | undefined> {
+  const root = await $.session.root()
+  const direct = matchProject(projects, root)
+  let main = ''
+  try {
+    const r = await $.process.run(['git', 'rev-parse', '--git-common-dir'], {
+      cwd: root,
+      timeoutMs: 3000,
+    })
+    if (r.exitCode === 0) main = mainCheckout(r.stdout, root)
+  } catch {
+    // not a git folder
+  }
+  const project = direct ?? (main ? matchProject(projects, main) : undefined)
+
+  return project ? { project, main: main || trim(project.root) } : undefined
+}

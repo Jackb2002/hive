@@ -1,161 +1,181 @@
-// hive-panel: a read-only view of the session project's .hive/board.md, beside the chat.
-// Design: hive/docs/components/panel-mod.md. Reads files only; never writes them.
+// hive-panel: hive's control surface beside the chat, live from hived.
+// Design: hive/docs/components/panel-mod.md. Hooks only; logic lives in the other modules.
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Snapshot } from '../types'
-import {
-  boardProject,
-  lanes,
-  openQuestions,
-  parseBoard,
-  readyIds,
-  statusLine,
-} from './board'
+import { back, openTask, parseCommand, run, runSkill } from './actions'
+import type { Action } from './actions'
+import { baseUrl, forgetToken } from './api'
+import { kickLive, startLive } from './live'
+import { BOARD_VIEW, EMPTY_FILES, EMPTY_LIVE, NO_CONNECT, NO_DRAFTS, NO_PENDING } from './values'
+import { bandText, boardView, offlineView, taskView } from './views'
+import type { Handlers, UI } from './views'
+
+const live = atom({ plugin: 'hive-panel', key: 'live' } as const, EMPTY_LIVE, { shape: 'live-1' })
+const snapshot = atom({ plugin: 'hive-panel', key: 'snapshot' } as const, EMPTY_FILES, { shape: 'snapshot-1' })
+const view = atom({ plugin: 'hive-panel', key: 'view' } as const, BOARD_VIEW, { shape: 'view-1' })
+const pending = atom({ plugin: 'hive-panel', key: 'pending' } as const, NO_PENDING, { shape: 'pending-1' })
+const drafts = atom({ plugin: 'hive-panel', key: 'drafts' } as const, NO_DRAFTS, { shape: 'drafts-1' })
+const connect = atom({ plugin: 'hive-panel', key: 'connect' } as const, NO_CONNECT, { shape: 'connect-2' })
 
 const PANE = 'hive-board'
 const TITLE = 'hive'
-const POLL_MS = 3000
 
-const EMPTY: Snapshot = {
-  project: '',
-  hasBoard: false,
-  tasks: [],
-  questions: [],
-  readAt: 0,
+const COMMANDS: { name: string; description: string }[] = [
+  { name: 'hive-board', description: "Show this project's hive board in a pane" },
+  { name: 'hive-approve', description: 'Approve a task for merge: /hive-approve T4 [note]' },
+  { name: 'hive-answer', description: 'Answer an open question: /hive-answer Q3 <text>' },
+  { name: 'hive-tick', description: "Tick a task's done-when item: /hive-tick T4 2" },
+  { name: 'hive-dashboard', description: "Open hived's dashboard in the browser" },
+  { name: 'hive-connect', description: 'Point this session at another hived: /hive-connect <port> [token file] [project] | default' },
+  { name: 'hive-band', description: 'Band, toasts and organiser buttons here: /hive-band on | off | auto' },
+]
+
+async function openPane($: EngineInterface): Promise<boolean> {
+  return (await $.ui.open({ id: PANE, title: TITLE })).isPlaced
 }
-// Change the tag when Snapshot's fields change: it declines what an older version stored.
-const snapshot = atom({ plugin: 'hive-panel', key: 'snapshot' } as const, EMPTY, {
-  shape: 'snapshot-1',
-})
 
-async function readText($: EngineInterface, path: string): Promise<string | undefined> {
-  try {
-    return await $.fs.read(path)
-  } catch {
-    return undefined
+/** Opens the pane by itself where there is something to show. */
+async function openIfBoard($: EngineInterface): Promise<void> {
+  const lv = await read($, live)
+  if (lv.state || (await read($, snapshot)).hasBoard) await openPane($)
+}
+
+function handlers($: EngineInterface): Handlers {
+  return {
+    act: (a: Action) => void run($, a).catch(() => undefined),
+    draft: (key, value) => void update($, drafts, d => ({ ...d, [key]: value })).catch(() => undefined),
+    open: id => void openTask($, id).catch(() => undefined),
+    back: () => void back($).catch(() => undefined),
+    // The skills run as if the person typed them: the organiser's model does the work.
+    mergeNext: id => void runSkill($, 'hive:merge', id ?? '').catch(() => undefined),
+    startReady: ids => void runSkill($, 'hive:organise', ['start', ...ids].join(' ')).catch(() => undefined),
+    dashboard: () => void openDashboard($).catch(() => undefined),
   }
 }
 
-/** Reads the board and questions; updates the pane's value and the status line. */
-async function refresh($: EngineInterface): Promise<void> {
-  const root = await $.session.root()
-  const board = await readText($, `${root}/.hive/board.md`)
-  const questions = await readText($, `${root}/.hive/questions.md`)
-  const tasks = board === undefined ? [] : parseBoard(board)
-  const project = (board && boardProject(board)) || root.split('/').pop() || ''
-  const next: Snapshot = {
-    project,
-    hasBoard: board !== undefined,
-    tasks,
-    questions: questions === undefined ? [] : openQuestions(questions, '.hive/questions.md'),
-    readAt: Date.now(),
-  }
-  const prev = await read($, snapshot)
-  const same =
-    JSON.stringify({ ...prev, readAt: 0 }) === JSON.stringify({ ...next, readAt: 0 })
-  if (!same) await update($, snapshot, () => next)
-  const line = statusLine(project, tasks)
-  $.ui.status(line === '' ? undefined : line)
+async function openDashboard($: EngineInterface): Promise<string> {
+  // The app draws only https links, so the browser opens it.
+  const url = await baseUrl($)
+  const r = await $.process.run(['open', url], { timeoutMs: 5000 })
+
+  return r.exitCode === 0 ? `Opened ${url}` : `Couldn't open ${url}: ${r.stderr.trim()}`
 }
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    await $.command.register({
-      name: 'hive-board',
-      description: "Show this project's hive board in a pane",
-    })
-    await refresh($)
-    $.clock.every(POLL_MS, () => void refresh($).catch(() => undefined))
-    // Open the pane by itself only where there is a board to show.
-    if ((await read($, snapshot)).hasBoard) void $.ui.open({ id: PANE, title: TITLE })
+    for (const c of COMMANDS) await $.command.register(c)
+    startLive($)
+    // The app attaches its surface later (when the session is viewed), so try both now and then.
+    void $.clock
+      .sleep(1500)
+      .then(() => openIfBoard($))
+      .catch(() => undefined)
 
     return started
   })
 
-  on('command.run', { command: 'hive-board' }, async $ => {
-    await refresh($)
-    const { isPlaced } = await $.ui.open({ id: PANE, title: TITLE })
+  on('session.attach', async ($, e, next) => {
+    const r = await next(e)
+    void openIfBoard($).catch(() => undefined)
 
-    return { text: isPlaced ? 'hive board opened.' : 'This app has no room for a pane here.' }
+    return r
   })
 
-  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text } = $.ui.resolve(e)
-    const snap = await read($, snapshot)
-    const wide = (e.props.bodyColumns ?? 40) >= 90
+  on('command.run', { command: 'hive-board' }, async $ => {
+    startLive($)
+    const r = await $.ui.open({ id: PANE, title: TITLE })
+    if (r.isPlaced) return { text: 'hive board opened.' }
+    // Most often the app hasn't attached to this session yet: a second try works.
+    const why = 'reason' in r && typeof r.reason === 'string' ? r.reason : ''
 
-    if (!snap.hasBoard) {
-      return (
-        <Box flexDirection="column" gap={1}>
-          <Text bold>No hive board here</Text>
-          <Text dimColor>
-            This project has no .hive/board.md. Run /hive:plan to make one.
-          </Text>
-        </Box>
-      )
+    return {
+      text: why.startsWith('no-surface')
+        ? 'The app is still attaching to this session: run /hive-board again.'
+        : `No pane here${why ? ` (${why})` : ''}.`,
     }
+  })
 
-    const ready = new Set(readyIds(snap.tasks))
-    const columns = lanes(snap.tasks)
-    const needsYou = snap.tasks.filter(t => t.status === 'needs-you')
+  on('command.run', { command: 'hive-dashboard' }, async $ => ({ text: await openDashboard($) }))
+
+  on('command.run', { command: 'hive-connect' }, async ($, e) => {
+    const [port = '', file = '', project = ''] = e.args.trim().split(/\s+/)
+    if (port === 'default' || port === '') {
+      await update($, connect, c => ({ ...c, port: 0, tokenFile: '', project: '' }))
+    } else {
+      const n = Number(port)
+      if (!Number.isInteger(n) || n < 1 || n > 65535) {
+        return { text: 'Usage: /hive-connect <port> [token file] [project] | default' }
+      }
+      await update($, connect, c => ({ ...c, port: n, tokenFile: file === '-' ? '' : file, project }))
+    }
+    forgetToken()
+    await update($, live, l => ({ ...l, mode: 'starting', project: '', state: null, lastEvent: 0 }))
+    kickLive()
+
+    return { text: `hive panel now uses ${await baseUrl($)}.` }
+  })
+
+  on('command.run', { command: 'hive-band' }, async ($, e) => {
+    const v = e.args.trim()
+    if (v !== 'on' && v !== 'off' && v !== 'auto') return { text: 'Usage: /hive-band on | off | auto' }
+    await update($, connect, c => ({ ...c, organiser: v }))
+    // The loop works out the organiser again on its next round.
+    await update($, live, l => ({ ...l, project: '', main: '' }))
+    kickLive()
+
+    return { text: `hive band ${v === 'auto' ? 'follows the session title and folder' : v}.` }
+  })
+
+  for (const name of ['hive-approve', 'hive-answer', 'hive-tick']) {
+    on('command.run', { command: name }, async ($, e) => {
+      const a = parseCommand(name, e.args)
+      if (typeof a === 'string') return { text: a }
+      const r = await run($, a)
+
+      return { text: r.text }
+    })
+  }
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const ui = $.ui.resolve(e) as UI
+    const lv = await read($, live)
+    const wide = (e.props.bodyColumns ?? 40) >= 90
+    const h = handlers($)
+    if (!lv.state || lv.mode === 'offline' || lv.mode === 'no-project') {
+      return offlineView(ui, lv, await read($, snapshot), wide)
+    }
+    const now = await $.clock.now()
+    const v = await read($, view)
+    const p = await read($, pending)
+    if (v.screen === 'task') return taskView(ui, lv.state, v.id, v.events, p, now, h)
+
+    return boardView(ui, lv, p, await read($, drafts), wide, now, h)
+  })
+
+  // One row above the prompt when the project needs you: organiser session only.
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const lv = await read($, live)
+    const s = lv.state
+    if (!lv.organiser || !s || s.needs_you.length === 0 || lv.mode === 'offline' || e.props.hasSurvey) {
+      return next(e)
+    }
+    const { Box, Text, Button } = $.ui.resolve(e) as UI
+    const merge = s.needs_you.find(n => n.reason === 'merge' && n.task)
+    const approve: Action | undefined = merge?.task
+      ? { kind: 'approve', task: merge.task }
+      : undefined
+    const approved = merge?.task ? s.tasks.find(t => t.id === merge.task)?.approved : false
 
     return (
-      <Box flexDirection="column" gap={1}>
-        <Text bold>{statusLine(snap.project, snap.tasks)}</Text>
-
-        {needsYou.length + snap.questions.length > 0 && (
-          <Box flexDirection="column" borderStyle="round" paddingX={1}>
-            <Text bold color="warning">
-              Needs you
-            </Text>
-            {needsYou.map(t => (
-              <Text wrap="truncate-end">
-                {t.id} {t.title}
-                {t.manualOpen > 0 ? ` (${t.manualOpen} manual checks)` : ''}
-              </Text>
-            ))}
-            {snap.questions.map(q => (
-              <Text wrap="truncate-end">
-                {q.id} {q.title}
-              </Text>
-            ))}
-          </Box>
-        )}
-
-        <Box flexDirection={wide ? 'row' : 'column'} gap={1} flexWrap={wide ? 'wrap' : 'nowrap'}>
-          {columns.map(lane => (
-            <Box
-              flexDirection="column"
-              borderStyle="round"
-              paddingX={1}
-              flexGrow={wide ? 1 : 0}
-              minWidth={wide ? 24 : undefined}
-            >
-              <Text bold>
-                {lane.stage} · {lane.tasks.length}
-              </Text>
-              {lane.tasks.map(t => (
-                <Box flexDirection="column">
-                  <Text wrap="truncate-end">
-                    {t.id} {t.title}
-                  </Text>
-                  <Text dimColor wrap="truncate-end">
-                    {[
-                      ready.has(t.id) ? 'ready' : '',
-                      t.owner,
-                      t.status === 'planned' && !ready.has(t.id) && t.depends.length
-                        ? `after ${t.depends.join(', ')}`
-                        : '',
-                    ]
-                      .filter(Boolean)
-                      .join(' · ') || ' '}
-                  </Text>
-                </Box>
-              ))}
-            </Box>
-          ))}
+      <Box flexDirection="row" gap={1} justifyContent="space-between">
+        <Text wrap="truncate-end">{bandText(s)}</Text>
+        <Box flexDirection="row" gap={1}>
+          {approve && !approved && (
+            <Button key="band:approve" label={`Approve ${merge?.task}`} onPress={() => void run($, approve).catch(() => undefined)} />
+          )}
+          <Button key="band:open" label="Open" onPress={() => void openPane($).catch(() => undefined)} />
         </Box>
       </Box>
     )

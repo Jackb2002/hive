@@ -1,0 +1,416 @@
+// Pane trees: needs-you box, board columns, task detail, offline view, organiser row.
+// Each takes the surface's elements and plain values; handlers come from register.tsx.
+import type { Elements } from 'claude-code'
+
+import type { HiveEvent, Live, NeedsYouItem, Pending, ProjectState, Snapshot, TaskView } from '../types'
+import type { Action } from './actions'
+import { actionKey } from './actions'
+import { lanes, readyIds, statusLine, STAGES } from './board'
+import { itemLine, liveStatusLine } from './live'
+
+export type UI = Elements['desktop']
+
+export type Handlers = {
+  act: (a: Action) => void
+  draft: (key: string, value: string) => void
+  open: (id: string) => void
+  back: () => void
+  mergeNext: (id?: string) => void
+  startReady: (ids: string[]) => void
+  dashboard: () => void
+}
+
+const cap = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : s)
+
+/** "12m", "3h", "2d" since an ISO time. */
+export function since(iso: string, now: number): string {
+  const t = Date.parse(iso)
+  if (!Number.isFinite(t)) return ''
+  const m = Math.max(0, Math.round((now - t) / 60000))
+  if (m < 60) return `${m}m`
+  if (m < 60 * 48) return `${Math.round(m / 60)}h`
+
+  return `${Math.round(m / 1440)}d`
+}
+
+/** "Developer · Senior": the task's role (default developer) and its claim's level. */
+export function roleLevel(t: TaskView): string {
+  return [cap(t.role ?? 'developer'), cap(t.claim?.level ?? '')].filter(Boolean).join(' · ')
+}
+
+function buttonLabel(label: string, key: string, pending: Pending): string {
+  return pending.busy.includes(key) ? `${label}…` : label
+}
+
+function resultLine(ui: UI, key: string, pending: Pending) {
+  const { Text } = ui
+  const r = pending.result[key]
+  if (!r) return null
+
+  return (
+    <Text color={r.ok ? 'success' : 'error'} wrap="truncate-end">
+      {r.text}
+    </Text>
+  )
+}
+
+/** One needs-you item with its actions. */
+function needsItem(ui: UI, n: NeedsYouItem, s: ProjectState, pending: Pending, drafts: Record<string, string>, hs: Handlers) {
+  const { Box, Text, Button, Input } = ui
+  const task = s.tasks.find(t => t.id === n.task)
+  const title = task ? `${task.id} ${task.title}` : (n.task ?? '')
+
+  if (n.reason === 'manual-check' && task) {
+    const items = task.done_when
+      .map((c, i) => ({ ...c, item: i + 1 }))
+      .filter(c => c.manual && !c.done)
+    return (
+      <Box flexDirection="column">
+        <Text bold wrap="truncate-end">{title}</Text>
+        {items.map(c => {
+          const a: Action = { kind: 'tick', task: task.id, item: c.item }
+          const key = actionKey(a)
+          return (
+            <Box flexDirection="column">
+              <Box flexDirection="row" gap={1} justifyContent="space-between">
+                <Text wrap="truncate-end">{c.text.replace(/^Manual check:\s*/, '')}</Text>
+                <Button key={key} label={buttonLabel('Tick', key, pending)} onPress={() => hs.act(a)} />
+              </Box>
+              {resultLine(ui, key, pending)}
+            </Box>
+          )
+        })}
+      </Box>
+    )
+  }
+
+  if (n.reason === 'answer' && n.question) {
+    const q = s.open_questions.find(x => x.id === n.question)
+    const input = `ans:${n.question}`
+    const text = drafts[input] ?? ''
+    const a: Action = { kind: 'answer', question: n.question, text }
+    const key = actionKey(a)
+    return (
+      <Box flexDirection="column">
+        <Text bold wrap="wrap">
+          {n.question} {q?.text ?? n.detail}
+        </Text>
+        {task && <Text dimColor wrap="truncate-end">blocks {title}</Text>}
+        <Box flexDirection="row" gap={1}>
+          <Box flexGrow={1}>
+            <Input
+              key={input}
+              placeholder="type an answer…"
+              onInput={(v: string) => hs.draft(input, v)}
+              onSubmit={(v: string) => hs.act({ ...a, text: v })}
+            />
+          </Box>
+          <Button key={key} label={buttonLabel('Answer', key, pending)} onPress={() => hs.act(a)} />
+        </Box>
+        {resultLine(ui, key, pending)}
+      </Box>
+    )
+  }
+
+  if (n.reason === 'merge' && task) {
+    const input = `note:${task.id}`
+    const text = (drafts[input] ?? '').trim()
+    const approve: Action = text ? { kind: 'approve', task: task.id, note: text } : { kind: 'approve', task: task.id }
+    const sendBack: Action = { kind: 'send-back', task: task.id, reason: text }
+    return (
+      <Box flexDirection="column">
+        <Box flexDirection="row" gap={1} justifyContent="space-between">
+          <Text bold wrap="truncate-end">
+            {title} {task.approved ? '· approved, waiting for /hive:merge' : 'ready to merge'}
+          </Text>
+          <Box flexDirection="row" gap={1}>
+            <Button
+              key={actionKey(approve)}
+              label={buttonLabel('Approve', actionKey(approve), pending)}
+              variant="primary"
+              onPress={() => hs.act(approve)}
+            />
+            <Button
+              key={actionKey(sendBack)}
+              label={buttonLabel('Send back', actionKey(sendBack), pending)}
+              onPress={() => hs.act(sendBack)}
+            />
+          </Box>
+        </Box>
+        <Input
+          key={input}
+          placeholder="note for Approve, or the reason to send it back"
+          onInput={(v: string) => hs.draft(input, v)}
+          onSubmit={(v: string) => hs.draft(input, v)}
+        />
+        {resultLine(ui, actionKey(approve), pending)}
+        {resultLine(ui, actionKey(sendBack), pending)}
+      </Box>
+    )
+  }
+
+  return (
+    <Box flexDirection="row" gap={1} justifyContent="space-between">
+      <Text wrap="truncate-end">{itemLine(n, s)}</Text>
+      {n.task && <Button key={`open:${n.task}`} label="Open" onPress={() => hs.open(n.task as string)} />}
+    </Box>
+  )
+}
+
+function needsBox(ui: UI, s: ProjectState, pending: Pending, drafts: Record<string, string>, hs: Handlers) {
+  const { Box, Text } = ui
+  if (s.needs_you.length === 0) return null
+
+  return (
+    <Box flexDirection="column" borderStyle="round" paddingX={1} gap={1}>
+      <Text bold color="warning">
+        Needs you · {s.needs_you.length}
+      </Text>
+      {s.needs_you.map(n => needsItem(ui, n, s, pending, drafts, hs))}
+    </Box>
+  )
+}
+
+/** The board from hived: one column per stage in route order, empty stages left out. */
+function columns(ui: UI, s: ProjectState, wide: boolean, now: number, hs: Handlers) {
+  const { Box, Text, Button } = ui
+  const order = (st: string) => {
+    const i = (STAGES as readonly string[]).indexOf(st)
+    return i === -1 ? STAGES.length : i
+  }
+  const stages = [...new Set(s.tasks.map(t => t.stage))]
+    .filter(st => st !== 'done')
+    .sort((a, b) => order(a) - order(b))
+  const done = s.tasks.filter(t => t.stage === 'done').length
+
+  return (
+    <Box flexDirection="column" gap={1}>
+      <Box flexDirection={wide ? 'row' : 'column'} gap={1} flexWrap={wide ? 'wrap' : 'nowrap'}>
+        {stages.map(stage => {
+          const tasks = s.tasks.filter(t => t.stage === stage)
+          return (
+            <Box flexDirection="column" borderStyle="round" paddingX={1} flexGrow={wide ? 1 : 0} minWidth={wide ? 24 : undefined}>
+              <Text bold>
+                {cap(stage)} · {tasks.length}
+              </Text>
+              {tasks.map(t => (
+                <Box flexDirection="column">
+                  <Button key={`open:${t.id}`} plain label={`${t.id} ${t.title}`} onPress={() => hs.open(t.id)} />
+                  <Text dimColor wrap="truncate-end">
+                    {roleLevel(t)}
+                  </Text>
+                  <Text dimColor wrap="truncate-end">
+                    {[
+                      t.ready ? 'ready' : '',
+                      t.claim?.branch ?? t.owner ?? '',
+                      t.stage === 'planned' && !t.ready && t.depends.length ? `after ${t.depends.join(', ')}` : '',
+                      t.stage === 'blocked' && t.blocked_reason ? t.blocked_reason : '',
+                      t.stage !== 'planned' ? since(t.stage_since, now) : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ') || ' '}
+                  </Text>
+                </Box>
+              ))}
+            </Box>
+          )
+        })}
+      </Box>
+      {done > 0 && <Text dimColor>Done · {done}</Text>}
+    </Box>
+  )
+}
+
+/** Merge next, Start ready (n), Dashboard: organiser session only. */
+function organiserRow(ui: UI, s: ProjectState, pending: Pending, hs: Handlers) {
+  const { Box, Button } = ui
+  const merges = s.needs_you.filter(n => n.reason === 'merge' && n.task)
+  const firstMerge =
+    merges.find(n => s.tasks.find(t => t.id === n.task)?.approved)?.task ?? merges[0]?.task ?? undefined
+  const ready = s.tasks.filter(t => t.ready).map(t => t.id)
+
+  return (
+    <Box flexDirection="column">
+      <Box flexDirection="row" gap={1}>
+        <Button
+          key="org:merge"
+          label={firstMerge ? `Merge ${firstMerge}` : 'Nothing to merge'}
+          dimColor={!firstMerge}
+          onPress={() => (firstMerge ? hs.mergeNext(firstMerge) : undefined)}
+        />
+        <Button
+          key="org:start"
+          label={ready.length ? `Start ready (${ready.length})` : 'Nothing ready'}
+          dimColor={ready.length === 0}
+          onPress={() => (ready.length ? hs.startReady(ready) : undefined)}
+        />
+        <Button key="org:dash" plain label="Dashboard ↗" onPress={() => hs.dashboard()} />
+      </Box>
+      {resultLine(ui, 'org', pending)}
+    </Box>
+  )
+}
+
+export function boardView(
+  ui: UI,
+  lv: Live,
+  pending: Pending,
+  drafts: Record<string, string>,
+  wide: boolean,
+  now: number,
+  hs: Handlers,
+) {
+  const { Box, Text } = ui
+  const s = lv.state as ProjectState
+  const mark = lv.mode === 'live' ? 'live ●' : lv.mode === 'polling' ? 'polling ○' : lv.mode
+
+  return (
+    <Box flexDirection="column" gap={1}>
+      <Box flexDirection="row" justifyContent="space-between" gap={1}>
+        <Text bold wrap="truncate-end">{liveStatusLine(s)}</Text>
+        <Text dimColor>{mark}</Text>
+      </Box>
+      {needsBox(ui, s, pending, drafts, hs)}
+      {columns(ui, s, wide, now, hs)}
+      {lv.organiser && organiserRow(ui, s, pending, hs)}
+    </Box>
+  )
+}
+
+function eventLine(e: HiveEvent): string {
+  const d = (e.data ?? {}) as Record<string, unknown>
+  const time = e.ts.replace('T', ' ').replace(/:\d\dZ$/, '')
+  const who = e.agent ? ` · ${e.agent}` : ''
+  let what = e.kind
+  if (e.kind === 'task.stage') what = `${d.from ?? '?'} → ${d.to ?? '?'}${d.reason ? ` (${d.reason})` : ''}`
+  else if (e.kind === 'task.claim') what = `claimed${d.branch ? ` on ${d.branch}` : ''}`
+  else if (e.kind === 'task.tick') what = `ticked item ${d.item ?? ''}`
+  else if (e.kind === 'gate.run') what = `gate ${d.passed === false || d.ok === false ? 'failed' : 'ran'}`
+  else if (e.kind === 'merge.approved') what = `merge approved${d.note ? `: ${d.note}` : ''}`
+
+  return `${time}  ${what}${who}`
+}
+
+export function taskView(ui: UI, s: ProjectState, id: string, events: HiveEvent[], pending: Pending, now: number, hs: Handlers) {
+  const { Box, Text, Button } = ui
+  const t = s.tasks.find(x => x.id === id)
+  if (!t) {
+    return (
+      <Box flexDirection="column" gap={1}>
+        <Text>No task {id} on the board.</Text>
+        <Button key="back" label="Back" onPress={() => hs.back()} />
+      </Box>
+    )
+  }
+  const release: Action = { kind: 'release', task: t.id }
+
+  return (
+    <Box flexDirection="column" gap={1}>
+      <Box flexDirection="row" justifyContent="space-between" gap={1}>
+        <Text bold wrap="truncate-end">
+          {t.id} {t.title}
+        </Text>
+        <Button key="back" label="Back" onPress={() => hs.back()} />
+      </Box>
+      <Text dimColor wrap="wrap">
+        {[cap(t.stage), since(t.stage_since, now), roleLevel(t), t.claim?.branch ?? t.owner ?? 'unclaimed']
+          .filter(Boolean)
+          .join(' · ')}
+      </Text>
+      {t.blocked_reason && <Text color="warning">blocked: {t.blocked_reason}</Text>}
+      <Box flexDirection="column" borderStyle="round" paddingX={1}>
+        <Text bold>Done when</Text>
+        {t.done_when.length === 0 && <Text dimColor>nothing listed</Text>}
+        {t.done_when.map((c, i) => {
+          const a: Action = { kind: 'tick', task: t.id, item: i + 1 }
+          return (
+            <Box flexDirection="row" gap={1} justifyContent="space-between">
+              <Text wrap="wrap" dimColor={c.done}>
+                {c.done ? '☑' : '☐'} {c.text}
+              </Text>
+              {!c.done && c.manual && (
+                <Button key={actionKey(a)} label={buttonLabel('Tick', actionKey(a), pending)} onPress={() => hs.act(a)} />
+              )}
+            </Box>
+          )
+        })}
+      </Box>
+      {t.claim && (
+        <Box flexDirection="column">
+          <Box flexDirection="row" gap={1} justifyContent="space-between">
+            <Text dimColor wrap="truncate-end">
+              claimed by {t.claim.agent} on {t.claim.branch}
+            </Text>
+            <Button key={actionKey(release)} label={buttonLabel('Release', actionKey(release), pending)} onPress={() => hs.act(release)} />
+          </Box>
+          {resultLine(ui, actionKey(release), pending)}
+        </Box>
+      )}
+      <Box flexDirection="column">
+        <Text bold>Timeline</Text>
+        {events.length === 0 && <Text dimColor>no events</Text>}
+        {events.slice(-20).map(e => (
+          <Text dimColor wrap="truncate-end">
+            {eventLine(e)}
+          </Text>
+        ))}
+      </Box>
+    </Box>
+  )
+}
+
+/** hived is down or doesn't know this folder: the v0 view from board.md, read-only. */
+export function offlineView(ui: UI, lv: Live, snap: Snapshot, wide: boolean) {
+  const { Box, Text } = ui
+  const head = lv.mode === 'no-project' ? 'hived has no project for this folder' : lv.note || 'hived not running'
+  if (!snap.hasBoard) {
+    return (
+      <Box flexDirection="column" gap={1}>
+        <Text bold color="warning">{head}</Text>
+        <Text dimColor>No .hive/board.md here either. Run /hive:plan to make one.</Text>
+      </Box>
+    )
+  }
+  const ready = new Set(readyIds(snap.tasks))
+
+  return (
+    <Box flexDirection="column" gap={1}>
+      <Text bold color="warning">
+        {head} · showing board.md, read-only
+      </Text>
+      <Text bold>{statusLine(snap.project, snap.tasks)}</Text>
+      <Box flexDirection={wide ? 'row' : 'column'} gap={1} flexWrap={wide ? 'wrap' : 'nowrap'}>
+        {lanes(snap.tasks).map(lane => (
+          <Box flexDirection="column" borderStyle="round" paddingX={1} flexGrow={wide ? 1 : 0} minWidth={wide ? 24 : undefined}>
+            <Text bold>
+              {lane.stage} · {lane.tasks.length}
+            </Text>
+            {lane.tasks.map(t => (
+              <Text wrap="truncate-end">
+                {t.id} {t.title}
+                {ready.has(t.id) ? ' · ready' : t.owner ? ` · ${t.owner}` : ''}
+              </Text>
+            ))}
+          </Box>
+        ))}
+      </Box>
+      {snap.questions.length > 0 && (
+        <Box flexDirection="column">
+          {snap.questions.map(q => (
+            <Text wrap="truncate-end">
+              {q.id} {q.title}
+            </Text>
+          ))}
+        </Box>
+      )}
+    </Box>
+  )
+}
+
+/** The band's row: "hive · 2 need you · T4 ready to merge". */
+export function bandText(s: ProjectState): string {
+  const n = s.needs_you.length
+  const top = s.needs_you.find(x => x.reason === 'merge') ?? s.needs_you[0]
+
+  return `hive · ${n} need${n === 1 ? 's' : ''} you${top ? ` · ${itemLine(top, s)}` : ''}`
+}
