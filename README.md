@@ -6,7 +6,7 @@ Commands: `/hive:plan`, `/hive:build T<n>`, `/hive:review`, `/hive:status`, `/hi
 
 ## Install
 
-hive is a local marketplace. Replace `<path-to-hive>` with the path to this folder. Run these in a terminal:
+hive is a local marketplace. Replace `<path-to-hive>` with the path to this folder. Run these in a terminal, from the project folder you want hive in (`--scope local` turns it on only there; use `--scope user` for everywhere):
 
 ```bash
 claude plugin marketplace add <path-to-hive> --scope local
@@ -14,7 +14,7 @@ claude plugin install hive@hive-local --scope local
 claude plugin install hive-panel@hive-local --scope local
 ```
 
-Inside a Claude Code session, the same steps are `/plugin marketplace add <path-to-hive>` and `/plugin install hive@hive-local`.
+Inside a Claude Code session, the same steps are `/plugin marketplace add <path-to-hive>` and `/plugin install hive@hive-local` (and `/plugin install hive-panel@hive-local`).
 
 The `hive` plugin needs the `hived` binary. The `hive-panel` plugin needs a hived with the v2 write routes. See [docs/install.md](docs/install.md) for the details and checks.
 
