@@ -290,7 +290,11 @@ pub(crate) fn task_views(conn: &Connection, project: &str) -> rusqlite::Result<V
     let rows = load_tasks(conn, project)?;
     let mut claims = open_claims(conn, project)?;
     let approved = approved_tasks(conn, project)?;
-    Ok(rows
+    let asked: HashSet<String> = tools_impl::load_questions(conn, project, true)?
+        .into_iter()
+        .filter_map(|q| q.task)
+        .collect();
+    let mut views: Vec<TaskView> = rows
         .iter()
         .map(|r| TaskView {
             task: r.task.clone(),
@@ -299,8 +303,17 @@ pub(crate) fn task_views(conn: &Connection, project: &str) -> rusqlite::Result<V
             stage_since: r.stage_since.clone(),
             blocked_reason: r.blocked_reason.clone(),
             approved: r.task.stage == Stage::NeedsYou && approved.contains(&r.task.id),
+            needs_you_reason: None,
         })
-        .collect())
+        .collect();
+    for v in views.iter_mut().filter(|v| v.task.stage == Stage::NeedsYou) {
+        v.needs_you_reason = Some(if asked.contains(&v.task.id) {
+            crate::event::NeedsYouReason::Answer
+        } else {
+            state::reason_from_events(conn, project, v)?
+        });
+    }
+    Ok(views)
 }
 
 /// Tasks with a `merge.approved` newer than their latest `task.stage`: approved since they

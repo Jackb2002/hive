@@ -42,16 +42,7 @@ pub(crate) fn needs_you(
             shown.push(&q.id);
             (NeedsYouReason::Answer, format!("{}: {}", q.id, q.text))
         } else {
-            let sent = latest_event(conn, project, id, EventKind::NeedsYou, &v.stage_since)?
-                .and_then(|e| match e.validate() {
-                    Ok(EventData::NeedsYou(d)) => Some(d.reason),
-                    _ => None,
-                });
-            let reason = sent.unwrap_or(if v.task.manual_open() > 0 {
-                NeedsYouReason::ManualCheck
-            } else {
-                NeedsYouReason::Decision
-            });
+            let reason = reason_from_events(conn, project, v)?;
             let said = latest_event(conn, project, id, EventKind::TaskStage, &v.stage_since)?
                 .and_then(|e| {
                     e.data
@@ -100,6 +91,31 @@ fn default_detail(reason: NeedsYouReason, task: &Task) -> String {
 }
 
 /// The task's latest event of `kind` at or after `since`.
+/// The reason a task in `needs-you` is there: the latest `needs-you` event since it entered
+/// the stage, else unticked manual items → `manual-check`, else `decision`.
+pub(crate) fn reason_from_events(
+    conn: &Connection,
+    project: &str,
+    v: &TaskView,
+) -> rusqlite::Result<NeedsYouReason> {
+    let sent = latest_event(
+        conn,
+        project,
+        &v.task.id,
+        EventKind::NeedsYou,
+        &v.stage_since,
+    )?
+    .and_then(|e| match e.validate() {
+        Ok(EventData::NeedsYou(d)) => Some(d.reason),
+        _ => None,
+    });
+    Ok(sent.unwrap_or(if v.task.manual_open() > 0 {
+        NeedsYouReason::ManualCheck
+    } else {
+        NeedsYouReason::Decision
+    }))
+}
+
 fn latest_event(
     conn: &Connection,
     project: &str,

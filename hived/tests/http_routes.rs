@@ -183,6 +183,7 @@ fn view(t: Task, since: u64) -> TaskView {
         stage_since: iso(since),
         blocked_reason: None,
         approved: false,
+        needs_you_reason: None,
         task: t,
     }
 }
