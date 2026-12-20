@@ -198,20 +198,21 @@ fn merge(
                 CheckItem::new(c.text.clone(), c.done || ticked)
             })
             .collect();
-        if (&t.title, &t.depends, &t.files, &t.spec, &done_when)
+        if (&t.title, &t.depends, &t.files, &t.spec, &done_when, t.role)
             == (
                 &old.title,
                 &old.depends,
                 &old.files,
                 &old.spec,
                 &old.done_when,
+                old.role,
             )
         {
             continue;
         }
         tx.execute(
             "UPDATE tasks SET title = ?3, depends = ?4, files = ?5, spec = ?6, done_when = ?7,
-               updated_at = ?8
+               updated_at = ?8, role = ?9
              WHERE project = ?1 AND id = ?2",
             params![
                 project,
@@ -221,7 +222,8 @@ fn merge(
                 serde_json::to_string(&t.files)?,
                 t.spec,
                 serde_json::to_string(&done_when)?,
-                now
+                now,
+                t.role.map(|r| r.as_str())
             ],
         )?;
         report.updated.push(t.id.clone());

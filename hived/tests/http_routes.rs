@@ -169,6 +169,7 @@ fn task(id: &str, title: &str, stage: Stage, depends: &[&str], files: &[&str]) -
         files: files.iter().map(|s| s.to_string()).collect(),
         spec: format!("docs/tasks/{}.md", id.to_lowercase()),
         done_when: vec![],
+        role: None,
     }
 }
 

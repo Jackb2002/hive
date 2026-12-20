@@ -30,6 +30,7 @@ fn task(id: &str, stage: Stage) -> TaskView {
             files: vec!["src/**".into()],
             spec: "PLAN.md".into(),
             done_when: vec![],
+            role: None,
         },
         ready: stage == Stage::Planned,
         claim: None,
