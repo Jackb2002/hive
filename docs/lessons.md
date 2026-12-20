@@ -14,6 +14,12 @@ One entry per failure that changed hive. Newest first.
 
 <!-- entries below -->
 
+### 2026-12-20: the implementer was never gated, and /hive:build had Q7's problem too
+- What happened: kiln's Q8 pointed out that `/hive:build` runs the implementer in the background, so the main session's stop judged half-written code, as in Q7. Looking into it showed a bigger gap: a subagent finishing fires `SubagentStop`, not `Stop`, and hive only hooked `Stop`. So the implementer, the agent the gate exists for, was never gated.
+- Why: v0 assumed one `Stop` event for every agent.
+- What changed in hive: [gate.sh](../scripts/gate.sh) is wired to `SubagentStop` too and gates the `implementer` only (the tester's failing tests can be the point). For the main session it skips while `background_tasks` in the hook input lists a running subagent, with the marker (renamed `hive-agents-running`) as a fallback, which `/hive:build` now sets as well as `/hive:review`. The gate keeps each event's last input in `.git/hive-hooks/` so the real fields can be checked. ([hooks](components/hooks.md))
+- Still to verify: the hook input fields come from the hooks docs; headless `claude` here can't sign in, so the first real `/hive:build` should confirm them from `.git/hive-hooks/`.
+
 ### 2026-12-20: the stop gate judged a tester's half-written file
 - What happened: during `/hive:review` on kiln's T1, the main session stopped to report the reviewer's result while the tester was still writing `edge_cases.rs`. The gate ran clippy on the half-written file, used up attempt 1 of 3, and told the main session to fix a file another agent was editing.
 - Why: the Stop hook runs on every stop of the main session and can't see running subagents; background agents make the main session stop more than once mid-review.
