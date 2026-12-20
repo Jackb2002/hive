@@ -167,7 +167,7 @@ where
 /// Every task of a project in board order, with `owner` from open assignments.
 pub(crate) fn load_tasks(conn: &Connection, project: &str) -> rusqlite::Result<Vec<TaskRow>> {
     let mut stmt = conn.prepare(
-        "SELECT id, title, stage, depends, files, spec, done_when, blocked_from, blocked_reason, stage_since
+        "SELECT id, title, stage, depends, files, spec, done_when, blocked_from, blocked_reason, stage_since, role
          FROM tasks WHERE project = ?1",
     )?;
     let mut rows = stmt
@@ -183,6 +183,10 @@ pub(crate) fn load_tasks(conn: &Connection, project: &str) -> rusqlite::Result<V
                     files: json_list(r.get(4)?)?,
                     spec: r.get(5)?,
                     done_when: json_list::<CheckItem>(r.get(6)?)?,
+                    role: r
+                        .get::<_, Option<String>>(10)?
+                        .map(parse_name)
+                        .transpose()?,
                 },
                 blocked_from: blocked_from.map(parse_name).transpose()?,
                 blocked_reason: r.get(8)?,

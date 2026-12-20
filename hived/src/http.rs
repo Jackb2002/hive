@@ -454,7 +454,10 @@ fn write_token(path: &std::path::Path, replace: bool) -> anyhow::Result<()> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.subsec_nanos())
         .unwrap_or(0);
-    let tmp = path.with_file_name(format!(".token.{}.{nanos}", std::process::id()));
+    // Unique per call, not just per process: threads (and tests) can race within one process.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(".token.{}.{nanos}.{seq}", std::process::id()));
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)

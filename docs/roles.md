@@ -6,16 +6,16 @@
 
 ## Roles
 
-| Role | Does | Never does | Default level | Today |
+| Role | Does | Never does | Default level | Agent |
 |---|---|---|---|---|
-| **Product** | Direction, scope, priorities, what "done" means for users; approves specs | Writes code, chooses libraries | Lead | new (v0.7) |
+| **Product** | Direction, scope, priorities, what "done" means for users; approves specs | Writes code, chooses libraries | Lead | `product` |
 | **Architect** | Shared interfaces, structure, library choices; breaks specs into the board | Builds features | Lead | `planner` |
-| **Designer** | UI and interaction design, mock-ups, the look; checks built UI against the design | Writes production code | Senior | new (v0.7) |
+| **Designer** | UI and interaction design, mock-ups, the look; checks built UI against the design | Writes production code | Senior | `designer` |
 | **Developer** | Builds one task to its spec and design | Changes the spec, the design or the tests' intent | Senior | `implementer` |
 | **Tester** | Tries to break things; writes tests; runs manual-check steps it can automate | Fixes the code under test | Junior | `tester` |
 | **Reviewer** | Finds bugs and rule breaks in a change | Edits files | Lead | `reviewer` |
-| **Analyst** | Measures: benchmarks, usage, data; reports numbers with method | Decides direction | Junior | new (v0.7) |
-| **Writer** | Docs, READMEs, release notes | Changes behaviour | Junior | new (v0.7) |
+| **Analyst** | Measures: benchmarks, usage, data; reports numbers with method | Decides direction | Junior | `analyst` |
+| **Writer** | Docs, READMEs, release notes | Changes behaviour | Junior | `writer` |
 
 Each role is a subagent with its own short prompt and **only the tools its job needs**: the Reviewer can't edit, the Designer gets the browser to look at what it designs, the Analyst can run benchmarks but not change code.
 
@@ -31,7 +31,7 @@ Each role is a subagent with its own short prompt and **only the tools its job n
 | measurement tasks | Analyst |
 | docs tasks | Writer |
 
-A task can also name its role directly with a `role:` field on the board (v0.7; a board format change, made after v1 is merged so the hived parser changes with it).
+A task names its role with an optional `role:` field on the board (one of the eight names, lower case; none means Developer). `/hive:plan` sets it on design, measurement, docs and other non-building tasks, and `/hive:build` runs the agent for it. hived stores it (`tasks.role`) and refuses a board with an unknown role, naming the line.
 
 ## Levels
 
@@ -41,7 +41,7 @@ A task can also name its role directly with a `role:` field on the board (v0.7; 
 | **Senior** | `sonnet` | Build and design inside a task's limits |
 | **Junior** | `haiku` | Tests, measurements, docs, formatting |
 
-A project can move any role to another level in its settings, for example running the Developer at Lead for a hard project. Events and the dashboard always show both: `Designer · Senior · T6`.
+A project can move any role to another level in its settings (`[roles] <role> = "lead"`), for example running the Developer at Lead for a hard project; `/hive:build` then runs that role's agent on the level's model. `[roles] enabled` switches roles off: `/hive:plan` uses only the roles listed. With `[workflow] design_review = "ui-tasks"`, `/hive:build` runs the Designer before a UI task is built and has it check the result. Events and the dashboard always show both: `Designer · Senior · T6`.
 
 ## Keep it lean
 Every hand-off between roles costs time and context. Projects switch roles on or off ([settings](settings.md)); a new role is added only when a real gap shows up, and logged in [lessons](lessons.md).

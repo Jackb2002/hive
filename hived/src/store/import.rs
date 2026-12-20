@@ -132,11 +132,11 @@ pub(super) fn import_tasks(
             .and_then(|o| o.blocked_reason.clone());
         tx.execute(
             "INSERT INTO tasks (project, id, title, stage, depends, files, spec, done_when,
-                                blocked_from, blocked_reason, stage_since, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                                blocked_from, blocked_reason, stage_since, updated_at, role)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
              ON CONFLICT(project, id) DO UPDATE SET title = ?3, stage = ?4, depends = ?5,
                files = ?6, spec = ?7, done_when = ?8, blocked_from = ?9, blocked_reason = ?10,
-               stage_since = ?11, updated_at = ?12",
+               stage_since = ?11, updated_at = ?12, role = ?13",
             params![
                 project,
                 t.id,
@@ -149,7 +149,8 @@ pub(super) fn import_tasks(
                 blocked_from,
                 blocked_reason,
                 since,
-                now
+                now,
+                t.role.map(|r| r.as_str())
             ],
         )?;
         let held = old.and_then(|o| o.task.owner.as_deref());

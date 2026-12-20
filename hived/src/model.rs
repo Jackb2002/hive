@@ -144,6 +144,66 @@ impl FromStr for Level {
     }
 }
 
+/// The kind of job a task is (docs/roles.md). Independent of [`Level`].
+/// Changing these is a breaking change: the board, `tasks.role` and the agents use the names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    Product,
+    Architect,
+    Designer,
+    Developer,
+    Tester,
+    Reviewer,
+    Analyst,
+    Writer,
+}
+
+impl Role {
+    pub const ALL: [Role; 8] = [
+        Role::Product,
+        Role::Architect,
+        Role::Designer,
+        Role::Developer,
+        Role::Tester,
+        Role::Reviewer,
+        Role::Analyst,
+        Role::Writer,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Product => "product",
+            Role::Architect => "architect",
+            Role::Designer => "designer",
+            Role::Developer => "developer",
+            Role::Tester => "tester",
+            Role::Reviewer => "reviewer",
+            Role::Analyst => "analyst",
+            Role::Writer => "writer",
+        }
+    }
+}
+
+impl fmt::Display for Role {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for Role {
+    type Err = UnknownName;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Role::ALL
+            .into_iter()
+            .find(|r| r.as_str() == s)
+            .ok_or_else(|| UnknownName {
+                what: "role",
+                value: s.to_string(),
+            })
+    }
+}
+
 /// One `done-when` checklist item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckItem {
@@ -176,6 +236,9 @@ pub struct Task {
     pub files: Vec<String>,
     pub spec: String,
     pub done_when: Vec<CheckItem>,
+    /// Board `role`: who does the job. `None` means the default, the Developer.
+    #[serde(default)]
+    pub role: Option<Role>,
 }
 
 impl Task {
@@ -241,6 +304,15 @@ mod tests {
         assert!(Stage::can_unblock_to(Building, Building));
         assert!(!Stage::can_unblock_to(Building, Review));
         assert!(Review.can_move_to(Done));
+    }
+
+    #[test]
+    fn role_names_round_trip() {
+        for r in Role::ALL {
+            assert_eq!(r.as_str().parse::<Role>(), Ok(r));
+            assert_eq!(serde_json::to_string(&r).unwrap(), format!("\"{r}\""));
+        }
+        assert!("implementer".parse::<Role>().is_err());
     }
 
     #[test]

@@ -88,6 +88,7 @@ pub fn parse(text: &str) -> Result<Board, BoardError> {
                     files: vec![],
                     spec: String::new(),
                     done_when: vec![],
+                    role: None,
                 });
                 section = Section::Task;
                 task_line = n;
@@ -127,6 +128,12 @@ pub fn parse(text: &str) -> Result<Board, BoardError> {
                     }
                     "depends" => task.depends = list(value),
                     "owner" => task.owner = none_or(value),
+                    "role" => {
+                        task.role = none_or(value)
+                            .map(|r| r.parse())
+                            .transpose()
+                            .map_err(|e| err(n, format!("{e}")))?;
+                    }
                     "files" => task.files = list(value),
                     "spec" => task.spec = value.to_string(),
                     "done-when" => {
@@ -291,6 +298,10 @@ pub fn render_keeping(board: &Board, extras: &Extras) -> String {
         let _ = writeln!(out, "- status: {}", t.stage);
         let _ = writeln!(out, "- depends: {}", joined(&t.depends));
         let _ = writeln!(out, "- owner: {}", t.owner.as_deref().unwrap_or("none"));
+        // Only written when set, so boards without roles read exactly as before.
+        if let Some(role) = t.role {
+            let _ = writeln!(out, "- role: {role}");
+        }
         let _ = writeln!(out, "- files: {}", joined(&t.files));
         let _ = writeln!(out, "- spec: {}", t.spec);
         out.push_str("- done-when:\n");
@@ -430,6 +441,23 @@ Ideas for after T1.
             ..Board::default()
         };
         assert!(render_keeping(&empty, &ex).ends_with("## Later\nIdeas for after T1.\n"));
+    }
+
+    #[test]
+    fn role_round_trips_and_is_only_written_when_set() {
+        let text = "# Board: x\n\n## T1: a\n- status: planned\n- depends: none\n- owner: none\n\
+                    - role: designer\n- files: none\n- spec: s\n- done-when:\n";
+        let b = parse(text).unwrap();
+        assert_eq!(b.tasks[0].role, Some(crate::model::Role::Designer));
+        assert_eq!(render(&b), text);
+        assert_eq!(parse(&render(&b)).unwrap(), b);
+        // `none` is the same as no line, and no role renders no line.
+        let none = parse("# Board: x\n## T1: a\n- status: planned\n- role: none\n").unwrap();
+        assert_eq!(none.tasks[0].role, None);
+        assert!(!render(&none).contains("role"));
+        let e = parse("# Board: x\n## T1: a\n- status: planned\n- role: wizard\n").unwrap_err();
+        assert_eq!(e.line, 4);
+        assert!(e.message.contains("unknown role `wizard`"), "{e}");
     }
 
     #[test]

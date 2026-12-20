@@ -1,8 +1,8 @@
 ---
 name: build
-description: Build one task from the hive board with the implementer agent, gated by the project's checks. With a task id (/hive:build T3) builds that task; with none, claims the next ready one when hived is running.
+description: Build one task from the hive board with the agent for its role (the implementer by default), gated by the project's checks. With a task id (/hive:build T3) builds that task; with none, claims the next ready one when hived is running.
 ---
-Argument: a task id like `T3`, or nothing. First check whether hived is available, as `${CLAUDE_PLUGIN_ROOT}/docs/components/skills.md#hived-or-the-files` says; it decides how steps 1, 3 and 5 go.
+Argument: a task id like `T3`, or nothing. First check whether hived is available, as `${CLAUDE_PLUGIN_ROOT}/docs/components/skills.md#hived-or-the-files` says; it decides how steps 1, 4 and 6 go.
 
 **Events (without hived only):** each time this skill changes a task's `status`, run `${CLAUDE_PLUGIN_ROOT}/scripts/event.sh` `task.stage '{"from":"<old>","to":"<new>"}' <id>`; when it moves to `needs-you`, also `needs-you '{"reason":"manual-check"}' <id>`. See `${CLAUDE_PLUGIN_ROOT}/docs/events.md`. With hived, the tools send these.
 
@@ -13,16 +13,36 @@ Argument: a task id like `T3`, or nothing. First check whether hived is availabl
 2. **Branch:** if this session is already on a task branch (a session started in its own worktree is), use it. If it's on the main branch:
    - **With hived, never switch the main checkout to a task branch:** it holds the board mirror, which hived pauses while the checkout is off the main branch. Stop and say the task needs its own worktree: in the desktop app, a new session with its own worktree from the main branch; elsewhere `git worktree add ../<repo>-t<n> -b t<n>-<short-slug>`, then `/hive:build T<n>` from there.
    - **Without hived:** the branch is `t<n>-<short-slug>` (for example `t3-procmon-sampler`); stop now if there are uncommitted changes.
-3. **Claim.**
-   - With hived: `claim_task(id, agent: "implementer", level, branch)`, where `level` is `[agents] implementer` in `hive.toml` if set, else `senior`. If it fails (`already claimed`, `not ready`, `touches the same files as …`, `no task …`), report the error's text and stop: don't pick another task or edit the board. With hived the session is always on its task branch already (step 2).
+3. **Pick the agent and level** from the task's `role` (`list_tasks` with hived, else the board's `role:` line; none means `developer`), following `${CLAUDE_PLUGIN_ROOT}/docs/roles.md`:
+
+   | Role | Agent | Default level |
+   |---|---|---|
+   | `developer` (or none) | `implementer` | senior |
+   | `product` | `product` | lead |
+   | `architect` | `planner` | lead |
+   | `designer` | `designer` | senior |
+   | `tester` | `tester` | junior |
+   | `reviewer` | `reviewer` | lead |
+   | `analyst` | `analyst` | junior |
+   | `writer` | `writer` | junior |
+
+   The level is `[roles] <role>` in `hive.toml` if set, else `[agents] <agent>` if set (the v1 key), else the default above. The model follows the level: `lead` → `opus`, `senior` → `sonnet`, `junior` → `haiku`; pass it as the agent's model only when the level came from `hive.toml` (otherwise the agent's own `model:` line already matches). If `[roles] enabled` is set and doesn't list the task's role, say so and ask whether to run it anyway or stop.
+
+   **Design review:** when `[workflow] design_review = "ui-tasks"`, the Designer is enabled (no `[roles] enabled`, or it lists `designer`), the role is `developer` and the task has UI (it depends on a `role: designer` task, its files are UI code such as views, components, pages, styles or UI assets, or a done-when item checks what a person sees on screen), this task gets a design step before building and a design check after (step 5).
+4. **Claim.**
+   - With hived: `claim_task(id, agent: <agent>, level, branch)`, with the agent and level from step 3. If it fails (`already claimed`, `not ready`, `touches the same files as …`, `no task …`), report the error's text and stop: don't pick another task or edit the board. With hived the session is always on its task branch already (step 2).
    - Without hived: create the branch if needed (`git switch -c`), then set the task's `status: building` and `owner:` to the branch.
-4. Run the `implementer` agent on the task. Its own stop is gated (lint + tests). While it runs, pause this session's gate so it doesn't judge half-written files: `touch "$(git rev-parse --absolute-git-dir)/hive-agents-running"` before starting it, and `rm -f` the same path once it has reported back (or failed, or the user stopped it). Don't edit files while waiting for it.
-5. **When it finishes with the gate passing:**
-   - **With hived, tick** each `done-when` item the implementer reports as met: `tick(id, item)`, where `item` is the item's 1-based position in the task's `done_when` from `list_tasks`. (Without hived, only confirmed manual items are ticked, below.)
-   - If any `Manual check:` items are unticked, the task goes to `needs-you`: list each with the implementer's instructions and ask the user to check them. Tick each one they confirm (with hived, `tick(id, item)`; without, in `.hive/board.md`); when all are ticked, the task goes to `review`.
+5. **Run the agent** from step 3 on the task, with the model from step 3 when one was set. Its own stop is gated (lint + tests). While any agent runs, pause this session's gate so it doesn't judge half-written files: `touch "$(git rev-parse --absolute-git-dir)/hive-agents-running"` before starting it, and `rm -f` the same path once it has reported back (or failed, or the user stopped it). Don't edit files while waiting for it.
+
+   With a design review (step 3):
+   - **Before building**, unless a `role: designer` task it depends on already holds the design: run the `designer` agent (level from `[roles] designer`, default senior) to design this task's UI (in its reply, or in design files inside the task's `files` globs), and give that design to the implementer with the task.
+   - **After the implementer passes the gate**, run the `designer` agent again to check the built UI against the design. If it reports `high` differences, give them to the implementer once to fix; then check again. Differences still left go in the `done-when` report as findings for `/hive:review`, and a Designer check that couldn't run (no way to open the UI) becomes a `needs-you` item for the user.
+6. **When it finishes with the gate passing:**
+   - **With hived, tick** each `done-when` item the agent reports as met: `tick(id, item)`, where `item` is the item's 1-based position in the task's `done_when` from `list_tasks`. (Without hived, only confirmed manual items are ticked, below.)
+   - If any `Manual check:` items are unticked, the task goes to `needs-you`: list each with the agent's instructions and ask the user to check them. Tick each one they confirm (with hived, `tick(id, item)`; without, in `.hive/board.md`); when all are ticked, the task goes to `review`.
    - Otherwise it goes to `review`.
    - With hived, make each move with `move_task`: first `move_task(id, "verifying", "gate passed")`, then `move_task(id, "needs-you", "manual-check: <n> items")` or `move_task(id, "review")`; after the user ticks every manual item, `move_task(id, "review", "manual checks ticked")`. Without hived, set `status:` on the board.
 
    Show the `done-when` report and suggest `/hive:review` next.
 
-   If the implementer stops without the gate passing, or the user stops it, say what's left and ask whether to keep the claim. With hived: if retries are used up, `move_task(id, "verifying")` then `move_task(id, "needs-you", "gate-exhausted")`; if the user gives the task up, `release_task(id)`.
+   If the agent stops without the gate passing, or the user stops it, say what's left and ask whether to keep the claim. With hived: if retries are used up, `move_task(id, "verifying")` then `move_task(id, "needs-you", "gate-exhausted")`; if the user gives the task up, `release_task(id)`.
