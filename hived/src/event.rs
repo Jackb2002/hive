@@ -135,8 +135,27 @@ pub enum NeedsYouReason {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentData {
     pub role: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Claude Code's agent id: pairs an `agent.start` with its `agent.stop`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+}
+
+/// `session.start` data, as Claude Code gives it: `source` is startup, resume, clear or compact.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionStartData {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+/// `session.end` data, as Claude Code gives it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionEndData {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -182,6 +201,8 @@ pub struct ToolData {
 #[derive(Debug, Clone, PartialEq)]
 pub enum EventData {
     None,
+    SessionStart(SessionStartData),
+    SessionEnd(SessionEndData),
     Agent(AgentData),
     Stage(StageData),
     Gate(GateData),
@@ -218,8 +239,8 @@ impl Event {
         }
         use EventKind::*;
         let kind = self.kind.as_str();
-        if matches!(self.kind, TaskClaim | TaskRelease | TaskStage | GateRun) && self.task.is_none()
-        {
+        // gate.run has a task only when the branch owns one; a main-session gate has none.
+        if matches!(self.kind, TaskClaim | TaskRelease | TaskStage) && self.task.is_none() {
             return Err(EventError::NoTask { kind });
         }
         let data = if self.data.is_null() {
@@ -229,7 +250,9 @@ impl Event {
         };
         let decode = |d: Value| -> Result<EventData, serde_json::Error> {
             Ok(match self.kind {
-                SessionStart | SessionEnd | TaskClaim | TaskRelease => EventData::None,
+                SessionStart => EventData::SessionStart(serde_json::from_value(d)?),
+                SessionEnd => EventData::SessionEnd(serde_json::from_value(d)?),
+                TaskClaim | TaskRelease => EventData::None,
                 AgentStart | AgentStop => EventData::Agent(serde_json::from_value(d)?),
                 TaskStage => EventData::Stage(serde_json::from_value(d)?),
                 GateRun => EventData::Gate(serde_json::from_value(d)?),
@@ -330,5 +353,39 @@ mod tests {
         assert!(
             serde_json::from_str::<Event>(r#"{"ts":"x","project":"p","kind":"nope"}"#).is_err()
         );
+    }
+
+    /// Lines exactly as scripts/lifecycle.sh, gate.sh and event.sh write them (docs/events.md).
+    #[test]
+    fn accepts_what_the_hooks_write() {
+        let lines = [
+            r#"{"ts":"2026-12-20T15:37:58Z","project":"demo","kind":"session.start","task":"T3","session":"s1","branch":"t3-hotkeys","data":{"source":"startup","model":"claude-opus-5-5"}}"#,
+            r#"{"ts":"2026-12-20T15:37:58Z","project":"demo","kind":"agent.start","task":"T3","agent":"implementer","level":"senior","session":"s1","branch":"t3-hotkeys","data":{"role":"implementer","model":"sonnet","id":"a1"}}"#,
+            r#"{"ts":"2026-12-20T15:37:58Z","project":"demo","kind":"gate.run","task":"T3","agent":"implementer","level":"senior","session":"s1","branch":"t3-hotkeys","data":{"result":"fail","attempt":2,"max":1,"seconds":0}}"#,
+            r#"{"ts":"2026-12-20T15:37:58Z","project":"demo","kind":"needs-you","task":"T3","agent":"implementer","level":"senior","session":"s1","branch":"t3-hotkeys","data":{"reason":"gate-exhausted"}}"#,
+            r#"{"ts":"2026-12-20T15:37:58Z","project":"demo","kind":"agent.stop","task":"T3","agent":"implementer","level":"senior","session":"s1","branch":"t3-hotkeys","data":{"role":"implementer","model":"sonnet","id":"a1"}}"#,
+            r#"{"ts":"2026-12-20T15:37:58Z","project":"demo","kind":"task.stage","task":"T3","branch":"t3-hotkeys","data":{"from":"building","to":"review"}}"#,
+            r#"{"ts":"2026-12-20T15:37:58Z","project":"demo","kind":"session.end","task":"T3","session":"s1","branch":"t3-hotkeys","data":{"reason":"exit"}}"#,
+            // Main session on main: no task, no agent, no data.
+            r#"{"ts":"2026-12-20T15:37:58Z","project":"demo","kind":"gate.run","session":"s1","branch":"main","data":{"result":"pass","attempt":1,"max":3,"seconds":12}}"#,
+            r#"{"ts":"2026-12-20T15:37:58Z","project":"demo","kind":"session.end","session":"s1"}"#,
+        ];
+        for line in lines {
+            let e: Event = serde_json::from_str(line).unwrap_or_else(|err| panic!("{line}: {err}"));
+            e.validate().unwrap_or_else(|err| panic!("{line}: {err}"));
+        }
+        let start: Event = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(
+            start.validate().unwrap(),
+            EventData::SessionStart(SessionStartData {
+                source: Some("startup".into()),
+                model: Some("claude-opus-5-5".into()),
+            })
+        );
+        let agent: Event = serde_json::from_str(lines[1]).unwrap();
+        match agent.validate().unwrap() {
+            EventData::Agent(a) => assert_eq!(a.id.as_deref(), Some("a1")),
+            other => panic!("not agent data: {other:?}"),
+        }
     }
 }
