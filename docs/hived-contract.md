@@ -1,0 +1,84 @@
+# Contract: hived
+
+[← hived](components/hived.md)
+
+The interfaces of [hived](components/hived.md) that v1's build tasks code against. The code in `hived/` is the source of truth; this page says where to look and what each part promises. **Changing any of it is a breaking change** ([rules](rules.md)).
+
+## Code layout
+| File | Holds |
+|---|---|
+| `hived/migrations/0001_init.sql` | The SQLite schema |
+| `hived/src/db.rs` | Opening `~/.hive/hive.db` (or `$HIVE_DB`), WAL, running migrations |
+| `hived/src/model.rs` | `Stage`, `Level`, `Task`, `CheckItem`, `Question`; the stage-move table |
+| `hived/src/event.rs` | `Event`, `EventKind`, typed `data` per kind, `Event::validate` |
+| `hived/src/board.rs` | `.hive/board.md` parser and writer |
+| `hived/src/tools.rs` | `HiveTools`: the MCP tools' inputs, outputs and errors |
+| `hived/src/http.rs` | Routes, JSON shapes, and the `Store` trait the routes read through |
+| `hived/src/main.rs` | `hived` (HTTP on 127.0.0.1:7473) and `hived --mcp` (not wired yet) |
+
+## Crates
+`tokio`, `axum`, `rusqlite` (with `bundled`), `serde`, `serde_json`, `anyhow`, `thiserror`. `rmcp` joins with the MCP task, `globset` with the overlap check.
+
+**`rusqlite`, not `sqlx`:** one small local file, a handful of queries, and the claim must be one short write transaction; plain synchronous calls do that simply. `sqlx`'s compile-time query checks need a database at build time, and its async pool adds nothing for SQLite, which serializes writers anyway. `bundled` compiles SQLite in, so there's no system library to install. HTTP handlers should call the store through `spawn_blocking` once it is real.
+
+## Storage
+One file, `~/.hive/hive.db`, shared by every `hived` process on the machine: WAL mode, 5 s busy timeout, foreign keys on. `PRAGMA user_version` counts the migrations applied. Timestamps are UTC ISO 8601 text; list columns are JSON text.
+
+| Table | Key | Notes |
+|---|---|---|
+| `projects` | `name` (`project.name` in `hive.toml`) | `root` is the main checkout, `config` the `hive.toml` text |
+| `tasks` | `(project, id)` | `stage` checked against the [stages](stages.md); `depends`, `files`, `done_when` as JSON; `blocked_from` + `blocked_reason` while blocked; `stage_since` |
+| `agents` | `id` | One row per running agent instance: role, level, model, session, `stopped_at` |
+| `assignments` | `id` | task ↔ agent ↔ session ↔ branch/worktree. **A unique index allows one open assignment (no `ended_at`) per task: that is the atomic claim.** `end_reason`: released, done, abandoned |
+| `events` | `id` (autoincrement) | Append-only, `kind` checked against [events](events.md). `id` is the stream cursor. No foreign keys, so hooks can send before a project is registered |
+| `questions` | `(project, id)` | `Q1`…; `about` project/hive; `status` open/answered |
+
+Tests in `db.rs` insert every `Stage`, `EventKind` and `Level` to keep the SQL and the enums in step.
+
+## Stage moves
+`move_task` allows only these (`Stage::can_move_to`). Any stage but `done` may go to `blocked`; leaving `blocked` returns to the stage it was blocked from.
+
+| From | To |
+|---|---|
+| `backlog` | `spec` |
+| `spec` | `planned` |
+| `planned` | `building` (by `claim_task`) |
+| `building` | `verifying`, `planned` (by `release_task`) |
+| `verifying` | `review`, `building` (gate failed), `needs-you` (manual items, or retries used up) |
+| `review` | `needs-you` (merge, decision), `building` (blocking findings) |
+| `needs-you` | `review` (manual checks ticked), `building` (decision), `done` (merged) |
+
+## Events
+`Event` is the JSON in [events](events.md), plus `id` once stored. `Event::validate` rejects: a `ts` not shaped `YYYY-MM-DDTHH:MM:SS[.fff]Z`, an empty `project`, `task.claim`/`task.release`/`task.stage`/`gate.run` without `task`, and `data` missing the fields its kind lists (unknown extra fields are kept). `needs-you` reasons: `manual-check`, `merge`, `decision`, `answer`, `permission`, `gate-exhausted`.
+
+## Board file
+`board::parse` reads [the board format](board-format.md): `# Board:`, optional `## Rules` list, `## T<n>: title` sections. Lists (`depends`, `files`) are comma-separated, `none` means empty. `Manual check:` items are flagged `manual`. It fails, with a line number, on an unknown stage or field, a task without `status`, a repeated id, a `depends` on a missing task, or a bad checkbox. Other `##` sections are ignored. `board::render` writes the same format back (`parse(render(b)) == b`).
+
+## MCP tools
+One `hived --mcp` per session, bound to the project whose `hive.toml` is in its working directory (a worktree counts), so tools take no project. Inputs and outputs are the serde types in `tools.rs`, which become the tools' JSON schemas.
+
+| Tool | Returns | Errors | Events sent |
+|---|---|---|---|
+| `list_tasks(stage?)` | `[TaskView]` | | |
+| `next_ready()` | `[TaskView]`: ready, and no `files` overlap with tasks in building/verifying/review | | |
+| `claim_task(id, agent, level, branch)` | `TaskView` (now `building`) | `UnknownTask`, `AlreadyClaimed`, `NotReady`, `FilesOverlap` | `task.claim`, `task.stage` |
+| `move_task(id, to, reason?)` | `TaskView` | `UnknownTask`, `BadMove` | `task.stage` (+ `needs-you`) |
+| `release_task(id)` | `TaskView` (back to `planned`) | `UnknownTask`, `NotClaimed` | `task.release`, `task.stage` |
+| `ask(question, task?)` | `Question`; its task goes to `needs-you` | `UnknownTask` | `question.open` |
+| `answer(id, text)` | `Question` | `UnknownQuestion`, `AlreadyAnswered` | `question.answered` |
+| `roundup()` | `Roundup {counts, ready, open_questions, next_step}` | | |
+
+`TaskView` = the task's fields plus `ready`, `claim {agent, level, branch, session, since}`, `stage_since`, `blocked_reason`. Every tool can also fail with `NoProject` or `Storage`. An error becomes an MCP tool error whose text is the message.
+
+## HTTP
+Binds 127.0.0.1:7473 only. Errors are `{"error": "<message>"}`.
+
+| Route | Answer |
+|---|---|
+| `GET /` | Dashboard HTML (placeholder for now) |
+| `POST /events` | Body: one `Event`. `202 {"id": n}`; `400` when it doesn't parse or validate |
+| `GET /api/projects` | `[ProjectSummary {name, root, agents_active, counts, needs_you}]` |
+| `GET /api/projects/{p}` | `ProjectState {name, root, tasks, agents, needs_you, open_questions, events}` or `404`. `events` = latest 100, oldest first |
+| `GET /api/projects/{p}/stream` | Server-sent events: `id: <event id>`, `data: <Event JSON>`; resumes after `Last-Event-ID` (stub for now) |
+
+`counts` always has every stage. `needs_you` items: `{reason, task?, question?, detail, since}`, oldest first. The routes read through the `Store` trait; `EmptyStore` stands in until storage lands.

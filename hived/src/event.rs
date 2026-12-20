@@ -1,0 +1,334 @@
+//! Events (docs/events.md): one JSON object per change. The dashboard is built from these.
+
+use crate::model::{Level, Stage, UnknownName};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::str::FromStr;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum EventKind {
+    #[serde(rename = "session.start")]
+    SessionStart,
+    #[serde(rename = "session.end")]
+    SessionEnd,
+    #[serde(rename = "agent.start")]
+    AgentStart,
+    #[serde(rename = "agent.stop")]
+    AgentStop,
+    #[serde(rename = "task.claim")]
+    TaskClaim,
+    #[serde(rename = "task.release")]
+    TaskRelease,
+    #[serde(rename = "task.stage")]
+    TaskStage,
+    #[serde(rename = "gate.run")]
+    GateRun,
+    #[serde(rename = "review.finding")]
+    ReviewFinding,
+    #[serde(rename = "question.open")]
+    QuestionOpen,
+    #[serde(rename = "question.answered")]
+    QuestionAnswered,
+    #[serde(rename = "needs-you")]
+    NeedsYou,
+    #[serde(rename = "tool.use")]
+    ToolUse,
+}
+
+impl EventKind {
+    pub const ALL: [EventKind; 13] = [
+        EventKind::SessionStart,
+        EventKind::SessionEnd,
+        EventKind::AgentStart,
+        EventKind::AgentStop,
+        EventKind::TaskClaim,
+        EventKind::TaskRelease,
+        EventKind::TaskStage,
+        EventKind::GateRun,
+        EventKind::ReviewFinding,
+        EventKind::QuestionOpen,
+        EventKind::QuestionAnswered,
+        EventKind::NeedsYou,
+        EventKind::ToolUse,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EventKind::SessionStart => "session.start",
+            EventKind::SessionEnd => "session.end",
+            EventKind::AgentStart => "agent.start",
+            EventKind::AgentStop => "agent.stop",
+            EventKind::TaskClaim => "task.claim",
+            EventKind::TaskRelease => "task.release",
+            EventKind::TaskStage => "task.stage",
+            EventKind::GateRun => "gate.run",
+            EventKind::ReviewFinding => "review.finding",
+            EventKind::QuestionOpen => "question.open",
+            EventKind::QuestionAnswered => "question.answered",
+            EventKind::NeedsYou => "needs-you",
+            EventKind::ToolUse => "tool.use",
+        }
+    }
+}
+
+impl FromStr for EventKind {
+    type Err = UnknownName;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        EventKind::ALL
+            .into_iter()
+            .find(|k| k.as_str() == s)
+            .ok_or_else(|| UnknownName {
+                what: "event kind",
+                value: s.to_string(),
+            })
+    }
+}
+
+/// One event, as sent to `POST /events`, stored in `events`, and streamed to the dashboard.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Event {
+    /// Set by hived when stored; absent when sent. The stream cursor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<i64>,
+    /// UTC, ISO 8601: `2026-12-21T10:42:07Z`.
+    pub ts: String,
+    pub project: String,
+    pub kind: EventKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<Level>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// Extra fields for the kind; see [`EventData`]. Unknown extra fields are kept.
+    #[serde(default, skip_serializing_if = "is_empty_data")]
+    pub data: Value,
+}
+
+fn is_empty_data(v: &Value) -> bool {
+    v.is_null() || v.as_object().is_some_and(|o| o.is_empty())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GateResult {
+    Pass,
+    Fail,
+}
+
+/// Why a person is needed (docs/components/dashboard.md#needs-you).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NeedsYouReason {
+    ManualCheck,
+    Merge,
+    Decision,
+    Answer,
+    Permission,
+    GateExhausted,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentData {
+    pub role: String,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StageData {
+    pub from: Stage,
+    pub to: Stage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GateData {
+    pub result: GateResult,
+    pub attempt: u32,
+    pub max: u32,
+    pub seconds: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FindingData {
+    pub severity: String,
+    pub file: String,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuestionData {
+    pub id: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NeedsYouData {
+    pub reason: NeedsYouReason,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolData {
+    pub tool: String,
+}
+
+/// `data` decoded for its kind.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EventData {
+    None,
+    Agent(AgentData),
+    Stage(StageData),
+    Gate(GateData),
+    Finding(FindingData),
+    Question(QuestionData),
+    NeedsYou(NeedsYouData),
+    Tool(ToolData),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum EventError {
+    #[error("`ts` must be UTC ISO 8601 like 2026-12-21T10:42:07Z, got `{0}`")]
+    BadTimestamp(String),
+    #[error("`project` is empty")]
+    NoProject,
+    #[error("`{kind}` needs `task`")]
+    NoTask { kind: &'static str },
+    #[error("bad `data` for `{kind}`: {source}")]
+    BadData {
+        kind: &'static str,
+        source: serde_json::Error,
+    },
+}
+
+impl Event {
+    /// Checks what serde can't: timestamp shape, required fields and `data` per kind.
+    /// `POST /events` answers 400 with this error's text.
+    pub fn validate(&self) -> Result<EventData, EventError> {
+        if !looks_like_utc_iso8601(&self.ts) {
+            return Err(EventError::BadTimestamp(self.ts.clone()));
+        }
+        if self.project.trim().is_empty() {
+            return Err(EventError::NoProject);
+        }
+        use EventKind::*;
+        let kind = self.kind.as_str();
+        if matches!(self.kind, TaskClaim | TaskRelease | TaskStage | GateRun) && self.task.is_none()
+        {
+            return Err(EventError::NoTask { kind });
+        }
+        let data = if self.data.is_null() {
+            Value::Object(Default::default())
+        } else {
+            self.data.clone()
+        };
+        let decode = |d: Value| -> Result<EventData, serde_json::Error> {
+            Ok(match self.kind {
+                SessionStart | SessionEnd | TaskClaim | TaskRelease => EventData::None,
+                AgentStart | AgentStop => EventData::Agent(serde_json::from_value(d)?),
+                TaskStage => EventData::Stage(serde_json::from_value(d)?),
+                GateRun => EventData::Gate(serde_json::from_value(d)?),
+                ReviewFinding => EventData::Finding(serde_json::from_value(d)?),
+                QuestionOpen | QuestionAnswered => EventData::Question(serde_json::from_value(d)?),
+                NeedsYou => EventData::NeedsYou(serde_json::from_value(d)?),
+                ToolUse => EventData::Tool(serde_json::from_value(d)?),
+            })
+        };
+        decode(data).map_err(|source| EventError::BadData { kind, source })
+    }
+}
+
+/// `YYYY-MM-DDTHH:MM:SS` with optional fraction, ending in `Z`.
+fn looks_like_utc_iso8601(ts: &str) -> bool {
+    let b = ts.as_bytes();
+    if b.len() < 20 || b.last() != Some(&b'Z') {
+        return false;
+    }
+    let digits = |r: std::ops::Range<usize>| b[r].iter().all(u8::is_ascii_digit);
+    let fraction = &b[19..b.len() - 1];
+    digits(0..4)
+        && b[4] == b'-'
+        && digits(5..7)
+        && b[7] == b'-'
+        && digits(8..10)
+        && b[10] == b'T'
+        && digits(11..13)
+        && b[13] == b':'
+        && digits(14..16)
+        && b[16] == b':'
+        && digits(17..19)
+        && (fraction.is_empty()
+            || (fraction[0] == b'.'
+                && fraction.len() > 1
+                && fraction[1..].iter().all(u8::is_ascii_digit)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn doc_example_parses() {
+        let line = r#"{"ts":"2026-12-21T10:42:07Z","project":"kiln","kind":"task.stage","task":"T3",
+            "agent":"implementer","level":"senior","session":"s1","branch":"wt/procmon",
+            "data":{"from":"building","to":"verifying"}}"#;
+        let e: Event = serde_json::from_str(line).unwrap();
+        assert_eq!(e.kind, EventKind::TaskStage);
+        assert_eq!(e.level, Some(Level::Senior));
+        match e.validate().unwrap() {
+            EventData::Stage(s) => assert_eq!((s.from, s.to), (Stage::Building, Stage::Verifying)),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn kind_names_round_trip() {
+        for k in EventKind::ALL {
+            assert_eq!(k.as_str().parse::<EventKind>().unwrap(), k);
+            assert_eq!(
+                serde_json::to_string(&k).unwrap(),
+                format!("\"{}\"", k.as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_bad_events() {
+        let base = |kind: &str, data: &str| -> Event {
+            serde_json::from_str(&format!(
+                r#"{{"ts":"2026-12-21T10:42:07.5Z","project":"kiln","kind":"{kind}","task":"T1","data":{data}}}"#
+            ))
+            .unwrap()
+        };
+        assert!(base("session.start", "{}").validate().is_ok());
+        assert!(
+            base("gate.run", r#"{"result":"maybe"}"#)
+                .validate()
+                .is_err()
+        );
+        assert!(
+            base("needs-you", r#"{"reason":"merge"}"#)
+                .validate()
+                .is_ok()
+        );
+        assert!(
+            base("needs-you", r#"{"reason":"lunch"}"#)
+                .validate()
+                .is_err()
+        );
+        let mut e = base("session.start", "{}");
+        e.ts = "2026-12-21 10:42".into();
+        assert!(e.validate().is_err());
+        let mut e = base("task.claim", "{}");
+        e.task = None;
+        assert!(e.validate().is_err());
+        assert!(
+            serde_json::from_str::<Event>(r#"{"ts":"x","project":"p","kind":"nope"}"#).is_err()
+        );
+    }
+}

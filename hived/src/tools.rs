@@ -1,0 +1,193 @@
+//! The MCP tools agents and skills call (docs/components/hived.md#mcp-tools).
+//! Signatures only: the storage task implements [`HiveTools`], the MCP task exposes it over
+//! stdio with `rmcp`, using these input and output types as the tools' JSON schemas.
+//!
+//! One `hived --mcp` process serves one project: the one whose `hive.toml` is in its working
+//! directory (a worktree counts), identified by `project.name`. So no tool takes a project.
+
+use crate::model::{Level, Question, Stage, Task};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ListTasksInput {
+    #[serde(default)]
+    pub stage: Option<Stage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClaimTaskInput {
+    pub id: String,
+    /// Role, as in `agents/<name>.md`: `implementer`, …
+    pub agent: String,
+    pub level: Level,
+    pub branch: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MoveTaskInput {
+    pub id: String,
+    pub to: Stage,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskIdInput {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AskInput {
+    pub question: String,
+    #[serde(default)]
+    pub task: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnswerInput {
+    /// Question id, `Q3`.
+    pub id: String,
+    pub text: String,
+}
+
+/// Who holds a task.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Claim {
+    pub agent: String,
+    pub level: Level,
+    pub branch: String,
+    pub session: Option<String>,
+    pub since: String,
+}
+
+/// A task as tools and the HTTP API return it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskView {
+    #[serde(flatten)]
+    pub task: Task,
+    /// Planned, every dependency done, no files overlap with a task in progress.
+    pub ready: bool,
+    pub claim: Option<Claim>,
+    /// When it entered its current stage.
+    pub stage_since: String,
+    pub blocked_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Roundup {
+    /// Every stage, zero included, in route order.
+    pub counts: BTreeMap<Stage, usize>,
+    pub ready: Vec<String>,
+    pub open_questions: Vec<Question>,
+    /// One sentence: the most useful next thing to do.
+    pub next_step: String,
+}
+
+/// Errors tools return. Each becomes an MCP tool error whose text is this message,
+/// so agents can read why and what to do.
+#[derive(Debug, thiserror::Error)]
+pub enum ToolError {
+    #[error("no task {0} in this project")]
+    UnknownTask(String),
+    #[error("no question {0} in this project")]
+    UnknownQuestion(String),
+    #[error("{id} is already claimed by {branch}")]
+    AlreadyClaimed { id: String, branch: String },
+    #[error("{id} is not ready: it is `{stage}`{}", waiting_note(.waiting_on))]
+    NotReady {
+        id: String,
+        stage: Stage,
+        /// Dependencies not yet done.
+        waiting_on: Vec<String>,
+    },
+    #[error("{id} touches the same files as {} in progress", .with.join(", "))]
+    FilesOverlap { id: String, with: Vec<String> },
+    #[error("{id} is not claimed")]
+    NotClaimed { id: String },
+    #[error("can't move {id} from `{from}` to `{to}` (see docs/hived-contract.md#stage-moves)")]
+    BadMove { id: String, from: Stage, to: Stage },
+    #[error("question {0} is already answered")]
+    AlreadyAnswered(String),
+    #[error("no hive project here: no hive.toml in the working directory or its parents")]
+    NoProject,
+    #[error("storage: {0}")]
+    Storage(String),
+}
+
+fn waiting_note(waiting_on: &[String]) -> String {
+    if waiting_on.is_empty() {
+        String::new()
+    } else {
+        format!(", waiting on {}", waiting_on.join(", "))
+    }
+}
+
+pub type ToolResult<T> = Result<T, ToolError>;
+
+/// The tool surface. Every call that changes state also appends its event
+/// (`task.claim`, `task.release`, `task.stage`, `question.open`, `question.answered`, `needs-you`).
+pub trait HiveTools {
+    /// `list_tasks(stage?)`: tasks in board order, optionally only one stage.
+    fn list_tasks(&self, input: ListTasksInput) -> ToolResult<Vec<TaskView>>;
+
+    /// `next_ready()`: ready tasks whose `files` don't overlap any task in
+    /// `building`, `verifying` or `review`. Board order.
+    fn next_ready(&self) -> ToolResult<Vec<TaskView>>;
+
+    /// `claim_task(id, agent, level, branch)`: atomic. Opens an assignment and moves the task
+    /// `planned → building`. Errors: `UnknownTask`, `AlreadyClaimed`, `NotReady`, `FilesOverlap`.
+    /// Sends `task.claim` and `task.stage`.
+    fn claim_task(&self, input: ClaimTaskInput) -> ToolResult<TaskView>;
+
+    /// `move_task(id, to, reason?)`: checked against [`Stage::can_move_to`]; leaving `blocked`
+    /// only back to where it came from. Moving to `done` ends the assignment.
+    /// Errors: `UnknownTask`, `BadMove`. Sends `task.stage` (and `needs-you` when `to` is `needs-you`).
+    fn move_task(&self, input: MoveTaskInput) -> ToolResult<TaskView>;
+
+    /// `release_task(id)`: ends the open assignment and moves `building → planned`.
+    /// Errors: `UnknownTask`, `NotClaimed`. Sends `task.release` and `task.stage`.
+    fn release_task(&self, input: TaskIdInput) -> ToolResult<TaskView>;
+
+    /// `ask(question, task?)`: opens a question; with a task, moves it to `needs-you`
+    /// (reason `answer`). Errors: `UnknownTask`. Sends `question.open`.
+    fn ask(&self, input: AskInput) -> ToolResult<Question>;
+
+    /// `answer(id, text)`: answers a question. The task stays in `needs-you` until moved.
+    /// Errors: `UnknownQuestion`, `AlreadyAnswered`. Sends `question.answered`.
+    fn answer(&self, input: AnswerInput) -> ToolResult<Question>;
+
+    /// `roundup()`: the status part of `/hive:roundup`, always current.
+    fn roundup(&self) -> ToolResult<Roundup>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inputs_parse_from_tool_json() {
+        let c: ClaimTaskInput = serde_json::from_str(
+            r#"{"id":"T3","agent":"implementer","level":"senior","branch":"wt/procmon"}"#,
+        )
+        .unwrap();
+        assert_eq!(c.level, Level::Senior);
+        let m: MoveTaskInput = serde_json::from_str(r#"{"id":"T3","to":"needs-you"}"#).unwrap();
+        assert_eq!(m.to, Stage::NeedsYou);
+        let l: ListTasksInput = serde_json::from_str("{}").unwrap();
+        assert!(l.stage.is_none());
+    }
+
+    #[test]
+    fn errors_read_well() {
+        let e = ToolError::NotReady {
+            id: "T3".into(),
+            stage: Stage::Planned,
+            waiting_on: vec!["T1".into(), "T2".into()],
+        };
+        assert_eq!(
+            e.to_string(),
+            "T3 is not ready: it is `planned`, waiting on T1, T2"
+        );
+    }
+}
