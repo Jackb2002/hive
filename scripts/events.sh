@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Event helper, sourced by the hook scripts after lib.sh. Format: docs/events.md.
-# hive_event appends one line to .hive/events.jsonl. It never fails the hook: on any problem
-# (no hive.toml, no jq, unwritable file) it skips the event and returns 0.
+# hive_event sends one event to hived, or appends it to .hive/events.jsonl when hived can't take
+# it. It never fails the hook: on any problem (no hive.toml, no jq, unwritable file) it skips the
+# event and returns 0.
 # It reads the hook input from $input (session_id) when the caller has set it.
 
 # hive_project_name: `name` from the [project] table of hive.toml.
@@ -30,7 +31,24 @@ hive_branch_task() {
     $0 ~ "^- owner:[[:space:]]*" b "[[:space:]]*$" { print t; exit }' "$PROJECT_DIR/.hive/board.md"
 }
 
+# hive_post <event-json>: send one event to hived (POST /events on 127.0.0.1, port $HIVE_PORT,
+# default 7473). Succeeds only on a 2xx answer. Never slow: a refused connection fails at once,
+# connecting gives up after 0.25 s and the whole request after 1 s; no retries. ~/.curlrc and
+# proxy settings are ignored, so the request always goes straight to localhost.
+hive_post() {
+  local port="${HIVE_PORT:-7473}" code
+  [[ "$port" =~ ^[0-9]+$ ]] || return 1
+  command -v curl >/dev/null || return 1
+  code="$(curl -q -s -o /dev/null -w '%{http_code}' --noproxy '*' \
+    --connect-timeout 0.25 --max-time 1 \
+    -H 'Content-Type: application/json' --data-binary "$1" \
+    "http://127.0.0.1:$port/events" 2>/dev/null)"
+  [[ "$code" == 2?? ]]
+}
+
 # hive_event <kind> [data-json] [agent] [level] [task]
+# Sends the event to hived; if that fails (hived not running, refused, slow), appends it to
+# .hive/events.jsonl instead, for hived to import later.
 # task defaults to the board task owned by the current branch.
 hive_event() {
   (
@@ -53,6 +71,7 @@ hive_event() {
        + (if $branch  != "" then {branch: $branch}   else {} end)
        + (if $data != null and $data != {} then {data: $data} else {} end)' 2>/dev/null)" || exit 0
     [ -n "$line" ] || exit 0
+    hive_post "$line" && exit 0
     mkdir -p "$PROJECT_DIR/.hive" 2>/dev/null && printf '%s\n' "$line" >> "$PROJECT_DIR/.hive/events.jsonl"
   ) 2>/dev/null
   return 0

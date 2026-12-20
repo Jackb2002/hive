@@ -33,4 +33,4 @@ Every change in a project is an event: one JSON object per line. The dashboard i
 
 ## Where events go
 - **Before hived exists:** appended to `.hive/events.jsonl` in the project by `scripts/events.sh` (needs `jq`, which macOS has at `/usr/bin/jq`). Skills send theirs (`task.stage`, `needs-you`, `question.open`, `review.finding`) through `scripts/event.sh <kind> [data] [task]`. `task` defaults to the board task whose `owner` is the current branch. Worktrees each have their own copy, which is the same problem the board has. Projects should gitignore it. A hook never fails because of an event: if one can't be written, it's skipped.
-- **With hived:** hooks send them to hived (local HTTP); if hived isn't running, they fall back to the file and hived imports it later.
+- **With hived:** `scripts/events.sh` (so hooks and `event.sh` alike) POSTs each event to `http://127.0.0.1:$HIVE_PORT/events` (`HIVE_PORT` defaults to 7473); if hived isn't running, fails or answers anything but 2xx, the event goes to the file as above and hived imports it later. An event hived accepts too slowly (over 1 s) can end up in both.
