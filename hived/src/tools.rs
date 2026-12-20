@@ -95,6 +95,9 @@ pub struct TaskView {
     /// You approved its merge (`merge.approved`) and it is still in `needs-you` (v2).
     #[serde(default)]
     pub approved: bool,
+    /// Why it is in `needs-you` (v2); `None` in any other stage.
+    #[serde(default)]
+    pub needs_you_reason: Option<crate::event::NeedsYouReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
