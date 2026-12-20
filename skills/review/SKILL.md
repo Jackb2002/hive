@@ -12,5 +12,5 @@ description: Review the current branch with the hive reviewer and tester agents,
 5. Merge their findings, remove duplicates, and sort by severity. For each, run `${CLAUDE_PLUGIN_ROOT}/scripts/event.sh` `review.finding '{"severity":"<s>","file":"<path>","summary":"<one line>"}'`.
 6. **Move the task** (with hived, and only if it's in `review`; without hived, leave the board as it is). Findings are blocking when they're `critical` or `high`, or a tester test fails.
    - Blocking findings: `move_task(id, "building", "review")`, and list the blocking findings for the next build.
-   - None: `move_task(id, "needs-you", "merge")`; if `hive.toml`'s `[workflow] needs_you` is `failures` or `manual-checks` (the project doesn't ask for merges), `move_task(id, "done", "review clean")` instead.
+   - None: `move_task(id, "needs-you", "merge")`, always. A clean task still has to be merged: `/hive:merge` merges it without waiting for your approval when `[workflow] needs_you` is `failures` or `manual-checks`, and moves it to `done` itself.
 7. Present the findings and ask which to fix. After fixing, the stop gate re-runs automatically; a task sent back to `building` goes through `/hive:build`'s moves again.

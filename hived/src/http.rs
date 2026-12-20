@@ -557,7 +557,7 @@ where
 }
 
 /// The dashboard's files: (name, content type, embedded text).
-const ASSETS: [(&str, &str, &str); 3] = [
+const ASSETS: [(&str, &str, &str); 4] = [
     (
         "index.html",
         "text/html; charset=utf-8",
@@ -572,6 +572,12 @@ const ASSETS: [(&str, &str, &str); 3] = [
         "dashboard.js",
         "text/javascript; charset=utf-8",
         include_str!("../assets/dashboard.js"),
+    ),
+    // Fakes the write routes in the page when the URL has `?demo` (W2); unused otherwise.
+    (
+        "demo.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../assets/demo.js"),
     ),
 ];
 
