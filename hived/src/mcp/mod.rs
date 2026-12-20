@@ -1,2 +1,214 @@
-//! The MCP server: `hived --mcp` over stdio, serving any `tools::HiveTools` with rmcp.
-//! Built in task H2 (docs/v1-plan.md).
+//! The MCP server: `hived --mcp` over stdio, serving any [`HiveTools`] with rmcp.
+//! Contract: docs/hived-contract.md#mcp-tools.
+//!
+//! Each tool takes the JSON of its input type in `tools.rs` (schemas in [`params`]) and answers
+//! with the JSON of its output as text. A [`ToolError`] becomes an MCP tool error (`isError`)
+//! whose text is the error's message; so do arguments that don't fit the schema (rmcp's text,
+//! naming the bad field). [`HiveTools`] is synchronous (SQLite), so calls run on tokio's
+//! blocking pool.
+//!
+//! ## How the plugin starts it
+//! The plugin's `.mcp.json` (repo root) runs a one-line `sh` script that execs the first
+//! `hived` it finds with `--mcp`:
+//! 1. `$HIVED`, if set (for working on hived itself: point it at `hived/target/debug/hived`);
+//! 2. `hived` on `PATH`: install it once with `cargo install --path hived` from the hive repo;
+//! 3. `$CLAUDE_PLUGIN_ROOT/hived/target/release/hived`, after `cargo build --release` there.
+//!    A plugin from a marketplace added by local path loads in place, so this works for a
+//!    checkout; a copied (git-hosted) install has no `target/`, so there 2 is the way.
+//!
+//! The script reads `CLAUDE_PLUGIN_ROOT` from the environment rather than as `${…}` in `args`:
+//! in the hive repo itself the same file also loads as a project server, where `${…}` would
+//! warn that the variable is missing.
+//! If none is there it says so on stderr and exits 1, which Claude Code shows as a failed server.
+//! The server runs in the session's folder, so [`project::find`] picks the project from there.
+
+pub mod params;
+pub mod project;
+
+use crate::tools::{HiveTools, ToolError, ToolResult};
+use params::{
+    AnswerParams, AskParams, ClaimTaskParams, ListTasksParams, MoveTaskParams, TaskIdParams,
+};
+use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::{CallToolResult, ContentBlock};
+use rmcp::{ServerHandler, ServiceExt, tool, tool_handler, tool_router};
+use serde::Serialize;
+use std::sync::Arc;
+
+/// Wraps a [`HiveTools`] as an MCP server.
+pub struct HiveServer<T> {
+    tools: Arc<T>,
+    tool_router: ToolRouter<Self>,
+}
+
+impl<T> Clone for HiveServer<T> {
+    fn clone(&self) -> Self {
+        HiveServer {
+            tools: self.tools.clone(),
+            tool_router: self.tool_router.clone(),
+        }
+    }
+}
+
+#[tool_router]
+impl<T: HiveTools + Send + Sync + 'static> HiveServer<T> {
+    pub fn new(tools: T) -> Self {
+        Self::from_arc(Arc::new(tools))
+    }
+
+    pub fn from_arc(tools: Arc<T>) -> Self {
+        HiveServer {
+            tools,
+            tool_router: Self::tool_router(),
+        }
+    }
+
+    /// Runs one tool call on the blocking pool and turns its answer into a tool result.
+    async fn run<R, F>(&self, call: F) -> CallToolResult
+    where
+        R: Serialize + Send + 'static,
+        F: FnOnce(&T) -> ToolResult<R> + Send + 'static,
+    {
+        let tools = self.tools.clone();
+        let answer = tokio::task::spawn_blocking(move || call(&tools))
+            .await
+            .unwrap_or_else(|e| Err(ToolError::Storage(format!("tool call failed: {e}"))));
+        match answer.map(|value| serde_json::to_string(&value)) {
+            Ok(Ok(json)) => CallToolResult::success(vec![ContentBlock::text(json)]),
+            Ok(Err(e)) => error_result(format!("can't encode the answer: {e}")),
+            Err(e) => error_result(e.to_string()),
+        }
+    }
+
+    #[tool(
+        description = "Tasks in board order, each with its stage, `ready`, claim and files. Pass `stage` for only that stage.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_tasks(&self, Parameters(p): Parameters<ListTasksParams>) -> CallToolResult {
+        self.run(move |t| t.list_tasks(p.into())).await
+    }
+
+    #[tool(
+        description = "Tasks ready to claim: planned, every dependency done, and no `files` overlap with tasks in building, verifying or review. Board order.",
+        annotations(read_only_hint = true)
+    )]
+    async fn next_ready(&self) -> CallToolResult {
+        self.run(|t| t.next_ready()).await
+    }
+
+    #[tool(
+        description = "Atomically claim a ready task for your branch: it moves planned → building. Fails if it is already claimed, not ready, or its files overlap a task in progress; the error says which."
+    )]
+    async fn claim_task(&self, Parameters(p): Parameters<ClaimTaskParams>) -> CallToolResult {
+        self.run(move |t| t.claim_task(p.into())).await
+    }
+
+    #[tool(
+        description = "Move a task to another stage. Only the moves in docs/hived-contract.md#stage-moves are allowed; leaving `blocked` goes back to where it came from. Moving to `done` ends its claim."
+    )]
+    async fn move_task(&self, Parameters(p): Parameters<MoveTaskParams>) -> CallToolResult {
+        self.run(move |t| t.move_task(p.into())).await
+    }
+
+    #[tool(description = "Give up your claim on a task: it goes back to planned for someone else.")]
+    async fn release_task(&self, Parameters(p): Parameters<TaskIdParams>) -> CallToolResult {
+        self.run(move |t| t.release_task(p.into())).await
+    }
+
+    #[tool(
+        description = "Ask the person running hive a question. With `task`, that task moves to needs-you until it is answered and moved on."
+    )]
+    async fn ask(&self, Parameters(p): Parameters<AskParams>) -> CallToolResult {
+        self.run(move |t| t.ask(p.into())).await
+    }
+
+    #[tool(description = "Answer an open question by id (`Q3`).")]
+    async fn answer(&self, Parameters(p): Parameters<AnswerParams>) -> CallToolResult {
+        self.run(move |t| t.answer(p.into())).await
+    }
+
+    #[tool(
+        description = "Project status: task counts by stage, ready tasks, open questions and the most useful next step.",
+        annotations(read_only_hint = true)
+    )]
+    async fn roundup(&self) -> CallToolResult {
+        self.run(|t| t.roundup()).await
+    }
+}
+
+#[tool_handler(
+    name = "hive",
+    instructions = "hive's task board for the project in this session's folder (its hive.toml). Claim work with next_ready then claim_task; move it with move_task; ask the person with ask; roundup for status."
+)]
+impl<T: HiveTools + Send + Sync + 'static> ServerHandler for HiveServer<T> {}
+
+fn error_result(message: String) -> CallToolResult {
+    CallToolResult::error(vec![ContentBlock::text(message)])
+}
+
+/// Serves `tools` over stdin/stdout until the client hangs up.
+pub async fn serve_stdio<T: HiveTools + Send + Sync + 'static>(tools: T) -> anyhow::Result<()> {
+    let running = HiveServer::new(tools)
+        .serve(rmcp::transport::stdio())
+        .await?;
+    running.waiting().await?;
+    Ok(())
+}
+
+/// Stands in for the store when there is none to serve: every tool answers the same error.
+/// Used when the working directory has no `hive.toml` (every tool says [`ToolError::NoProject`]),
+/// so a session outside a hive project still gets a working server that explains itself.
+pub struct Unavailable {
+    error: fn() -> ToolError,
+}
+
+impl Unavailable {
+    pub fn no_project() -> Self {
+        Unavailable {
+            error: || ToolError::NoProject,
+        }
+    }
+
+    /// Until task H5 wires the SQLite store into `hived --mcp`.
+    pub fn storage_not_wired() -> Self {
+        Unavailable {
+            error: || {
+                ToolError::Storage("hived's storage is not wired into --mcp yet (task H5)".into())
+            },
+        }
+    }
+}
+
+impl HiveTools for Unavailable {
+    fn list_tasks(
+        &self,
+        _: crate::tools::ListTasksInput,
+    ) -> ToolResult<Vec<crate::tools::TaskView>> {
+        Err((self.error)())
+    }
+    fn next_ready(&self) -> ToolResult<Vec<crate::tools::TaskView>> {
+        Err((self.error)())
+    }
+    fn claim_task(&self, _: crate::tools::ClaimTaskInput) -> ToolResult<crate::tools::TaskView> {
+        Err((self.error)())
+    }
+    fn move_task(&self, _: crate::tools::MoveTaskInput) -> ToolResult<crate::tools::TaskView> {
+        Err((self.error)())
+    }
+    fn release_task(&self, _: crate::tools::TaskIdInput) -> ToolResult<crate::tools::TaskView> {
+        Err((self.error)())
+    }
+    fn ask(&self, _: crate::tools::AskInput) -> ToolResult<crate::model::Question> {
+        Err((self.error)())
+    }
+    fn answer(&self, _: crate::tools::AnswerInput) -> ToolResult<crate::model::Question> {
+        Err((self.error)())
+    }
+    fn roundup(&self) -> ToolResult<crate::tools::Roundup> {
+        Err((self.error)())
+    }
+}
+
+#[cfg(test)]
+mod tests;
