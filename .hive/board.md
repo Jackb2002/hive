@@ -146,3 +146,17 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [ ] `/hive:organise start` passes the project root as the session's folder, so the worktree is cut from the project's repo even when the organiser runs elsewhere
   - [ ] Every child brief starts with a check that `git rev-parse --git-common-dir` is the project's and stops if not
   - [ ] The writer agent can run the commands its task's done-when names (Bash), still never changing behaviour
+
+## T13: Drag cards between columns on the dashboard
+- status: planned
+- depends: T7, T10
+- owner: none
+- role: designer
+- files: hived/assets/dashboard.js, hived/assets/dashboard.css, hived/assets/demo.js, docs/components/dashboard.md
+- spec: docs/components/dashboard.md
+- done-when:
+  - [ ] A card can be dragged to another column; while dragging, only the columns hived allows (`Stage::can_move_to`) light up, and the rest are dimmed and refuse the drop
+  - [ ] A drop asks one short question before sending (for example "Send T3 back to building? What needs fixing?"), then posts the existing move route; hived's refusal text shows on the card if it says no
+  - [ ] Dropping on Done is refused with "Merges go through the organiser"; approving stays a button
+  - [ ] Works with the keyboard too (pick up, arrow to a column, Enter), and on `?demo`
+  - [ ] Manual check: drag a needs-you card to Building on `?demo` and see it move, then try Done and see it refused
