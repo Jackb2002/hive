@@ -21,6 +21,8 @@ pub enum EventKind {
     TaskRelease,
     #[serde(rename = "task.stage")]
     TaskStage,
+    #[serde(rename = "task.tick")]
+    TaskTick,
     #[serde(rename = "gate.run")]
     GateRun,
     #[serde(rename = "review.finding")]
@@ -36,7 +38,7 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    pub const ALL: [EventKind; 13] = [
+    pub const ALL: [EventKind; 14] = [
         EventKind::SessionStart,
         EventKind::SessionEnd,
         EventKind::AgentStart,
@@ -44,6 +46,7 @@ impl EventKind {
         EventKind::TaskClaim,
         EventKind::TaskRelease,
         EventKind::TaskStage,
+        EventKind::TaskTick,
         EventKind::GateRun,
         EventKind::ReviewFinding,
         EventKind::QuestionOpen,
@@ -61,6 +64,7 @@ impl EventKind {
             EventKind::TaskClaim => "task.claim",
             EventKind::TaskRelease => "task.release",
             EventKind::TaskStage => "task.stage",
+            EventKind::TaskTick => "task.tick",
             EventKind::GateRun => "gate.run",
             EventKind::ReviewFinding => "review.finding",
             EventKind::QuestionOpen => "question.open",
@@ -166,6 +170,14 @@ pub struct StageData {
     pub reason: Option<String>,
 }
 
+/// `task.tick`: a done-when item ticked or unticked. `item` is its 1-based position.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TickData {
+    pub item: u32,
+    pub text: String,
+    pub done: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GateData {
     pub result: GateResult,
@@ -205,6 +217,7 @@ pub enum EventData {
     SessionEnd(SessionEndData),
     Agent(AgentData),
     Stage(StageData),
+    Tick(TickData),
     Gate(GateData),
     Finding(FindingData),
     Question(QuestionData),
@@ -240,7 +253,9 @@ impl Event {
         use EventKind::*;
         let kind = self.kind.as_str();
         // gate.run has a task only when the branch owns one; a main-session gate has none.
-        if matches!(self.kind, TaskClaim | TaskRelease | TaskStage) && self.task.is_none() {
+        if matches!(self.kind, TaskClaim | TaskRelease | TaskStage | TaskTick)
+            && self.task.is_none()
+        {
             return Err(EventError::NoTask { kind });
         }
         let data = if self.data.is_null() {
@@ -255,6 +270,7 @@ impl Event {
                 TaskClaim | TaskRelease => EventData::None,
                 AgentStart | AgentStop => EventData::Agent(serde_json::from_value(d)?),
                 TaskStage => EventData::Stage(serde_json::from_value(d)?),
+                TaskTick => EventData::Tick(serde_json::from_value(d)?),
                 GateRun => EventData::Gate(serde_json::from_value(d)?),
                 ReviewFinding => EventData::Finding(serde_json::from_value(d)?),
                 QuestionOpen | QuestionAnswered => EventData::Question(serde_json::from_value(d)?),
@@ -348,6 +364,19 @@ mod tests {
         e.ts = "2026-12-21 10:42".into();
         assert!(e.validate().is_err());
         let mut e = base("task.claim", "{}");
+        e.task = None;
+        assert!(e.validate().is_err());
+        let tick = base("task.tick", r#"{"item":2,"text":"builds","done":true}"#);
+        assert_eq!(
+            tick.validate().unwrap(),
+            EventData::Tick(TickData {
+                item: 2,
+                text: "builds".into(),
+                done: true,
+            })
+        );
+        assert!(base("task.tick", r#"{"item":2}"#).validate().is_err());
+        let mut e = tick;
         e.task = None;
         assert!(e.validate().is_err());
         assert!(

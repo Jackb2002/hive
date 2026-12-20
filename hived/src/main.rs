@@ -62,7 +62,9 @@ async fn serve_mcp() -> Result<()> {
         }
     };
     let path = db::default_path()?;
-    let store = SqliteStore::open(&path)?.with_project(&project.name);
+    let store = SqliteStore::open(&path)?
+        .with_project(&project.name)
+        .with_env_session();
     let store = tokio::task::spawn_blocking(move || {
         register(&store, &project).map(|()| {
             eprintln!(

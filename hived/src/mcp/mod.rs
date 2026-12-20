@@ -28,6 +28,7 @@ pub mod project;
 use crate::tools::{HiveTools, ToolError, ToolResult};
 use params::{
     AnswerParams, AskParams, ClaimTaskParams, ListTasksParams, MoveTaskParams, TaskIdParams,
+    TickParams,
 };
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
@@ -117,7 +118,14 @@ impl<T: HiveTools + Send + Sync + 'static> HiveServer<T> {
     }
 
     #[tool(
-        description = "Ask the person running hive a question. With `task`, that task moves to needs-you until it is answered and moved on."
+        description = "Tick a task's done-when item once it is met: `item` is its position in the task's done-when list from `list_tasks`, counting from 1. Pass `done: false` to untick it. Answers the task."
+    )]
+    async fn tick(&self, Parameters(p): Parameters<TickParams>) -> CallToolResult {
+        self.run(move |t| t.tick(p.into())).await
+    }
+
+    #[tool(
+        description = "Ask the person running hive a question. With `task`, that task moves to needs-you until it is answered and moved on. `about: hive` marks a question about hive itself; `context` is a link or path to read more."
     )]
     async fn ask(&self, Parameters(p): Parameters<AskParams>) -> CallToolResult {
         self.run(move |t| t.ask(p.into())).await
@@ -139,7 +147,7 @@ impl<T: HiveTools + Send + Sync + 'static> HiveServer<T> {
 
 #[tool_handler(
     name = "hive",
-    instructions = "hive's task board for the project in this session's folder (its hive.toml). Claim work with next_ready then claim_task; move it with move_task; ask the person with ask; roundup for status."
+    instructions = "hive's task board for the project in this session's folder (its hive.toml). Claim work with next_ready then claim_task; tick done-when items with tick; move it with move_task; ask the person with ask; roundup for status."
 )]
 impl<T: HiveTools + Send + Sync + 'static> ServerHandler for HiveServer<T> {}
 
@@ -188,6 +196,9 @@ impl HiveTools for Unavailable {
         Err((self.error)())
     }
     fn release_task(&self, _: crate::tools::TaskIdInput) -> ToolResult<crate::tools::TaskView> {
+        Err((self.error)())
+    }
+    fn tick(&self, _: crate::tools::TickInput) -> ToolResult<crate::tools::TaskView> {
         Err((self.error)())
     }
     fn ask(&self, _: crate::tools::AskInput) -> ToolResult<crate::model::Question> {
