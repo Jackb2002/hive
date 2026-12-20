@@ -1,2 +1,4 @@
 .DS_Store
 .hive/events.jsonl
+/.claude/worktrees/
+.claude/settings.local.json
