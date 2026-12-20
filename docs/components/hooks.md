@@ -2,7 +2,7 @@
 
 [← plan](../../PLAN.md)
 
-Wired in `hooks/hooks.json`; logic in `scripts/`. Every script does nothing when the project has no `hive.toml`. Hooks also append [events](../events.md) to `.hive/events.jsonl` through `scripts/events.sh`.
+Wired in `hooks/hooks.json`; logic in `scripts/`. Every script does nothing when the project has no `hive.toml`. Hooks also send [events](../events.md) through `scripts/events.sh`: each one is POSTed to hived at `http://127.0.0.1:7473/events`, and appended to `.hive/events.jsonl` instead if hived isn't running or doesn't answer 2xx. The request can't slow a hook down: 0.25 s to connect, 1 s in all, no retries, errors ignored. `HIVE_PORT` overrides the port (tests, or a hived on another port).
 
 | Hook | Event | Script | Behaviour |
 |---|---|---|---|
