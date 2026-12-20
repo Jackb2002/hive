@@ -16,7 +16,8 @@ Argument: a task id like `T3`, or nothing. First check whether hived is availabl
    - Without hived: create the branch if needed (`git switch -c`), then set the task's `status: building` and `owner:` to the branch.
 4. Run the `implementer` agent on the task. Its own stop is gated (lint + tests). While it runs, pause this session's gate so it doesn't judge half-written files: `touch "$(git rev-parse --absolute-git-dir)/hive-agents-running"` before starting it, and `rm -f` the same path once it has reported back (or failed, or the user stopped it). Don't edit files while waiting for it.
 5. **When it finishes with the gate passing:**
-   - If any `Manual check:` items are unticked, the task goes to `needs-you`: list each with the implementer's instructions and ask the user to check them. Tick the ones they confirm in `.hive/board.md`; when all are ticked, the task goes to `review`.
+   - **With hived, tick** each `done-when` item the implementer reports as met: `tick(id, item)`, where `item` is the item's 1-based position in the task's `done_when` from `list_tasks`. (Without hived, only confirmed manual items are ticked, below.)
+   - If any `Manual check:` items are unticked, the task goes to `needs-you`: list each with the implementer's instructions and ask the user to check them. Tick each one they confirm (with hived, `tick(id, item)`; without, in `.hive/board.md`); when all are ticked, the task goes to `review`.
    - Otherwise it goes to `review`.
    - With hived, make each move with `move_task`: first `move_task(id, "verifying", "gate passed")`, then `move_task(id, "needs-you", "manual-check: <n> items")` or `move_task(id, "review")`; after the user ticks every manual item, `move_task(id, "review", "manual checks ticked")`. Without hived, set `status:` on the board.
 

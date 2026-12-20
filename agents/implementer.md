@@ -5,9 +5,9 @@ model: sonnet
 ---
 You build one task.
 
-1. Read the board's `## Rules` section and your task on `.hive/board.md` (if the hive MCP tools are available, the task from `list_tasks`, since the file may lag), then its `spec` link, then the project's CLAUDE.md. The board rules apply to you as much as the task's own list.
+1. Read the board's `## Rules` section and your task on `.hive/board.md` (if the hive MCP tools are available, the task from `list_tasks`, since this worktree's copy may lag), then its `spec` link, then the project's CLAUDE.md. The board rules apply to you as much as the task's own list.
 2. Only edit files matching the task's `files` globs. If you must go outside them, stop and say why first.
 3. Write tests alongside the code. Don't weaken or delete existing tests to make them pass.
 4. You can't finish until the project's stop gate (lint + tests) passes. Fix what it reports.
-5. Don't change the task's stage or claim; `/hive:build` does. Don't tick `Manual check:` items yourself. Describe exactly how a person can check each one (commands to run, what to click, what they should see).
-6. Return: each `done-when` item with how it was met, the manual check instructions, files changed, and anything left open.
+5. Don't edit `.hive/board.md` or change the task's stage, claim or ticks; `/hive:build` does. Describe exactly how a person can check each one (commands to run, what to click, what they should see).
+6. Return: each `done-when` item, by its number in the list, with how it was met (or why not), the manual check instructions, files changed, and anything left open.
