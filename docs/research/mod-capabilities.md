@@ -4,7 +4,7 @@
 
 Checked 2026-12-20 on Claude Code **2.1.353** (desktop app), from the `plugin-authoring` skill's API types (`claude-code.d.ts`, ~32k lines) and a throwaway probe mod ([`probe/register.tsx`](probe/register.tsx)).
 
-**Proven** = ran in the probe (headless `claude -p --plugin-dir`, same engine the app hosts). **Docs** = read in the API types, not run. **Pending** = needs the probe loaded inside an app session (see [desktop-app.md](desktop-app.md#what-is-not-proven-yet)).
+**Proven** = ran in the probe, headless (`claude -p --plugin-dir`) and then loaded in this desktop-app session. **Docs** = read in the API types, not run. **Pending** = see [desktop-app.md](desktop-app.md#what-is-not-proven-yet).
 
 ## 1. Surfaces
 | Surface | How | Shows | Buttons / inputs | Live | Source |
@@ -31,8 +31,8 @@ Checked 2026-12-20 on Claude Code **2.1.353** (desktop app), from the `plugin-au
 | hived's own stream | Sent nothing in 10 s on an idle project (no keep-alive comments), also to `curl`. Fine with a reconnect loop | **Proven** |
 | Read `~/.hive/token` and other local files? | Yes: `$.fs.read(absPath)` (≤4 MiB per read), `$.fs.list`, `$.fs.stat`; read a 0600 token-like file outside the project and listed `~/.hive` | **Proven** (`~/.hive/token` itself doesn't exist until W1) |
 | Run commands? | `$.process.run(argv)` / `spawn` (30 s default, 10 min max, 4 MiB output) | Docs (v0 note says used) |
-| Current session | `$.session.id()`, `root()` (project root, follows worktree moves), `cwd()`, `repo()`, `surfaces()`, `model()`, `usage()`, `info()` (transcript path, platform, idle/busy) | **Proven** (id, root, cwd, info, version) |
-| Session **title** | Not on `$.session`. Only via the app's `ccd_session_mgmt` MCP server (`get_session`), see §3 | Pending |
+| Current session | `$.session.id()` (in the app this is the transcript id, without the app's `local_` prefix), `root()` (project root, follows worktree moves), `cwd()`, `repo()`, `surfaces()`, `model()`, `usage()`, `info()` (transcript path, platform, idle/busy) | **Proven** (id, root, cwd, info, version) |
+| Session **title** | Not on `$.session`. Via the app's `ccd_session_mgmt` MCP server (`list_sessions`, `get_session {session_id}`), see §3 | **Proven** in app |
 | Keep state | `atom`/`$.state` (session, survives reloads, 4 MiB JSON), `$.store` (across sessions) | Docs; v0 uses atoms |
 | Timers | `$.clock.every(ms)`: 100 ms ticks fired 19× in 2 s | **Proven** |
 
@@ -41,7 +41,7 @@ Checked 2026-12-20 on Claude Code **2.1.353** (desktop app), from the `plugin-au
 |---|---|---|
 | Send a prompt into the **current** session | `$.prompt.submit({text, asUser?, wait?})`. Made from a person's `Button` press it counts as the person's turn. Slash commands work (`/hive:merge T4`). `$.prompt.fill` puts a draft in the box instead | Docs |
 | Message **another** session | `$.session.send({to:{sessionId}, text})`: the SendMessage tool's own delivery, framed as a peer's message | Docs |
-| List / get / name / archive / start sessions | No `$.session` method. But `$.mcp.call(server, tool, args)` calls any MCP server connected to the session, with no permission prompt. In app sessions the app's own servers are connected: `ccd_session_mgmt` (`list_sessions`, `get_session`, `set_session_title`, `archive_session`, `send_message`, …), `ccd_session` (`start_session`), `ccd_window` (`open_session_in`), `ccd_view` (`show_pane`) | Docs; **pending** in-app (in `claude -p` the call fails: "no session is bound") |
+| List / get / name / archive / start sessions | No `$.session` method. But `$.mcp.call(server, tool, args)` calls any MCP server connected to the session, with no permission prompt. In the app, `$.mcp.call("ccd_session_mgmt", "list_sessions", {linked: true})` returned the linked sessions with `sessionId`, `title`, `cwd`, `branch`, `isArchived`, `isRunning`, `state` (`working`, …). `$.tool.list()` shows the app's servers all reachable: `ccd_session_mgmt` (also `get_session`, `set_session_title`, `archive_session`, `send_message`), `ccd_session` (`start_session`), `ccd_window`, `ccd_view`, `ccd_sidebar`, plus every connector. Write calls (start, archive) not tried | **Proven** in app for reads (fails headless: "no session is bound"); writes docs |
 | Call hived's MCP tools directly | Same `$.mcp.call` on the hive plugin's `hived` server (`list_tasks`, `roundup`, …) | Docs |
 | Subagents in this session | `$.agent.list()`, `$.agent.spawn` | Docs |
 

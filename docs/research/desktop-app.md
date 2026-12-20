@@ -12,13 +12,13 @@ How much of hive can live inside the Claude desktop app through its mod system, 
 ## Headline answers
 1. **Surfaces:** pane beside the chat, band above the prompt, status line, toasts, OS notifications, ask dialogs, slash commands, right-click menu rows, content under tool-call rows. Panes and bands take **buttons, text inputs and selects** and redraw live when the mod's state changes. No HTML: the dashboard can't be embedded, and `http://` links draw as plain text.
 2. **Data:** a mod **can** call hived (`$.http.fetch`, any method and headers, so the token header works), **can** follow its SSE stream live (`$.http.stream`, cut at ≤10 min / 4 MiB, so reconnect with `?after=`), **can** read `~/.hive/token`, and knows the session's id, root folder and cwd. Not its title (only through the app's session tools).
-3. **Sessions:** a mod can **submit a prompt into its own session** (a button press counts as the person's turn) and **message another session**. It has no session-list API of its own, but `$.mcp.call` reaches any MCP server connected to the session, which in the app includes the app's own session tools (list, get, title, archive, start). So the organiser's view (children and their state) can live in the app; the acting (start, merge, archive) should stay with the organiser session's model, triggered by buttons.
+3. **Sessions:** a mod can **submit a prompt into its own session** (a button press counts as the person's turn) and **message another session**. It has no session-list API of its own, but `$.mcp.call` reaches any MCP server connected to the session, and in the app that includes the app's own session tools: **proven**, a mod listed the linked sessions with title, branch and state. Start, archive and title tools are reachable the same way (not called). So the organiser's view (children and their state) can live in the app; the acting (start, merge, archive) should stay with the organiser session's model, triggered by buttons.
 4. **Limits:** 10 s per hook (streams run detached), 4 MiB per read/response/state, API tied to the CLI build and regenerated each update: re-validate after app updates.
 
-Proven: fetch to hived, live SSE streaming, local file read (token-like file), session id/root/cwd, timers, status line, commands. From docs only: buttons/inputs as the app draws them, bands, toasts, notifications, `prompt.submit`, `session.send`, `$.mcp.call` to the app's session tools.
+Proven: fetch to hived, live SSE streaming, local file read (token-like file), session id/root/cwd, timers, status line, commands, and (loaded in the app) `$.mcp.call` listing sessions through the app's own tools. From docs only: buttons/inputs as the app draws them, bands, toasts, notifications, `prompt.submit`, `session.send`, session writes (start, archive).
 
 ## What is not proven yet
-Mods written in this session load only when its turn ends, and the app's own MCP servers aren't there in a headless run. The probe is in place at `~/.claude/dev-mods/<session>/hive-probe/`; once it loads in an app session it writes `probe.json` with the `ccd_session_mgmt` results and records button presses and input. W3 should confirm these first (a 10-minute check) before building the band and organiser buttons on them.
+The probe loaded in this app session and proved the reads above. Not yet seen: the pane actually drawn on the desktop surface with working buttons and inputs. At `session.start`, `$.session.surfaces()` was empty and no render was recorded in the first 10 s, so the probe now logs surfaces and renders over time. W3's first step (10 minutes): load a tiny pane with a `Button` and an `Input` (`onSubmit` is required) in an app session, press and type, and confirm both reach the mod before building the band and actions on them.
 
 ## Recommended design
 Everything you **act on** moves into the app; the browser dashboard keeps what you **study or configure**.
@@ -54,13 +54,13 @@ Everything you **act on** moves into the app; the browser dashboard keeps what y
 | **Commands** | `/hive-approve`, `/hive-answer`, `/hive-tick`, `/hive-dashboard` | Keyboard path, no model turn |
 | **Browser dashboard keeps** | Settings and presets (W2), projects overview, flow metrics, full event log, anything for someone outside the app | Form-heavy or analysis views; mods can't host HTML |
 
-Later, once `$.mcp.call` to the app's session tools is confirmed: a **Children** section in the organiser's pane listing child sessions (title, state, waiting on you) with an `Open` button (`open_session_in`).
+Next after W3 (the read is proven): a **Children** section in the organiser's pane listing child sessions (title, state, waiting on you) with an `Open` button (`open_session_in`).
 
 ## Risks
 | Risk | Mitigation |
 |---|---|
 | Mod API changes with app updates (it's versioned per CLI build) | Tests + `validate` in the W3 done-when; re-run after updates; keep to common elements |
-| App session tools via `$.mcp.call` unproven, and may be withheld from mods later | Design doesn't depend on them: buttons submit prompts instead; children list is a later add |
+| App session tools via `$.mcp.call` are undocumented for mods and may be withheld later | Design doesn't depend on them: buttons submit prompts instead; the children list is an add-on |
 | Write actions from many sessions (every kiln session has the pane) | Routes are idempotent-ish with `409`s; buttons disable in flight; band and organiser buttons only in the organiser |
 | Token in a mod's memory; mods run with your full powers | Local only; the token never leaves `127.0.0.1`; `validate` lists the hosts the mod calls |
 | hived down or restarting | Offline view from `board.md`, auto-reconnect |
