@@ -51,6 +51,7 @@ const S = {
   ui: { open: {}, text: {}, busy: {}, msg: {} },
   timeline: null,   // {task, events, loading, error}: GET .../events?task= for the open task
   settings: null,   // the settings screen; see loadSettings
+  approvePlans: false, // [workflow] approve_plans = "yes" and some task is in spec: offer Approve plan
 };
 
 // ---------- small helpers ----------
@@ -185,6 +186,7 @@ function resetProject(name) {
   S.filter = { task: "", agent: "", kind: "" };
   S.ui = { open: {}, text: {}, busy: {}, msg: {} };
   S.timeline = null;
+  S.approvePlans = false;
 }
 
 async function onRoute() {
@@ -231,14 +233,22 @@ async function loadProjects() {
 async function refresh() {
   const name = S.name;
   if (!name || S.mode !== "project") return;
+  // Only the latest refresh may write: an older one finishing late would bring back old state.
+  const seq = (S.refreshSeq = (S.refreshSeq || 0) + 1);
+  const stale = () => name !== S.name || seq !== S.refreshSeq;
   try {
     const st = await getJSON(`/api/projects/${enc(name)}`);
-    if (name !== S.name) return;
+    if (stale()) return;
+    // Plan approval is offered only when the project asks for it; hive.toml is read only
+    // while some task is in spec.
+    const approve = st.tasks.some((t) => t.stage === "spec") && (await approvePlans(name));
+    if (stale()) return;
     S.state = st;
+    S.approvePlans = approve;
     mergeEvents(st.events, false);
     banner(null);
   } catch (e) {
-    if (name !== S.name) return;
+    if (stale()) return;
     banner(e.status === 404 ? `No project “${name}” in hived.` : `Can't reach hived: ${e.message}`);
   }
   renderProject();
@@ -486,6 +496,17 @@ function approveAction(where, t) {
   return formAction(key, {
     label: "Approve merge", cls: "go", field: "input", placeholder: "Note for the merge (optional)", confirm: "Approve",
     run: (note) => act(key, "Approved", "POST", taskPath(t.id, "approve"), note ? { note } : {}),
+  });
+}
+/** Approves a task waiting in `spec` for plan approval (only with `[workflow] approve_plans = "yes"`): moves it to planned. */
+function planAction(where, t) {
+  if (t.stage !== "spec" || !S.approvePlans) return null;
+  const key = `${where}:${t.id}:plan`;
+  return formAction(key, {
+    label: "Approve plan", cls: "go", title: "Move it to planned, so it can start",
+    prompt: `Approve ${t.id}? It moves to planned and can start once its dependencies are done.`,
+    confirm: "Approve",
+    run: () => act(key, "Approved; now planned", "POST", taskPath(t.id, "move"), { to: "planned", reason: "plan approved" }),
   });
 }
 function sendBackAction(where, t) {
@@ -737,10 +758,11 @@ function cardMeta(t) {
   return [bits, line2, extra].filter((l) => l.length).map((l) => h("div", { class: "meta" }, l));
 }
 
-/** The one thing worth doing from the board, if any: approve a merge or release a claim. */
+/** The one thing worth doing from the board, if any: approve a merge or a plan, or release a claim. */
 function cardActions(t) {
   const acts = [];
   if (t.stage === "needs-you" && (t.approved || needFor(t.id)?.reason === "merge")) acts.push(approveAction("card", t));
+  acts.push(planAction("card", t));
   acts.push(releaseAction("card", t));
   const shown = acts.filter(Boolean);
   return shown.length ? h("div", { class: "card-actions" }, shown) : null;
@@ -860,6 +882,7 @@ function renderDrawer() {
   const qs = questionsFor(t.id);
   const acts = [
     t.stage === "needs-you" ? approveAction("drawer", t) : null,
+    planAction("drawer", t),
     sendBackAction("drawer", t),
     releaseAction("drawer", t),
   ].filter(Boolean);
@@ -958,6 +981,16 @@ function formFrom(values) {
 }
 function changedKeys(st) {
   return Object.keys(st.form).filter((k) => st.form[k] !== st.orig[k]);
+}
+
+/** Whether the project's hive.toml has `[workflow] approve_plans = "yes"`; unreadable reads as no. */
+async function approvePlans(name) {
+  try {
+    const r = await getJSON(`/api/projects/${enc(name)}/settings`);
+    return (r.values || {})["workflow.approve_plans"] === "yes";
+  } catch {
+    return false;
+  }
 }
 
 async function loadSettings(keepEdits) {
