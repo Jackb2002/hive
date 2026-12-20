@@ -3,7 +3,9 @@
 use super::tools_impl::load_questions;
 use super::*;
 use crate::event::{AgentData, EventData, EventKind, NeedsYouReason};
-use crate::http::{AgentView, NeedsYouItem, ProjectState, ProjectSummary, Store};
+use crate::http::{
+    ActionError, AgentView, EventFilter, NeedsYouItem, ProjectState, ProjectSummary, Store,
+};
 use crate::model::Question;
 use std::collections::BTreeMap;
 
@@ -262,5 +264,61 @@ impl Store for SqliteStore {
             )?
             .collect::<rusqlite::Result<_>>()?;
         Ok(events)
+    }
+
+    fn events_matching(
+        &self,
+        project: &str,
+        filter: &EventFilter,
+    ) -> anyhow::Result<Option<Vec<Event>>> {
+        self.events_filtered(project, filter)
+    }
+
+    fn project_root(&self, project: &str) -> anyhow::Result<Option<String>> {
+        Ok(self
+            .lock()
+            .query_row(
+                "SELECT root FROM projects WHERE name = ?1",
+                [project],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    fn act_move(
+        &self,
+        project: &str,
+        id: &str,
+        to: Stage,
+        reason: Option<String>,
+    ) -> Result<TaskView, ActionError> {
+        self.move_as_you(project, id, to, reason)
+    }
+
+    fn act_tick(
+        &self,
+        project: &str,
+        id: &str,
+        item: u32,
+        done: bool,
+    ) -> Result<TaskView, ActionError> {
+        self.tick_as_you(project, id, item, done)
+    }
+
+    fn act_release(&self, project: &str, id: &str) -> Result<TaskView, ActionError> {
+        self.release_as_you(project, id)
+    }
+
+    fn act_approve(
+        &self,
+        project: &str,
+        id: &str,
+        note: Option<String>,
+    ) -> Result<TaskView, ActionError> {
+        self.approve_as_you(project, id, note)
+    }
+
+    fn act_answer(&self, project: &str, id: &str, text: String) -> Result<Question, ActionError> {
+        self.answer_as_you(project, id, text)
     }
 }

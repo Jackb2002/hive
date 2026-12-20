@@ -11,6 +11,8 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_init.sql"),
     // v1.1: `task.tick` events.
     include_str!("../migrations/0002_task_tick.sql"),
+    // v2: `merge.approved` and `settings.changed` events.
+    include_str!("../migrations/0003_app_actions.sql"),
 ];
 
 /// `~/.hive/hive.db`, or `$HIVE_DB` when set (tests, experiments).

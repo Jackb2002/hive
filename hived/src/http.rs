@@ -7,21 +7,31 @@
 //!
 //! The dashboard is plain HTML, CSS and JS in `hived/assets/`, compiled into the binary.
 //! Set `HIVED_ASSETS=<dir>` to serve them from disk instead, so edits show on reload.
+//!
+//! v2 adds write routes for the dashboard and app (docs/v2-plan.md#safety-for-write-routes):
+//! every route checks `Host` (`421` unless `127.0.0.1:<port>` or `localhost:<port>`, which
+//! stops DNS-rebinding pages), and the write routes need `X-Hive-Token`, the token in
+//! [`token_path`], which the dashboard page carries in `<meta name="hive-token">`.
 
-use crate::event::{Event, NeedsYouReason};
+use crate::event::{Event, EventKind, NeedsYouReason};
 use crate::model::{Level, Question, Stage};
-use crate::tools::TaskView;
-use axum::extract::{Path, Query, State};
+use crate::settings::{self, Settings, SettingsError};
+use crate::tools::{TaskView, ToolError};
+use axum::extract::{FromRef, FromRequestParts, Path, Query, Request, State};
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -80,8 +90,119 @@ pub struct NeedsYouItem {
     pub since: String,
 }
 
+/// Why a write route failed, and so its status: `404` unknown project, task or question,
+/// `400` bad input or bad move, `409` conflict, `500` anything else.
+#[derive(Debug, thiserror::Error)]
+pub enum ActionError {
+    #[error("{0}")]
+    NotFound(String),
+    #[error("{0}")]
+    BadInput(String),
+    #[error("{0}")]
+    Conflict(String),
+    #[error("{0:#}")]
+    Other(anyhow::Error),
+}
+
+impl ActionError {
+    pub fn status(&self) -> StatusCode {
+        match self {
+            ActionError::NotFound(_) => StatusCode::NOT_FOUND,
+            ActionError::BadInput(_) => StatusCode::BAD_REQUEST,
+            ActionError::Conflict(_) => StatusCode::CONFLICT,
+            ActionError::Other(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+
+    pub fn no_project(project: &str) -> Self {
+        ActionError::NotFound(format!("no project {project}"))
+    }
+}
+
+impl From<ToolError> for ActionError {
+    fn from(e: ToolError) -> Self {
+        let text = e.to_string();
+        match e {
+            ToolError::UnknownTask(_) | ToolError::UnknownQuestion(_) | ToolError::NoProject => {
+                ActionError::NotFound(text)
+            }
+            ToolError::UnknownItem { .. }
+            | ToolError::BadMove { .. }
+            | ToolError::NotReady { .. }
+            | ToolError::FilesOverlap { .. } => ActionError::BadInput(text),
+            ToolError::AlreadyClaimed { .. }
+            | ToolError::AlreadyAnswered(_)
+            | ToolError::NotClaimed { .. } => ActionError::Conflict(text),
+            ToolError::Storage(_) => ActionError::Other(anyhow::anyhow!(text)),
+        }
+    }
+}
+
+impl From<anyhow::Error> for ActionError {
+    fn from(e: anyhow::Error) -> Self {
+        ActionError::Other(e)
+    }
+}
+
+impl From<SettingsError> for ActionError {
+    fn from(e: SettingsError) -> Self {
+        let text = e.to_string();
+        match e {
+            SettingsError::BadInput(_) => ActionError::BadInput(text),
+            SettingsError::Conflict => ActionError::Conflict(text),
+            SettingsError::Io(_) => ActionError::Other(anyhow::anyhow!(text)),
+        }
+    }
+}
+
+impl IntoResponse for ActionError {
+    fn into_response(self) -> Response {
+        error(self.status(), self.to_string())
+    }
+}
+
+/// `GET /api/projects/{p}/events` filters.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EventFilter {
+    /// Only events with `id > after`.
+    pub after: i64,
+    pub task: Option<String>,
+    /// Empty: every kind.
+    pub kinds: Vec<EventKind>,
+    pub limit: usize,
+}
+
+/// Default and largest `limit` of the events route.
+pub const EVENTS_LIMIT: usize = 200;
+pub const EVENTS_LIMIT_MAX: usize = 1000;
+
+impl Default for EventFilter {
+    fn default() -> Self {
+        EventFilter {
+            after: 0,
+            task: None,
+            kinds: vec![],
+            limit: EVENTS_LIMIT,
+        }
+    }
+}
+
+impl EventFilter {
+    pub fn matches(&self, e: &Event) -> bool {
+        e.id.is_some_and(|id| id > self.after)
+            && self
+                .task
+                .as_ref()
+                .is_none_or(|t| e.task.as_ref() == Some(t))
+            && (self.kinds.is_empty() || self.kinds.contains(&e.kind))
+    }
+}
+
 /// What the routes read and write. Calls may block on SQLite, so once a real store
 /// is wired in, handlers should call it through `tokio::task::spawn_blocking`.
+///
+/// The write methods (v2) act as agent `you` with no session. Their defaults refuse, so a
+/// read-only store only implements the first four.
 pub trait Store: Send + Sync + 'static {
     fn projects(&self) -> anyhow::Result<Vec<ProjectSummary>>;
     fn project(&self, name: &str) -> anyhow::Result<Option<ProjectState>>;
@@ -90,6 +211,85 @@ pub trait Store: Send + Sync + 'static {
     /// A project's events with `id > after`, oldest first, at most `limit`.
     /// The stream polls this from the client's `Last-Event-ID`.
     fn events_after(&self, project: &str, after: i64, limit: usize) -> anyhow::Result<Vec<Event>>;
+
+    /// A project's events matching `filter`, oldest first; `None` for an unknown project.
+    fn events_matching(
+        &self,
+        project: &str,
+        filter: &EventFilter,
+    ) -> anyhow::Result<Option<Vec<Event>>> {
+        if self.project(project)?.is_none() {
+            return Ok(None);
+        }
+        let all = self.events_after(project, filter.after, usize::MAX)?;
+        Ok(Some(
+            all.into_iter()
+                .filter(|e| filter.matches(e))
+                .take(filter.limit)
+                .collect(),
+        ))
+    }
+
+    /// The project's root as registered; `None` for an unknown project.
+    fn project_root(&self, project: &str) -> anyhow::Result<Option<String>> {
+        Ok(self
+            .projects()?
+            .into_iter()
+            .find(|p| p.name == project)
+            .map(|p| p.root))
+    }
+
+    /// `move_task` as you.
+    fn act_move(
+        &self,
+        project: &str,
+        id: &str,
+        to: Stage,
+        reason: Option<String>,
+    ) -> Result<TaskView, ActionError> {
+        let _ = (project, id, to, reason);
+        Err(read_only())
+    }
+
+    /// `tick` as you.
+    fn act_tick(
+        &self,
+        project: &str,
+        id: &str,
+        item: u32,
+        done: bool,
+    ) -> Result<TaskView, ActionError> {
+        let _ = (project, id, item, done);
+        Err(read_only())
+    }
+
+    /// `release_task` as you.
+    fn act_release(&self, project: &str, id: &str) -> Result<TaskView, ActionError> {
+        let _ = (project, id);
+        Err(read_only())
+    }
+
+    /// Approves the merge of a task in `needs-you`: sends `merge.approved {note?}`.
+    /// `400` when it isn't in `needs-you`, `409` when already approved since it got there.
+    fn act_approve(
+        &self,
+        project: &str,
+        id: &str,
+        note: Option<String>,
+    ) -> Result<TaskView, ActionError> {
+        let _ = (project, id, note);
+        Err(read_only())
+    }
+
+    /// `answer` as you.
+    fn act_answer(&self, project: &str, id: &str, text: String) -> Result<Question, ActionError> {
+        let _ = (project, id, text);
+        Err(read_only())
+    }
+}
+
+fn read_only() -> ActionError {
+    ActionError::Other(anyhow::anyhow!("this store is read-only"))
 }
 
 /// No projects, accepts events and forgets them. The stub until storage lands.
@@ -122,15 +322,53 @@ pub const STREAM_POLL: Duration = Duration::from_millis(500);
 /// Most events one `events_after` call returns to a stream.
 pub const STREAM_BATCH: usize = 200;
 
-pub fn router(store: SharedStore) -> Router {
+/// What protects the routes: the write token, and the port `Host` must name.
+#[derive(Debug, Clone)]
+pub struct Guard {
+    pub token: String,
+    /// `None`: any port (a router not on a listener, as in unit tests).
+    pub port: Option<u16>,
+}
+
+/// The routes' state: the store and the guard.
+#[derive(Clone)]
+pub struct AppState {
+    pub store: SharedStore,
+    pub guard: Arc<Guard>,
+}
+
+impl FromRef<AppState> for SharedStore {
+    fn from_ref(s: &AppState) -> Self {
+        s.store.clone()
+    }
+}
+
+pub fn router(store: SharedStore, guard: Guard) -> Router {
+    let state = AppState {
+        store,
+        guard: Arc::new(guard),
+    };
+    let project = "/api/projects/{p}";
     Router::new()
         .route("/", get(dashboard))
         .route("/assets/{file}", get(asset))
         .route("/events", post(post_event))
         .route("/api/projects", get(list_projects))
-        .route("/api/projects/{p}", get(get_project))
-        .route("/api/projects/{p}/stream", get(stream))
-        .with_state(store)
+        .route("/api/presets", get(list_presets))
+        .route(project, get(get_project))
+        .route(&format!("{project}/stream"), get(stream))
+        .route(&format!("{project}/events"), get(list_events))
+        .route(
+            &format!("{project}/settings"),
+            get(get_settings).put(put_settings),
+        )
+        .route(&format!("{project}/tasks/{{id}}/move"), post(move_task))
+        .route(&format!("{project}/tasks/{{id}}/tick"), post(tick))
+        .route(&format!("{project}/tasks/{{id}}/release"), post(release))
+        .route(&format!("{project}/tasks/{{id}}/approve"), post(approve))
+        .route(&format!("{project}/questions/{{id}}/answer"), post(answer))
+        .layer(middleware::from_fn_with_state(state.clone(), check_host))
+        .with_state(state)
 }
 
 /// Binds `127.0.0.1:<port>`, never another interface. Port 0 picks a free one (tests).
@@ -138,9 +376,162 @@ pub async fn bind(port: u16) -> std::io::Result<TcpListener> {
     TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port))).await
 }
 
-/// Serves the routes on a listener from [`bind`] until the process ends.
+/// Serves the routes on a listener from [`bind`] until the process ends, with the token from
+/// [`token_path`] (made on first start).
 pub async fn serve(listener: TcpListener, store: SharedStore) -> std::io::Result<()> {
-    axum::serve(listener, router(store)).await
+    let token = token_path()
+        .and_then(|p| load_or_create_token(&p))
+        .map_err(std::io::Error::other)?;
+    serve_with(listener, store, token).await
+}
+
+/// [`serve`] with a given token (tests).
+pub async fn serve_with(
+    listener: TcpListener,
+    store: SharedStore,
+    token: String,
+) -> std::io::Result<()> {
+    let port = listener.local_addr()?.port();
+    let guard = Guard {
+        token,
+        port: Some(port),
+    };
+    axum::serve(listener, router(store, guard)).await
+}
+
+/// The header write routes need.
+pub const TOKEN_HEADER: &str = "x-hive-token";
+
+/// `~/.hive/token`, or `token` next to `$HIVE_DB` when that is set (so tests never touch
+/// `~/.hive`).
+pub fn token_path() -> anyhow::Result<PathBuf> {
+    let db = crate::db::default_path()?;
+    Ok(match db.parent() {
+        Some(dir) => dir.join("token"),
+        None => PathBuf::from("token"),
+    })
+}
+
+fn valid_token(t: &str) -> bool {
+    t.len() == 64 && t.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Reads the token at `path`, making it first if there is none (or it is not a token):
+/// 32 random bytes from `/dev/urandom` as hex, mode 0600. Made in a side file then linked
+/// into place, so two processes starting at once agree on one token.
+pub fn load_or_create_token(path: &std::path::Path) -> anyhow::Result<String> {
+    use anyhow::Context;
+    use std::os::unix::fs::PermissionsExt;
+    for _ in 0..3 {
+        match std::fs::read_to_string(path) {
+            Ok(text) if valid_token(text.trim()) => {
+                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+                return Ok(text.trim().to_string());
+            }
+            Ok(_) => write_token(path, true)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => write_token(path, false)?,
+            Err(e) => {
+                return Err(e).with_context(|| format!("reading {}", path.display()));
+            }
+        }
+    }
+    anyhow::bail!("could not make a token at {}", path.display())
+}
+
+fn write_token(path: &std::path::Path, replace: bool) -> anyhow::Result<()> {
+    use anyhow::Context;
+    use std::io::{Read, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    let mut bytes = [0u8; 32];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .context("reading /dev/urandom")?;
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let tmp = path.with_file_name(format!(".token.{}.{nanos}", std::process::id()));
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .with_context(|| format!("creating {}", tmp.display()))?;
+    f.write_all(hex.as_bytes())?;
+    f.sync_all()?;
+    drop(f);
+    let placed = if replace {
+        std::fs::rename(&tmp, path)
+    } else {
+        match std::fs::hard_link(&tmp, path) {
+            // Another process made one first: theirs wins.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            other => other,
+        }
+    };
+    let _ = std::fs::remove_file(&tmp);
+    placed.with_context(|| format!("writing {}", path.display()))
+}
+
+/// `Host` must be `127.0.0.1` or `localhost`, with the served port (or none); else `421`.
+/// A page on another name that resolves to 127.0.0.1 (DNS rebinding) is refused.
+async fn check_host(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .map(str::to_string)
+        .or_else(|| req.uri().authority().map(|a| a.to_string()));
+    match host {
+        Some(h) if host_allowed(&h, state.guard.port) => next.run(req).await,
+        Some(h) => error(
+            StatusCode::MISDIRECTED_REQUEST,
+            format!("hived only answers to 127.0.0.1 or localhost, not `{h}`"),
+        ),
+        None => error(StatusCode::MISDIRECTED_REQUEST, "no Host header"),
+    }
+}
+
+pub fn host_allowed(host: &str, port: Option<u16>) -> bool {
+    let host = host.trim().to_ascii_lowercase();
+    let (name, given) = match host.rsplit_once(':') {
+        Some((n, p)) => match p.parse::<u16>() {
+            Ok(p) => (n.to_string(), Some(p)),
+            Err(_) => return false,
+        },
+        None => (host, None),
+    };
+    let port_ok = match (given, port) {
+        (Some(g), Some(p)) => g == p,
+        _ => true,
+    };
+    matches!(name.as_str(), "127.0.0.1" | "localhost") && port_ok
+}
+
+/// Present on a write route's handler: `X-Hive-Token` is the guard's token, else `401`.
+pub struct Authorized;
+
+impl FromRequestParts<AppState> for Authorized {
+    type Rejection = Response;
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Response> {
+        match parts.headers.get(TOKEN_HEADER).map(|v| v.as_bytes()) {
+            None => Err(error(
+                StatusCode::UNAUTHORIZED,
+                "missing X-Hive-Token header (the token is in ~/.hive/token)",
+            )),
+            Some(given) if same(given, state.guard.token.as_bytes()) => Ok(Authorized),
+            Some(_) => Err(error(StatusCode::UNAUTHORIZED, "wrong X-Hive-Token")),
+        }
+    }
+}
+
+/// Compares without stopping at the first difference.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 /// Every error body is `{"error": "<message>"}`.
@@ -202,9 +593,29 @@ fn asset_response(name: &str) -> Response {
         .into_response()
 }
 
-/// `GET /`: the dashboard page (`assets/index.html`).
-pub async fn dashboard() -> Response {
-    asset_response("index.html")
+/// `GET /`: the dashboard page (`assets/index.html`), with the write token in
+/// `<meta name="hive-token">` (other sites can't read this response).
+pub async fn dashboard(State(state): State<AppState>) -> Response {
+    let page = asset_response("index.html");
+    if !page.status().is_success() {
+        return page;
+    }
+    let (parts, body) = page.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
+        return internal(anyhow::anyhow!("reading index.html"));
+    };
+    let html = String::from_utf8_lossy(&bytes);
+    let meta = format!(
+        "<meta name=\"hive-token\" content=\"{}\">",
+        state.guard.token
+    );
+    let html = match html.find("<head>") {
+        Some(i) => format!("{}\n{meta}{}", &html[..i + 6], &html[i + 6..]),
+        None => format!("{meta}\n{html}"),
+    };
+    let mut r = html.into_response();
+    *r.headers_mut() = parts.headers;
+    r
 }
 
 /// `GET /assets/{file}`: the dashboard's CSS and JS.
@@ -324,6 +735,249 @@ async fn pump(store: SharedStore, project: String, mut after: i64, tx: mpsc::Sen
     }
 }
 
+// ---------- v2: actions, events, settings, presets ----------
+
+/// Runs one store action on the blocking pool; the answer is its JSON or its error.
+async fn act<T, F>(store: &SharedStore, f: F) -> Response
+where
+    T: Serialize + Send + 'static,
+    F: FnOnce(&dyn Store) -> Result<T, ActionError> + Send + 'static,
+{
+    let store = store.clone();
+    match tokio::task::spawn_blocking(move || f(&*store)).await {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) => e.into_response(),
+        Err(e) => internal(e.into()),
+    }
+}
+
+/// A JSON body; an empty one reads as `{}`. `400` when it doesn't fit.
+fn parse_body<T: DeserializeOwned>(body: &str) -> Result<T, Response> {
+    let body = if body.trim().is_empty() { "{}" } else { body };
+    serde_json::from_str(body).map_err(|e| error(StatusCode::BAD_REQUEST, e.to_string()))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MoveBody {
+    pub to: Stage,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TickBody {
+    pub item: u32,
+    #[serde(default = "yes")]
+    pub done: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ApproveBody {
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AnswerBody {
+    pub text: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SettingsBody {
+    /// `section.key` → value: a string, or a number.
+    pub values: BTreeMap<String, Value>,
+    pub etag: String,
+}
+
+/// `POST /api/projects/{p}/tasks/{id}/move` `{to, reason?}`: `move_task` as you.
+pub async fn move_task(
+    _: Authorized,
+    State(store): State<SharedStore>,
+    Path((p, id)): Path<(String, String)>,
+    body: String,
+) -> Response {
+    let b: MoveBody = match parse_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    act(&store, move |s| s.act_move(&p, &id, b.to, b.reason)).await
+}
+
+/// `POST /api/projects/{p}/tasks/{id}/tick` `{item, done?}`: `tick` as you.
+pub async fn tick(
+    _: Authorized,
+    State(store): State<SharedStore>,
+    Path((p, id)): Path<(String, String)>,
+    body: String,
+) -> Response {
+    let b: TickBody = match parse_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    act(&store, move |s| s.act_tick(&p, &id, b.item, b.done)).await
+}
+
+/// `POST /api/projects/{p}/tasks/{id}/release`: `release_task` as you.
+pub async fn release(
+    _: Authorized,
+    State(store): State<SharedStore>,
+    Path((p, id)): Path<(String, String)>,
+) -> Response {
+    act(&store, move |s| s.act_release(&p, &id)).await
+}
+
+/// `POST /api/projects/{p}/tasks/{id}/approve` `{note?}`: approves the merge.
+pub async fn approve(
+    _: Authorized,
+    State(store): State<SharedStore>,
+    Path((p, id)): Path<(String, String)>,
+    body: String,
+) -> Response {
+    let b: ApproveBody = match parse_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let note = b.note.filter(|n| !n.trim().is_empty());
+    act(&store, move |s| s.act_approve(&p, &id, note)).await
+}
+
+/// `POST /api/projects/{p}/questions/{id}/answer` `{text}`: `answer` as you.
+pub async fn answer(
+    _: Authorized,
+    State(store): State<SharedStore>,
+    Path((p, id)): Path<(String, String)>,
+    body: String,
+) -> Response {
+    let b: AnswerBody = match parse_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    if b.text.trim().is_empty() {
+        return error(StatusCode::BAD_REQUEST, "`text` is empty");
+    }
+    act(&store, move |s| s.act_answer(&p, &id, b.text)).await
+}
+
+/// The events route's query, checked: `after` and `limit` numbers, `kind` a comma list of
+/// known kinds, `limit` 1… (at most [`EVENTS_LIMIT_MAX`]).
+pub fn event_filter(q: &BTreeMap<String, String>) -> Result<EventFilter, String> {
+    let mut f = EventFilter::default();
+    if let Some(a) = q.get("after").filter(|a| !a.is_empty()) {
+        f.after = a
+            .parse()
+            .map_err(|_| format!("`after` must be an event id, got `{a}`"))?;
+    }
+    f.task = q.get("task").filter(|t| !t.is_empty()).cloned();
+    if let Some(kinds) = q.get("kind") {
+        for k in kinds.split(',').map(str::trim).filter(|k| !k.is_empty()) {
+            f.kinds.push(k.parse().map_err(|e| format!("{e}"))?);
+        }
+    }
+    if let Some(l) = q.get("limit").filter(|l| !l.is_empty()) {
+        let n: usize = l
+            .parse()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| format!("`limit` must be a number from 1, got `{l}`"))?;
+        f.limit = n.min(EVENTS_LIMIT_MAX);
+    }
+    Ok(f)
+}
+
+/// `GET /api/projects/{p}/events?after=&task=&kind=&limit=`: events, oldest first.
+pub async fn list_events(
+    State(store): State<SharedStore>,
+    Path(p): Path<String>,
+    Query(q): Query<BTreeMap<String, String>>,
+) -> Response {
+    let filter = match event_filter(&q) {
+        Ok(f) => f,
+        Err(e) => return error(StatusCode::BAD_REQUEST, e),
+    };
+    act(&store, move |s| {
+        s.events_matching(&p, &filter)?
+            .ok_or_else(|| ActionError::no_project(&p))
+    })
+    .await
+}
+
+/// The project's `hive.toml` path, from its registered root.
+fn settings_file(s: &dyn Store, p: &str) -> Result<PathBuf, ActionError> {
+    let root = s
+        .project_root(p)?
+        .ok_or_else(|| ActionError::no_project(p))?;
+    Ok(settings::file(std::path::Path::new(&root)))
+}
+
+/// `GET /api/projects/{p}/settings`: `{toml, values, etag}` of the main checkout's `hive.toml`.
+pub async fn get_settings(State(store): State<SharedStore>, Path(p): Path<String>) -> Response {
+    act(&store, move |s| -> Result<Settings, ActionError> {
+        Ok(settings::load(&settings_file(s, &p)?)?)
+    })
+    .await
+}
+
+/// `PUT /api/projects/{p}/settings` `{values, etag}`: sets those keys, keeping the rest of the
+/// file as it is. `409` if it changed since `etag`. Sends `settings.changed {keys}` for the
+/// keys whose value changed. Answers like `GET`.
+pub async fn put_settings(
+    _: Authorized,
+    State(store): State<SharedStore>,
+    Path(p): Path<String>,
+    body: String,
+) -> Response {
+    let b: SettingsBody = match parse_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let mut values = BTreeMap::new();
+    for (k, v) in b.values {
+        let text = match v {
+            Value::String(s) => s,
+            Value::Number(n) => n.to_string(),
+            other => {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    format!("`{k}` must be a string or a number, got {other}"),
+                );
+            }
+        };
+        values.insert(k, text);
+    }
+    act(&store, move |s| -> Result<Settings, ActionError> {
+        let path = settings_file(s, &p)?;
+        let (now, changed) = settings::save(&path, &values, &b.etag)?;
+        if !changed.is_empty() {
+            s.append_event(&Event {
+                id: None,
+                ts: crate::store::time::now(),
+                project: p.clone(),
+                kind: EventKind::SettingsChanged,
+                task: None,
+                agent: Some(YOU.into()),
+                level: None,
+                session: None,
+                branch: None,
+                data: json!({ "keys": changed }),
+            })?;
+        }
+        Ok(now)
+    })
+    .await
+}
+
+/// `GET /api/presets`: `[{name, title, summary, toml}]` from `templates/presets/`.
+pub async fn list_presets() -> Response {
+    Json(settings::presets()).into_response()
+}
+
+/// The agent name actions from the dashboard or app are recorded under.
+pub const YOU: &str = "you";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -340,7 +994,24 @@ mod tests {
 
     #[test]
     fn router_builds() {
-        let _ = router(store());
+        let _ = router(
+            store(),
+            Guard {
+                token: "t".into(),
+                port: None,
+            },
+        );
+    }
+
+    #[test]
+    fn hosts() {
+        assert!(host_allowed("127.0.0.1:7473", Some(7473)));
+        assert!(host_allowed("localhost:7473", Some(7473)));
+        assert!(host_allowed("LOCALHOST", Some(7473)));
+        assert!(!host_allowed("localhost:7474", Some(7473)));
+        assert!(!host_allowed("evil.example:7473", Some(7473)));
+        assert!(!host_allowed("127.0.0.1.evil.example", None));
+        assert!(!host_allowed("localhost:x", None));
     }
 
     #[tokio::test]

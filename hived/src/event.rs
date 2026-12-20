@@ -35,10 +35,14 @@ pub enum EventKind {
     NeedsYou,
     #[serde(rename = "tool.use")]
     ToolUse,
+    #[serde(rename = "merge.approved")]
+    MergeApproved,
+    #[serde(rename = "settings.changed")]
+    SettingsChanged,
 }
 
 impl EventKind {
-    pub const ALL: [EventKind; 14] = [
+    pub const ALL: [EventKind; 16] = [
         EventKind::SessionStart,
         EventKind::SessionEnd,
         EventKind::AgentStart,
@@ -53,6 +57,8 @@ impl EventKind {
         EventKind::QuestionAnswered,
         EventKind::NeedsYou,
         EventKind::ToolUse,
+        EventKind::MergeApproved,
+        EventKind::SettingsChanged,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -71,6 +77,8 @@ impl EventKind {
             EventKind::QuestionAnswered => "question.answered",
             EventKind::NeedsYou => "needs-you",
             EventKind::ToolUse => "tool.use",
+            EventKind::MergeApproved => "merge.approved",
+            EventKind::SettingsChanged => "settings.changed",
         }
     }
 }
@@ -209,6 +217,19 @@ pub struct ToolData {
     pub tool: String,
 }
 
+/// `merge.approved`: you approved the task's merge (from the dashboard or app).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ApprovalData {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// `settings.changed`: keys set in `hive.toml`, as `section.key`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SettingsData {
+    pub keys: Vec<String>,
+}
+
 /// `data` decoded for its kind.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EventData {
@@ -223,6 +244,8 @@ pub enum EventData {
     Question(QuestionData),
     NeedsYou(NeedsYouData),
     Tool(ToolData),
+    Approval(ApprovalData),
+    Settings(SettingsData),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -253,8 +276,10 @@ impl Event {
         use EventKind::*;
         let kind = self.kind.as_str();
         // gate.run has a task only when the branch owns one; a main-session gate has none.
-        if matches!(self.kind, TaskClaim | TaskRelease | TaskStage | TaskTick)
-            && self.task.is_none()
+        if matches!(
+            self.kind,
+            TaskClaim | TaskRelease | TaskStage | TaskTick | MergeApproved
+        ) && self.task.is_none()
         {
             return Err(EventError::NoTask { kind });
         }
@@ -276,6 +301,8 @@ impl Event {
                 QuestionOpen | QuestionAnswered => EventData::Question(serde_json::from_value(d)?),
                 NeedsYou => EventData::NeedsYou(serde_json::from_value(d)?),
                 ToolUse => EventData::Tool(serde_json::from_value(d)?),
+                MergeApproved => EventData::Approval(serde_json::from_value(d)?),
+                SettingsChanged => EventData::Settings(serde_json::from_value(d)?),
             })
         };
         decode(data).map_err(|source| EventError::BadData { kind, source })
@@ -382,6 +409,16 @@ mod tests {
         assert!(
             serde_json::from_str::<Event>(r#"{"ts":"x","project":"p","kind":"nope"}"#).is_err()
         );
+        assert!(base("merge.approved", "{}").validate().is_ok());
+        let mut e = base("merge.approved", r#"{"note":"ship it"}"#);
+        e.task = None;
+        assert!(e.validate().is_err());
+        assert!(
+            base("settings.changed", r#"{"keys":["checks.on_stop"]}"#)
+                .validate()
+                .is_ok()
+        );
+        assert!(base("settings.changed", "{}").validate().is_err());
     }
 
     /// Lines exactly as scripts/lifecycle.sh, gate.sh and event.sh write them (docs/events.md).

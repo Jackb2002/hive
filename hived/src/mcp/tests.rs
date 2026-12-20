@@ -35,6 +35,7 @@ fn task(id: &str, stage: Stage) -> TaskView {
         claim: None,
         stage_since: "2026-12-20T10:00:00Z".into(),
         blocked_reason: None,
+        approved: false,
     }
 }
 
