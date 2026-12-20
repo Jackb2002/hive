@@ -196,16 +196,89 @@ fn none_or(value: &str) -> Option<String> {
     (!value.is_empty() && value != "none").then(|| value.to_string())
 }
 
+/// What a board file holds that [`Board`] doesn't: free text between the title and the first
+/// section, and `##` sections that are neither Rules nor tasks (notes, say). hived keeps them
+/// when it writes the file back ([`render_keeping`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Extras {
+    /// Lines between `# Board:` and the first `##` heading, trimmed.
+    pub preamble: String,
+    /// Each unknown section from its heading on (trimmed), with the id of the task it followed
+    /// (`None`: before every task).
+    pub sections: Vec<(Option<String>, String)>,
+}
+
+/// Picks out a board file's [`Extras`]. Never fails: it only sorts lines by heading, so it
+/// works on a board that doesn't [`parse`] too.
+pub fn extras(text: &str) -> Extras {
+    let mut ex = Extras::default();
+    let mut preamble = vec![];
+    let mut in_preamble = true;
+    let mut last_task: Option<String> = None;
+    let mut current: Option<Vec<&str>> = None;
+    let flush = |ex: &mut Extras, current: &mut Option<Vec<&str>>, after: &Option<String>| {
+        if let Some(lines) = current.take() {
+            ex.sections
+                .push((after.clone(), lines.join("\n").trim().to_string()));
+        }
+    };
+    for raw in text.lines() {
+        let line = raw.trim_end();
+        if line.starts_with("# Board:") {
+            continue;
+        }
+        if let Some(head) = line.strip_prefix("## ") {
+            in_preamble = false;
+            flush(&mut ex, &mut current, &last_task);
+            let head = head.trim();
+            if let Some((id, _)) = task_heading(head) {
+                last_task = Some(id.to_string());
+            } else if head != "Rules" {
+                current = Some(vec![line]);
+            }
+            continue;
+        }
+        if in_preamble {
+            preamble.push(line);
+        } else if let Some(lines) = current.as_mut() {
+            lines.push(line);
+        }
+    }
+    flush(&mut ex, &mut current, &last_task);
+    ex.preamble = preamble.join("\n").trim().to_string();
+    ex
+}
+
 /// Writes a board in the canonical format. `parse(&render(b)) == b` for any parsed board.
 pub fn render(board: &Board) -> String {
+    render_keeping(board, &Extras::default())
+}
+
+/// [`render`], with `extras` back where they were: the preamble under the title, each unknown
+/// section after the task it followed (at the end if that task is gone).
+/// `extras(&render_keeping(b, e)) == e` when every section's task is on the board.
+pub fn render_keeping(board: &Board, extras: &Extras) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "# Board: {}", board.project);
+    if !extras.preamble.is_empty() {
+        let _ = writeln!(out, "\n{}", extras.preamble);
+    }
     if !board.rules.is_empty() {
         out.push_str("\n## Rules\n");
         for r in &board.rules {
             let _ = writeln!(out, "- {r}");
         }
     }
+    let sections_after = |out: &mut String, after: Option<&str>| {
+        for (_, text) in extras
+            .sections
+            .iter()
+            .filter(|(a, _)| a.as_deref() == after)
+        {
+            let _ = writeln!(out, "\n{text}");
+        }
+    };
+    sections_after(&mut out, None);
     let joined = |v: &[String]| {
         if v.is_empty() {
             "none".to_string()
@@ -223,6 +296,15 @@ pub fn render(board: &Board) -> String {
         out.push_str("- done-when:\n");
         for c in &t.done_when {
             let _ = writeln!(out, "  - [{}] {}", if c.done { "x" } else { " " }, c.text);
+        }
+        sections_after(&mut out, Some(&t.id));
+    }
+    for (after, text) in &extras.sections {
+        if after
+            .as_deref()
+            .is_some_and(|a| !board.tasks.iter().any(|t| t.id == a))
+        {
+            let _ = writeln!(out, "\n{text}");
         }
     }
     out
@@ -298,6 +380,56 @@ mod tests {
         let b = parse(SAMPLE).unwrap();
         assert_eq!(parse(&render(&b)).unwrap(), b);
         assert_eq!(render(&b), SAMPLE);
+    }
+
+    #[test]
+    fn keeps_preamble_and_unknown_sections() {
+        let text = "\
+# Board: kiln
+
+Planned by the organiser.
+
+## Rules
+- one rule
+
+## Notes
+- first note
+
+  more
+
+## T1: a
+- status: planned
+- depends: none
+- owner: none
+- files: none
+- spec: s
+- done-when:
+  - [ ] x
+
+## Later
+Ideas for after T1.
+";
+        let b = parse(text).unwrap();
+        let ex = extras(text);
+        assert_eq!(ex.preamble, "Planned by the organiser.");
+        assert_eq!(
+            ex.sections,
+            vec![
+                (None, "## Notes\n- first note\n\n  more".to_string()),
+                (
+                    Some("T1".into()),
+                    "## Later\nIdeas for after T1.".to_string()
+                ),
+            ]
+        );
+        assert_eq!(render_keeping(&b, &ex), text);
+        assert_eq!(extras(&render_keeping(&b, &ex)), ex);
+        // A section whose task is gone moves to the end rather than vanishing.
+        let empty = Board {
+            project: "kiln".into(),
+            ..Board::default()
+        };
+        assert!(render_keeping(&empty, &ex).ends_with("## Later\nIdeas for after T1.\n"));
     }
 
     #[test]

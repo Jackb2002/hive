@@ -3,13 +3,20 @@
 //! is in the working directory or a parent. It also serves the web server while no other
 //! `hived` does, so the first session starts the dashboard and the rest share it.
 //! Every process opens the same database: `~/.hive/hive.db`, or `$HIVE_DB`.
+//! Every process also keeps board files in step with the database every 2 s: `--mcp` its own
+//! project's, plain `hived` every registered project's (docs/v1.1-plan.md#board-sync).
 
 use anyhow::{Context, Result, bail};
-use hived::store::SqliteStore;
+use hived::http::Store as _;
+use hived::store::{SqliteStore, SyncReport};
 use hived::{db, http, mcp};
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+
+/// How often each process syncs board files.
+const SYNC_EVERY: Duration = Duration::from_secs(2);
 
 /// How often an `hived --mcp` whose port was taken tries again, so the web server comes back
 /// when the session that ran it ends.
@@ -39,6 +46,7 @@ async fn serve_web() -> Result<()> {
     let path = db::default_path()?;
     let store = SqliteStore::open(&path)?;
     let port = port()?;
+    sync_in_background(SqliteStore::open(&path)?, "hived", None);
     let listener = http::bind(port)
         .await
         .with_context(|| format!("binding 127.0.0.1:{port}"))?;
@@ -63,40 +71,141 @@ async fn serve_mcp() -> Result<()> {
     };
     let path = db::default_path()?;
     let store = SqliteStore::open(&path)?.with_project(&project.name);
-    let store = tokio::task::spawn_blocking(move || {
-        register(&store, &project).map(|()| {
-            eprintln!(
-                "hived --mcp: project `{}` at {}, database {}",
-                project.name,
-                project.root.display(),
-                path.display()
-            );
-            store
-        })
+    let board = board_file(&project.root);
+    let (store, syncer, name, board) = tokio::task::spawn_blocking(move || -> Result<_> {
+        register(&store, &project)?;
+        eprintln!(
+            "hived --mcp: project `{}` at {}, database {}",
+            project.name,
+            project.root.display(),
+            path.display()
+        );
+        // The first round runs before any tool does, so a new project's board is there.
+        let mut syncer = Syncer::new(SqliteStore::open(&path)?, "hived --mcp");
+        syncer.round(&project.name, &board);
+        Ok((store, syncer, project.name, board))
     })
     .await??;
+    sync_in_background(syncer.store, "hived --mcp", Some((name, board)));
     tokio::spawn(web_while_free(port()?));
     mcp::serve_stdio(store).await
 }
 
-/// Records the project's folder and config, and brings in what its files hold that the
-/// database doesn't: the board, only while hived has no tasks for the project (after that the
-/// database is the board), and the events hooks wrote to the file while hived was down
-/// (events already stored are skipped).
+/// Records the project (its main checkout and config) and brings in the events hooks wrote to
+/// `.hive/events.jsonl` while hived was down (events already stored are skipped). The board
+/// comes in through the sync.
 fn register(store: &SqliteStore, project: &mcp::project::Project) -> Result<()> {
-    let name = project.name.as_str();
     let root = project.root.to_string_lossy();
-    store.register_project(name, &root, &project.config)?;
-    let hive = project.root.join(".hive");
-    let board = hive.join("board.md");
-    if board.is_file() && store.export_board(name)?.tasks.is_empty() {
-        let n = store
-            .import_board_file(name, &board)
-            .with_context(|| format!("importing {}", board.display()))?;
-        eprintln!("hived --mcp: imported {n} tasks from {}", board.display());
-    }
-    import_events(store, &hive.join("events.jsonl"));
+    store.register_project(&project.name, &root, &project.config)?;
+    import_events(store, &project.dir.join(".hive").join("events.jsonl"));
     Ok(())
+}
+
+/// The board file of the project whose main checkout is `root`.
+fn board_file(root: &Path) -> PathBuf {
+    root.join(".hive").join("board.md")
+}
+
+/// Runs board sync rounds on their own thread for as long as the process lives: for `only`
+/// (a project and its board file), or else for every registered project.
+fn sync_in_background(store: SqliteStore, who: &'static str, only: Option<(String, PathBuf)>) {
+    std::thread::spawn(move || {
+        let mut syncer = Syncer::new(store, who);
+        // Stored roots may be a task worktree (v1 stored the session's folder): resolve each once.
+        let mut boards: HashMap<String, PathBuf> = HashMap::new();
+        loop {
+            std::thread::sleep(SYNC_EVERY);
+            let targets = match &only {
+                Some(t) => vec![t.clone()],
+                None => match syncer.store.projects() {
+                    Ok(ps) => ps
+                        .into_iter()
+                        .map(|p| {
+                            let board = boards.entry(p.root.clone()).or_insert_with(|| {
+                                board_file(&mcp::project::main_checkout(Path::new(&p.root)))
+                            });
+                            (p.name, board.clone())
+                        })
+                        .collect(),
+                    Err(e) => {
+                        syncer.once("", format!("{who}: can't list projects: {e:#}"));
+                        continue;
+                    }
+                },
+            };
+            for (name, board) in targets {
+                syncer.round(&name, &board);
+            }
+        }
+    });
+}
+
+/// Runs sync rounds and reports them on stderr, saying each problem once until it changes.
+struct Syncer {
+    store: SqliteStore,
+    who: &'static str,
+    /// The last problem reported, per project.
+    said: HashMap<String, String>,
+}
+
+impl Syncer {
+    fn new(store: SqliteStore, who: &'static str) -> Self {
+        Syncer {
+            store,
+            who,
+            said: HashMap::new(),
+        }
+    }
+
+    fn round(&mut self, project: &str, board: &Path) {
+        let who = self.who;
+        let file = board.display();
+        let r = match self.store.sync_board(project, board) {
+            Ok(r) => r,
+            Err(e) => {
+                return self.once(project, format!("{who}: can't sync {file}: {e:#}"));
+            }
+        };
+        if let Some(e) = &r.error {
+            return self.once(
+                project,
+                format!("{who}: {file} skipped until it parses: {e}"),
+            );
+        }
+        self.said.remove(project);
+        let SyncReport {
+            imported,
+            added,
+            updated,
+            missing,
+            written,
+            ..
+        } = r;
+        if imported {
+            eprintln!("{who}: imported {} tasks from {file}", added.len());
+        } else if !added.is_empty() {
+            eprintln!("{who}: added {} from {file}", added.join(", "));
+        }
+        if !updated.is_empty() {
+            eprintln!("{who}: updated {} from {file}", updated.join(", "));
+        }
+        if !missing.is_empty() {
+            eprintln!(
+                "{who}: {} not in {file}; kept (tasks are never deleted)",
+                missing.join(", ")
+            );
+        }
+        if written {
+            eprintln!("{who}: wrote {file}");
+        }
+    }
+
+    fn once(&mut self, project: &str, message: String) {
+        if self.said.get(project) != Some(&message) {
+            eprintln!("{message}");
+            self.said.insert(project.to_string(), message);
+        }
+    }
 }
 
 /// A bad events file shouldn't stop the session's tools, so this only reports.
