@@ -66,8 +66,9 @@ Every prompt the person has to answer (an `ask`, a task moved to `needs-you`, a 
 - **Yes/no or pick-one** wherever possible; free text only when the answer really is open.
 - **Say what happens on each answer** ("Yes: merges T4 next. No: back to building with your reason").
 - **`ask` callers pass the short options in `context`**: one option per line starting with `- ` (for example `- Yes: merge T4 now`). Any other lines of `context` are the link or note, shown as "More". The dashboard and panel show each `- ` line as a button that answers with that text; the free-text box stays for anything else.
-- **Manual checks are numbered steps with what you should see** ("1. Run X. You should see Y."), written in full on the task: the card shows every step.
-- **Approved merges.** After Approve merge the card reads "Approved: the organiser merges it next" and Send back is hidden.
+- **Manual checks are numbered steps with what you should see**, written in full on the task and on one line ("1. Run X; you should see Y. 2. Do Z; you should see W."): hived reads each done-when item as one line, so the steps go inline, not on separate lines. The card shows the unticked check text itself, with Yes (ticks it) and a quiet "No, send back". The `needs-you` reason is plain, e.g. "check by hand: <item text>".
+- **Each card leads with the one action that answers it:** Approve for a merge, Yes / No for a manual check, the option buttons for a question. Send back is a small secondary link and its note is optional ("what's wrong? (optional)").
+- **Approved merges.** After Approve the card reads "Approved, waiting for the organiser to merge" with no other buttons.
 
 ## Not verified yet
 - The app path end to end: starting, finding and archiving real child sessions wasn't run while kiln was live; it follows the session tools' documented inputs.

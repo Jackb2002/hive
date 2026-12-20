@@ -444,7 +444,7 @@ function formAction(key, o) {
   if (!open) {
     return h("div", { class: "act" },
       h("button", {
-        class: `btn ${o.cls || ""}`, type: "button", "data-fk": key, title: o.title,
+        class: `btn ${o.openCls ?? o.cls ?? ""}`, type: "button", "data-fk": key, title: o.title, style: o.openStyle,
         onclick: (ev) => { ev.stopPropagation(); S.ui.open[key] = true; delete S.ui.msg[key]; redraw(); focusField(key); },
       }, o.label),
       actMsg(key));
@@ -494,8 +494,9 @@ function focusField(key) {
   });
 }
 
+const APPROVED_LINE = "Approved, waiting for the organiser to merge";
 function approveAction(where, t) {
-  if (t.approved) return h("span", { class: "badge ok approved-note", title: "Approved; the organiser merges it next" }, "Approved: the organiser merges it next");
+  if (t.approved) return h("span", { class: "approved-note", style: "color: var(--ok); white-space: normal" }, APPROVED_LINE);
   const key = `${where}:${t.id}:approve`;
   return formAction(key, {
     label: "Approve merge", cls: "go", field: "input", placeholder: "Note for the merge (optional)", confirm: "Approve",
@@ -513,15 +514,20 @@ function planAction(where, t) {
     run: () => act(key, "Approved; now planned", "POST", taskPath(t.id, "move"), { to: "planned", reason: "plan approved" }),
   });
 }
-function sendBackAction(where, t) {
+function sendBackAction(where, t, opts = {}) {
   if (!BACK_FROM.has(t.stage)) return null;
   // Once the merge is approved there is nothing to send back: the organiser merges it next.
   if (t.stage === "needs-you" && t.approved) return null;
+  // Hide it while an approve for this task is in flight or has just worked (the card is about to change).
+  for (const w of ["need", "drawer"]) {
+    const ak = `${w}:${t.id}:approve`;
+    if (S.ui.busy[ak] || (S.ui.msg[ak] && S.ui.msg[ak].ok)) return null;
+  }
   const key = `${where}:${t.id}:back`;
   return formAction(key, {
-    label: "Send back", field: "input", placeholder: "What needs fixing?", confirm: "Send back to building",
-    required: "Say what needs fixing, so the agent knows.",
-    run: (reason) => act(key, "Sent back to building", "POST", taskPath(t.id, "move"), { to: "building", reason }),
+    label: opts.label || "Send back", openCls: "quiet", openStyle: "font-size: 0.85em; text-decoration: underline",
+    field: "input", placeholder: "what's wrong? (optional)", confirm: "Send back to building",
+    run: (reason) => act(key, "Sent back to building", "POST", taskPath(t.id, "move"), reason ? { to: "building", reason } : { to: "building" }),
   });
 }
 function releaseAction(where, t) {
@@ -542,7 +548,7 @@ function parseContext(context) {
   const options = [];
   const rest = [];
   for (const line of String(context || "").split(/\r?\n/)) {
-    const m = /^\s*[-*]\s+(.+?)\s*$/.exec(line);
+    const m = /^\s*-\s+(\S.*?)\s*$/.exec(line);
     if (m) options.push(m[1]);
     else if (line.trim()) rest.push(line.trim());
   }
@@ -551,13 +557,15 @@ function parseContext(context) {
 function optionButtons(where, q) {
   const { options } = parseContext(q.context);
   if (!options.length) return null;
-  return h("div", { class: "acts options" }, options.map((o, i) => {
-    const key = `${where}:${q.id}:opt:${i + 1}`;
-    return h("button", {
-      class: "btn", type: "button", "data-fk": key, disabled: !!S.ui.busy[key],
-      onclick: (ev) => { ev.stopPropagation(); act(key, `Answered ${q.id}`, "POST", `/api/projects/${enc(S.name)}/questions/${enc(q.id)}/answer`, { text: o }); },
-    }, o);
-  }));
+  return h("div", null,
+    h("div", { class: "acts options" }, options.map((o, i) => {
+      const key = `${where}:${q.id}:opt:${i + 1}`;
+      return h("button", {
+        class: "btn", type: "button", "data-fk": key, disabled: !!S.ui.busy[key],
+        onclick: (ev) => { ev.stopPropagation(); act(key, `Answered ${q.id}`, "POST", `/api/projects/${enc(S.name)}/questions/${enc(q.id)}/answer`, { text: o }); },
+      }, o);
+    })),
+    options.map((o, i) => actMsg(`${where}:${q.id}:opt:${i + 1}`)));
 }
 function answerAction(where, q) {
   const key = `${where}:${q.id}:answer`;
@@ -566,6 +574,18 @@ function answerAction(where, q) {
     required: "Write an answer first.",
     run: (text) => act(key, `Answered ${q.id}`, "POST", `/api/projects/${enc(S.name)}/questions/${enc(q.id)}/answer`, { text }),
   });
+}
+/** A manual check on a needs-you card: its text in full, and Yes (it works: tick it). */
+function yesRow(t, c, i) {
+  const key = `need:${t.id}:tick:${i + 1}`;
+  const busy = !!S.ui.busy[key];
+  return h("li", { class: c.done ? "done" : "" },
+    h("div", { class: "text", style: "white-space: pre-wrap" }, c.text.replace(/^Manual check:\s*/i, "")),
+    c.done ? null : h("button", {
+      class: "btn primary go", type: "button", "data-fk": key, disabled: busy,
+      onclick: (ev) => { ev.stopPropagation(); act(key, "Ticked", "POST", taskPath(t.id, "tick"), { item: i + 1, done: true }); },
+    }, busy ? "Sending…" : "Yes"),
+    actMsg(key));
 }
 /** One done-when item as a checkbox that ticks or unticks it. */
 function tickBox(where, t, c, i) {
@@ -693,7 +713,7 @@ function needActions(n, t) {
   if (q) {
     if (q.text && q.text !== n.detail) out.push(h("div", { class: "question" }, q.text));
     const pc = parseContext(q.context);
-    if (pc.rest) out.push(h("div", { class: "faint small" }, "More: ", /^https?:\/\//.test(pc.rest) ? h("a", { href: pc.rest, target: "_blank", rel: "noopener" }, pc.rest) : h("span", { class: "mono" }, pc.rest)));
+    if (pc.rest) out.push(h("div", { class: "faint small" }, "More: ", /^https?:\/\/\S+$/.test(pc.rest) ? h("a", { href: pc.rest, target: "_blank", rel: "noopener" }, pc.rest) : h("span", { class: "mono", style: "white-space: pre-wrap" }, pc.rest)));
     out.push(optionButtons("need", q));
     out.push(answerAction("need", q));
   }
@@ -701,13 +721,13 @@ function needActions(n, t) {
   if (n.reason === "manual-check") {
     const items = t.done_when.map((c, i) => [c, i]).filter(([c]) => c.manual);
     const shown = items.filter(([c, i]) => !c.done || S.ui.busy[`need:${t.id}:tick:${i + 1}`] || S.ui.msg[`need:${t.id}:tick:${i + 1}`]);
-    if (shown.length) out.push(h("ul", { class: "checks" }, shown.map(([c, i]) => tickBox("need", t, c, i))));
+    if (shown.length) out.push(h("ul", { class: "checks" }, shown.map(([c, i]) => yesRow(t, c, i))));
     else if (items.length) out.push(h("div", { class: "muted small" }, "All manual checks ticked."));
   }
   const row = [];
   if (t.stage === "needs-you" && (n.reason === "merge" || t.approved)) row.push(approveAction("need", t));
   if (n.reason === "permission") row.push(h("span", { class: "muted small" }, "Answer the prompt in the Claude app."));
-  if (n.reason !== "answer" || !q) row.push(sendBackAction("need", t));
+  if (n.reason !== "answer" || !q) row.push(sendBackAction("need", t, n.reason === "manual-check" ? { label: "No, send back" } : {}));
   if (row.filter(Boolean).length) out.push(h("div", { class: "acts" }, row));
   return out;
 }
@@ -734,7 +754,7 @@ function renderNeeds() {
             ? h("button", { class: "what link", type: "button", title: `Open ${n.task}`, onclick: () => openTask(n.task) }, what)
             : h("span", { class: "what" }, what),
           h("span", { class: "age", title: n.since }, ago(n.since))),
-        h("div", { class: "detail" }, n.detail),
+        n.reason === "manual-check" && t && t.done_when.some((c) => c.manual && !c.done) ? null : h("div", { class: "detail" }, n.detail),
         needActions(n, t));
     })),
   );
@@ -901,7 +921,7 @@ function renderDrawer() {
   const facts = [
     ["Stage", h("span", { class: "stage-pill", dataset: { stage: t.stage } }, STAGE_LABEL[t.stage]), ` · ${since(t.stage_since)}`],
     need && ["Needs you", h("span", { class: "reason" }, REASON_LABEL[need.reason] || need.reason), ` ${need.detail}`],
-    t.approved && ["Merge", h("span", { class: "badge ok" }, "Approved: the organiser merges it next")],
+    t.approved && ["Merge", h("span", { style: "color: var(--ok); white-space: normal" }, APPROVED_LINE)],
     t.blocked_reason && ["Blocked", t.blocked_reason],
     t.role && ["Role", roleChip(t.role)],
     t.claim && ["Agent", h("span", { class: `level ${t.claim.level}` }, cap(t.claim.level)), ` ${t.claim.agent}${ag?.model ? ` · ${ag.model}` : ""} · claimed ${since(t.claim.since)}`],
@@ -914,7 +934,7 @@ function renderDrawer() {
 
   const qs = questionsFor(t.id);
   const acts = [
-    t.stage === "needs-you" ? approveAction("drawer", t) : null,
+    t.stage === "needs-you" && !t.approved ? approveAction("drawer", t) : null,
     planAction("drawer", t),
     sendBackAction("drawer", t),
     releaseAction("drawer", t),
@@ -929,7 +949,7 @@ function renderDrawer() {
     qs.length ? h("section", null, h("h2", null, qs.length === 1 ? "Question" : `Questions · ${qs.length}`),
       qs.map((q) => h("div", { class: "qa" },
         h("div", { class: "question" }, h("span", { class: "mono muted" }, q.id), " ", q.text),
-        parseContext(q.context).rest ? h("div", { class: "faint small" }, "More: ", h("span", { class: "mono" }, parseContext(q.context).rest)) : null,
+        parseContext(q.context).rest ? h("div", { class: "faint small" }, "More: ", h("span", { class: "mono", style: "white-space: pre-wrap" }, parseContext(q.context).rest)) : null,
         optionButtons("drawer", q),
         answerAction("drawer", q)))) : null,
     acts.length ? h("section", null, h("h2", null, "Actions"), h("div", { class: "acts" }, acts)) : null,

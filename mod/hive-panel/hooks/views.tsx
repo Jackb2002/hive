@@ -46,7 +46,7 @@ export function parseContext(context: string | null | undefined): { options: str
   const options: string[] = []
   const rest: string[] = []
   for (const line of (context ?? '').split(/\r?\n/)) {
-    const m = /^\s*[-*]\s+(.+?)\s*$/.exec(line)
+    const m = /^\s*-\s+(\S.*?)\s*$/.exec(line)
     if (m) options.push(m[1])
     else if (line.trim()) rest.push(line.trim())
   }
@@ -80,6 +80,9 @@ function needsItem(ui: UI, n: NeedsYouItem, s: ProjectState, pending: Pending, d
     const items = task.done_when
       .map((c, i) => ({ ...c, item: i + 1 }))
       .filter(c => c.manual && !c.done)
+    const backInput = `back:${task.id}`
+    const sendBack: Action = { kind: 'send-back', task: task.id }
+    const sbKey = actionKey(sendBack)
     return (
       <Box flexDirection="column">
         <Text bold wrap="truncate-end">{title}</Text>
@@ -92,17 +95,31 @@ function needsItem(ui: UI, n: NeedsYouItem, s: ProjectState, pending: Pending, d
                 <Box flexGrow={1} flexDirection="column">
                   {c.text
                     .replace(/^Manual check:\s*/, '')
-                    .split('\n')
+                    .split(/\r?\n/)
                     .map(line => (
                       <Text wrap="wrap">{line}</Text>
                     ))}
                 </Box>
-                <Button key={key} label={buttonLabel('Tick', key, pending)} onPress={() => hs.act(a)} />
+                <Button key={key} label={buttonLabel('Yes', key, pending)} variant="primary" onPress={() => hs.act(a)} />
               </Box>
               {resultLine(ui, key, pending)}
             </Box>
           )
         })}
+        {items.length > 0 && (
+          <Box flexDirection="row" gap={1}>
+            <Button key={sbKey} plain label={buttonLabel('No, send back', sbKey, pending)} onPress={() => hs.act(sendBack)} />
+            <Box flexGrow={1}>
+              <Input
+                key={backInput}
+                placeholder="what's wrong? (optional)"
+                onInput={(v: string) => hs.draft(backInput, v)}
+                onSubmit={(v: string) => hs.draft(backInput, v)}
+              />
+            </Box>
+          </Box>
+        )}
+        {resultLine(ui, sbKey, pending)}
       </Box>
     )
   }
@@ -110,8 +127,7 @@ function needsItem(ui: UI, n: NeedsYouItem, s: ProjectState, pending: Pending, d
   if (n.reason === 'answer' && n.question) {
     const q = s.open_questions.find(x => x.id === n.question) as (HiveQuestion & { context?: string | null }) | undefined
     const input = `ans:${n.question}`
-    const text = drafts[input] ?? ''
-    const a: Action = { kind: 'answer', question: n.question, text }
+    const a: Action = { kind: 'answer', question: n.question }
     const key = actionKey(a)
     return (
       <Box flexDirection="column">
@@ -121,9 +137,10 @@ function needsItem(ui: UI, n: NeedsYouItem, s: ProjectState, pending: Pending, d
         {task && <Text dimColor wrap="truncate-end">blocks {title}</Text>}
         {parseContext(q?.context).rest !== '' && <Text dimColor wrap="wrap">{parseContext(q?.context).rest}</Text>}
         <Box flexDirection="row" gap={1} flexWrap="wrap">
-          {parseContext(q?.context).options.map(o => {
+          {parseContext(q?.context).options.map((o, i, all) => {
             const oa: Action = { kind: 'answer', question: n.question as string, text: o }
-            return <Button key={`opt:${n.question}:${o}`} label={o} onPress={() => hs.act(oa)} />
+            const k = `opt:${n.question}:${o}`
+            return <Button key={all.indexOf(o) === i ? k : `${k}#${i}`} label={o} onPress={() => hs.act(oa)} />
           })}
         </Box>
         <Box flexDirection="row" gap={1}>
@@ -145,14 +162,16 @@ function needsItem(ui: UI, n: NeedsYouItem, s: ProjectState, pending: Pending, d
   if (n.reason === 'merge' && task) {
     const input = `note:${task.id}`
     const backInput = `back:${task.id}`
-    const text = (drafts[input] ?? '').trim()
-    const approve: Action = text ? { kind: 'approve', task: task.id, note: text } : { kind: 'approve', task: task.id }
-    const sendBack: Action = { kind: 'send-back', task: task.id, reason: (drafts[backInput] ?? '').trim() }
+    // Neither carries its text: run() reads the input when the button is pressed.
+    const approve: Action = { kind: 'approve', task: task.id }
+    const sendBack: Action = { kind: 'send-back', task: task.id }
     if (task.approved) {
       return (
         <Box flexDirection="column">
           <Text bold wrap="truncate-end">{title}</Text>
-          <Text color="success" wrap="wrap">Approved: the organiser merges it next</Text>
+          <Text color="success" wrap="wrap">Approved, waiting for the organiser to merge</Text>
+          {resultLine(ui, actionKey(approve), pending)}
+          {resultLine(ui, actionKey(sendBack), pending)}
         </Box>
       )
     }
@@ -162,19 +181,12 @@ function needsItem(ui: UI, n: NeedsYouItem, s: ProjectState, pending: Pending, d
           <Text bold wrap="truncate-end">
             {title} ready to merge
           </Text>
-          <Box flexDirection="row" gap={1}>
-            <Button
-              key={actionKey(approve)}
-              label={buttonLabel('Approve', actionKey(approve), pending)}
-              variant="primary"
-              onPress={() => hs.act(approve)}
-            />
-            <Button
-              key={actionKey(sendBack)}
-              label={buttonLabel('Send back', actionKey(sendBack), pending)}
-              onPress={() => hs.act(sendBack)}
-            />
-          </Box>
+          <Button
+            key={actionKey(approve)}
+            label={buttonLabel('Approve', actionKey(approve), pending)}
+            variant="primary"
+            onPress={() => hs.act(approve)}
+          />
         </Box>
         <Input
           key={input}
@@ -182,12 +194,22 @@ function needsItem(ui: UI, n: NeedsYouItem, s: ProjectState, pending: Pending, d
           onInput={(v: string) => hs.draft(input, v)}
           onSubmit={(v: string) => hs.draft(input, v)}
         />
-        <Input
-          key={backInput}
-          placeholder="reason to send it back"
-          onInput={(v: string) => hs.draft(backInput, v)}
-          onSubmit={(v: string) => hs.draft(backInput, v)}
-        />
+        <Box flexDirection="row" gap={1}>
+          <Button
+            key={actionKey(sendBack)}
+            plain
+            label={buttonLabel('Send back', actionKey(sendBack), pending)}
+            onPress={() => hs.act(sendBack)}
+          />
+          <Box flexGrow={1}>
+            <Input
+              key={backInput}
+              placeholder="what's wrong? (optional)"
+              onInput={(v: string) => hs.draft(backInput, v)}
+              onSubmit={(v: string) => hs.draft(backInput, v)}
+            />
+          </Box>
+        </Box>
         {resultLine(ui, actionKey(approve), pending)}
         {resultLine(ui, actionKey(sendBack), pending)}
       </Box>
