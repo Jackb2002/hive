@@ -55,6 +55,8 @@ Tests in `db.rs` insert every `Stage`, `EventKind` and `Level` to keep the SQL a
 `board::parse` reads [the board format](board-format.md): `# Board:`, optional `## Rules` list, `## T<n>: title` sections. Lists (`depends`, `files`) are comma-separated, `none` means empty. `Manual check:` items are flagged `manual`. It fails, with a line number, on an unknown stage or field, a task without `status`, a repeated id, a `depends` on a missing task, or a bad checkbox. Other `##` sections are ignored. `board::render` writes the same format back (`parse(render(b)) == b`).
 
 ## MCP tools
+v1.1 adds `tick`, `about`/`context` on `ask`, sessions on claims and board sync: [v1.1 plan](v1.1-plan.md).
+
 One `hived --mcp` per session, bound to the project whose `hive.toml` is in its working directory (a worktree counts), so tools take no project. Inputs and outputs are the serde types in `tools.rs`, which become the tools' JSON schemas.
 
 | Tool | Returns | Errors | Events sent |

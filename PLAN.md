@@ -29,6 +29,7 @@
 | [docs/v1-plan.md](docs/v1-plan.md) | v1 build tasks H0–H6 |
 | [docs/components/dashboard.md](docs/components/dashboard.md) | v1: live dashboard per project: stages, agents, levels, what needs you |
 | [docs/components/panel-mod.md](docs/components/panel-mod.md) | Panel beside the chat in the desktop app: board and status line (v0), live from hived (v1), actions (v2) |
+| [docs/v1.1-plan.md](docs/v1.1-plan.md) | v1.1: board sync, `tick`, sessions on claims, skills moving stages (V1–V3) |
 | [docs/roadmap.md](docs/roadmap.md) | Milestones v0 → v3 |
 | [docs/rules.md](docs/rules.md) | Rules for developing hive itself |
 | [docs/install.md](docs/install.md) | Loading the plugin locally |

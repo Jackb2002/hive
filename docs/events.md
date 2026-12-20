@@ -25,6 +25,7 @@ Every change in a project is an event: one JSON object per line. The dashboard i
 | `agent.start` / `agent.stop` | Hooks, skills | `{role, model, id}`: `id` pairs a start with its stop when agents run in parallel. `agent.stop` is only sent when the stop is allowed, not when the gate blocks it |
 | `task.claim` / `task.release` | hived (MCP) | |
 | `task.stage` | hived, skills | `{from, to, reason?}` |
+| `task.tick` | hived (v1.1) | `{item, text, done}`: a done-when item ticked or unticked |
 | `gate.run` | Gate hook | `{result: "pass"\|"fail", attempt, max, seconds}`: `attempt` counts from 1; a fail with `attempt` > `max` is the one where the gate gives up |
 | `review.finding` | `/hive:review` | `{severity, file, summary}` |
 | `question.open` / `question.answered` | `/hive:ask`, hived | `{id, text}` |
