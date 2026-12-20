@@ -112,6 +112,27 @@ export function inputFor(a: Action): string {
   }
 }
 
+/**
+ * Runs one of hive's skills in this session as if the person typed it (`/hive:merge T4`),
+ * and keeps a line under the organiser buttons saying what happened.
+ */
+export async function runSkill($: EngineInterface, command: string, args: string): Promise<void> {
+  const typed = `/${command}${args ? ` ${args}` : ''}`
+  const say = (ok: boolean, text: string) =>
+    update($, pending, p => ({ ...p, result: { ...p.result, org: { ok, text } } }))
+  const known = (await $.command.list()).some(c => c.name === command)
+  if (!known) {
+    await say(false, `${typed} isn't available in this session: turn on the hive plugin here.`)
+    return
+  }
+  await say(true, `Sent ${typed}: the session runs it when it's free.`)
+  try {
+    await $.command.run({ command, args })
+  } catch (err) {
+    await say(false, `${typed} didn't run: ${String(err).slice(0, 160)}`)
+  }
+}
+
 /** Opens a task's detail with its timeline. */
 export async function openTask($: EngineInterface, id: string): Promise<void> {
   const project = (await read($, live)).project

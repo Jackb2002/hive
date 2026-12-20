@@ -222,7 +222,7 @@ function columns(ui: UI, s: ProjectState, wide: boolean, now: number, hs: Handle
 }
 
 /** Merge next, Start ready (n), Dashboard: organiser session only. */
-function organiserRow(ui: UI, s: ProjectState, hs: Handlers) {
+function organiserRow(ui: UI, s: ProjectState, pending: Pending, hs: Handlers) {
   const { Box, Button } = ui
   const merges = s.needs_you.filter(n => n.reason === 'merge' && n.task)
   const firstMerge =
@@ -230,14 +230,23 @@ function organiserRow(ui: UI, s: ProjectState, hs: Handlers) {
   const ready = s.tasks.filter(t => t.ready).map(t => t.id)
 
   return (
-    <Box flexDirection="row" gap={1}>
-      <Button key="org:merge" label={firstMerge ? `Merge ${firstMerge}` : 'Merge next'} onPress={() => hs.mergeNext(firstMerge)} />
-      <Button
-        key="org:start"
-        label={`Start ready (${ready.length})`}
-        onPress={() => hs.startReady(ready)}
-      />
-      <Button key="org:dash" plain label="Dashboard ↗" onPress={() => hs.dashboard()} />
+    <Box flexDirection="column">
+      <Box flexDirection="row" gap={1}>
+        <Button
+          key="org:merge"
+          label={firstMerge ? `Merge ${firstMerge}` : 'Nothing to merge'}
+          dimColor={!firstMerge}
+          onPress={() => (firstMerge ? hs.mergeNext(firstMerge) : undefined)}
+        />
+        <Button
+          key="org:start"
+          label={ready.length ? `Start ready (${ready.length})` : 'Nothing ready'}
+          dimColor={ready.length === 0}
+          onPress={() => (ready.length ? hs.startReady(ready) : undefined)}
+        />
+        <Button key="org:dash" plain label="Dashboard ↗" onPress={() => hs.dashboard()} />
+      </Box>
+      {resultLine(ui, 'org', pending)}
     </Box>
   )
 }
@@ -263,7 +272,7 @@ export function boardView(
       </Box>
       {needsBox(ui, s, pending, drafts, hs)}
       {columns(ui, s, wide, now, hs)}
-      {lv.organiser && organiserRow(ui, s, hs)}
+      {lv.organiser && organiserRow(ui, s, pending, hs)}
     </Box>
   )
 }

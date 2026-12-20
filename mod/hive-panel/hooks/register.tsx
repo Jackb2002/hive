@@ -3,7 +3,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import { back, openTask, parseCommand, run } from './actions'
+import { back, openTask, parseCommand, run, runSkill } from './actions'
 import type { Action } from './actions'
 import { baseUrl, forgetToken } from './api'
 import { kickLive, startLive } from './live'
@@ -48,9 +48,8 @@ function handlers($: EngineInterface): Handlers {
     open: id => void openTask($, id).catch(() => undefined),
     back: () => void back($).catch(() => undefined),
     // The skills run as if the person typed them: the organiser's model does the work.
-    mergeNext: id => void $.command.run({ command: 'hive:merge', args: id ?? '' }).catch(() => undefined),
-    startReady: ids =>
-      void $.command.run({ command: 'hive:organise', args: ['start', ...ids].join(' ') }).catch(() => undefined),
+    mergeNext: id => void runSkill($, 'hive:merge', id ?? '').catch(() => undefined),
+    startReady: ids => void runSkill($, 'hive:organise', ['start', ...ids].join(' ')).catch(() => undefined),
     dashboard: () => void openDashboard($).catch(() => undefined),
   }
 }

@@ -60,7 +60,7 @@ const BOARD = `# Board: kiln
 type Call = { method: string; url: string; token: string; body: unknown }
 
 /** A fake hived on 7473 and the rest of the world the loop reads. */
-function world(on: On, o: { root?: string; down?: boolean; tokens?: string[] } = {}) {
+function world(on: On, o: { root?: string; down?: boolean; tokens?: string[]; skills?: boolean } = {}) {
   const calls: Call[] = []
   const toasts: string[] = []
   const prompts: string[] = []
@@ -96,6 +96,9 @@ function world(on: On, o: { root?: string; down?: boolean; tokens?: string[] } =
     return { value: undefined }
   })
   on('ui.notify', () => ({ value: { isSent: true } }))
+  on('command.list', () => ({
+    value: (o.skills === false ? [] : ['hive:merge', 'hive:organise']).map(name => ({ name, description: '' })),
+  }) as never)
   on('command.run', (_, e) => {
     prompts.push(`/${e.command} ${e.args}`.trim())
     return { text: '' }
@@ -266,6 +269,19 @@ test('the band shows in the organiser session only', async ($, on) => {
   const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await pane.press({ key: 'org:merge' })
   expect(w.prompts).toEqual(['/hive:merge T4'])
+  expect((await pane.find({ type: 'Text', text: /^Sent/ }))?.text).toBe("Sent /hive:merge T4: the session runs it when it's free.")
+  await pane.unmount()
+})
+
+test('without the hive plugin the organiser buttons say so', async ($, on) => {
+  const w = world(on, { skills: false })
+  await start($, w)
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'org:merge' })
+  expect(w.prompts).toEqual([])
+  expect((await pane.find({ type: 'Text', text: /isn't available/ }))?.text).toBe(
+    "/hive:merge T4 isn't available in this session: turn on the hive plugin here.",
+  )
   await pane.unmount()
 })
 
