@@ -63,8 +63,13 @@ pub(crate) fn needs_you(
             since: v.stage_since.clone(),
         });
     }
-    if approve_plans(conn, project) {
-        for v in views.iter().filter(|v| v.task.stage == Stage::Spec) {
+    // Reading the setting runs git, so only when some task is waiting in spec.
+    let spec: Vec<&TaskView> = views
+        .iter()
+        .filter(|v| v.task.stage == Stage::Spec)
+        .collect();
+    if !spec.is_empty() && approve_plans(conn, project) {
+        for v in spec {
             items.push(NeedsYouItem {
                 reason: NeedsYouReason::Decision,
                 task: Some(v.task.id.clone()),
