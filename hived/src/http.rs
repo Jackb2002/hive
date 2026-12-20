@@ -319,8 +319,9 @@ pub type SharedStore = Arc<dyn Store>;
 
 /// How often a stream asks the store for new events.
 pub const STREAM_POLL: Duration = Duration::from_millis(500);
-/// How often a quiet stream sends a `: ping` comment, so a client (or a proxy in between)
-/// notices a dead connection within seconds rather than minutes.
+/// How often a quiet stream sends a `: ping` comment. A client that treats a few missed
+/// pings as a dead stream (a read timeout of ~15 s) can reconnect within seconds; the
+/// server itself only notices a dead client when a write fails.
 pub const STREAM_PING: Duration = Duration::from_secs(5);
 /// Most events one `events_after` call returns to a stream.
 pub const STREAM_BATCH: usize = 200;
