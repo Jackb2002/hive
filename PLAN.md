@@ -19,6 +19,7 @@
 | [docs/components/hooks.md](docs/components/hooks.md) | Quality gates: after each edit, and before an agent stops |
 | [docs/components/roundup.md](docs/components/roundup.md) | `/hive:roundup`: a generated summary of where a project stands, plus open questions |
 | [docs/components/handover.md](docs/components/handover.md) | `/hive:handover`: a brief to paste into a new session |
+| [docs/components/organiser.md](docs/components/organiser.md) | Draft: one organiser session owns the board, starts child sessions, queues what needs you and owns merge order |
 | [docs/stages.md](docs/stages.md) | **Contract:** the stages every task moves through |
 | [docs/events.md](docs/events.md) | **Contract:** the event format the live dashboard is built from |
 | [docs/components/hived.md](docs/components/hived.md) | v1: `hived`, the Rust server holding the shared board and events |
