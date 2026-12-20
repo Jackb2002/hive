@@ -51,6 +51,7 @@ const S = {
   ui: { open: {}, text: {}, busy: {}, msg: {} },
   timeline: null,   // {task, events, loading, error}: GET .../events?task= for the open task
   settings: null,   // the settings screen; see loadSettings
+  approvePlans: false, // [workflow] approve_plans = "yes" and some task is in spec: offer Approve plan
 };
 
 // ---------- small helpers ----------
@@ -185,6 +186,7 @@ function resetProject(name) {
   S.filter = { task: "", agent: "", kind: "" };
   S.ui = { open: {}, text: {}, busy: {}, msg: {} };
   S.timeline = null;
+  S.approvePlans = false;
 }
 
 async function onRoute() {
@@ -234,7 +236,12 @@ async function refresh() {
   try {
     const st = await getJSON(`/api/projects/${enc(name)}`);
     if (name !== S.name) return;
+    // Plan approval is offered only when the project asks for it; hive.toml is read only
+    // while some task is in spec.
+    const approve = st.tasks.some((t) => t.stage === "spec") && (await approvePlans(name));
+    if (name !== S.name) return;
     S.state = st;
+    S.approvePlans = approve;
     mergeEvents(st.events, false);
     banner(null);
   } catch (e) {
@@ -488,9 +495,9 @@ function approveAction(where, t) {
     run: (note) => act(key, "Approved", "POST", taskPath(t.id, "approve"), note ? { note } : {}),
   });
 }
-/** Approves a task waiting in `spec` for plan approval (`[workflow] approve_plans`): moves it to planned. */
+/** Approves a task waiting in `spec` for plan approval (only with `[workflow] approve_plans = "yes"`): moves it to planned. */
 function planAction(where, t) {
-  if (t.stage !== "spec" || !needFor(t.id)) return null;
+  if (t.stage !== "spec" || !S.approvePlans) return null;
   const key = `${where}:${t.id}:plan`;
   return formAction(key, {
     label: "Approve plan", cls: "go", title: "Move it to planned, so it can start",
@@ -663,7 +670,6 @@ function needActions(n, t) {
   }
   const row = [];
   if (t.stage === "needs-you" && (n.reason === "merge" || t.approved)) row.push(approveAction("need", t));
-  row.push(planAction("need", t));
   if (n.reason === "permission") row.push(h("span", { class: "muted small" }, "Answer the prompt in the Claude app."));
   if (n.reason !== "answer" || !q) row.push(sendBackAction("need", t));
   if (row.filter(Boolean).length) out.push(h("div", { class: "acts" }, row));
@@ -972,6 +978,16 @@ function formFrom(values) {
 }
 function changedKeys(st) {
   return Object.keys(st.form).filter((k) => st.form[k] !== st.orig[k]);
+}
+
+/** Whether the project's hive.toml has `[workflow] approve_plans = "yes"`; unreadable reads as no. */
+async function approvePlans(name) {
+  try {
+    const r = await getJSON(`/api/projects/${enc(name)}/settings`);
+    return (r.values || {})["workflow.approve_plans"] === "yes";
+  } catch {
+    return false;
+  }
 }
 
 async function loadSettings(keepEdits) {
