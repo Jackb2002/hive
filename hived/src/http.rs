@@ -73,8 +73,11 @@ pub struct NeedsYouItem {
 pub trait Store: Send + Sync + 'static {
     fn projects(&self) -> anyhow::Result<Vec<ProjectSummary>>;
     fn project(&self, name: &str) -> anyhow::Result<Option<ProjectState>>;
-    /// Stores a validated event and returns its id. Also notifies stream listeners.
+    /// Stores a validated event and returns its id.
     fn append_event(&self, event: &Event) -> anyhow::Result<i64>;
+    /// A project's events with `id > after`, oldest first, at most `limit`.
+    /// The stream polls this from the client's `Last-Event-ID`.
+    fn events_after(&self, project: &str, after: i64, limit: usize) -> anyhow::Result<Vec<Event>>;
 }
 
 /// No projects, accepts events and forgets them. The stub until storage lands.
@@ -89,6 +92,14 @@ impl Store for EmptyStore {
     }
     fn append_event(&self, _event: &Event) -> anyhow::Result<i64> {
         Ok(0)
+    }
+    fn events_after(
+        &self,
+        _project: &str,
+        _after: i64,
+        _limit: usize,
+    ) -> anyhow::Result<Vec<Event>> {
+        Ok(vec![])
     }
 }
 

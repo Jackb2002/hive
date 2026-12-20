@@ -79,6 +79,6 @@ Binds 127.0.0.1:7473 only. Errors are `{"error": "<message>"}`.
 | `POST /events` | Body: one `Event`. `202 {"id": n}`; `400` when it doesn't parse or validate |
 | `GET /api/projects` | `[ProjectSummary {name, root, agents_active, counts, needs_you}]` |
 | `GET /api/projects/{p}` | `ProjectState {name, root, tasks, agents, needs_you, open_questions, events}` or `404`. `events` = latest 100, oldest first |
-| `GET /api/projects/{p}/stream` | Server-sent events: `id: <event id>`, `data: <Event JSON>`; resumes after `Last-Event-ID` (stub for now) |
+| `GET /api/projects/{p}/stream` | Server-sent events: `id: <event id>`, `data: <Event JSON>`; resumes after `Last-Event-ID` by polling `Store::events_after` (stub for now) |
 
 `counts` always has every stage. `needs_you` items: `{reason, task?, question?, detail, since}`, oldest first. The routes read through the `Store` trait; `EmptyStore` stands in until storage lands.
