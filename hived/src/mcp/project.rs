@@ -3,7 +3,7 @@
 //! Its root is the main checkout, even from a task worktree: that is where the board file is.
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 /// A project found on disk.
@@ -95,17 +95,51 @@ fn uses_live_db_with(hive_db: Option<OsString>, home: Option<OsString>) -> bool 
     let Some(hive_db) = hive_db else { return true };
     let Some(home) = home else { return false };
     let live = Path::new(&home).join(".hive").join("hive.db");
-    resolve(Path::new(&hive_db)) == resolve(&live)
+    let (db, live) = (resolve(Path::new(&hive_db)), resolve(&live));
+    db == live || same_file(&db, &live)
 }
 
-/// `path` with symlinks resolved as far as it exists (the file itself may not yet).
+/// Whether two existing paths are the same file (a hard link, say).
+#[cfg(unix)]
+fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn same_file(_: &Path, _: &Path) -> bool {
+    false
+}
+
+/// `path` with symlinks resolved as far as it exists (the file itself may not yet), following
+/// a dangling symlink to where it points, and with `.` and `..` worked out past that point.
 fn resolve(path: &Path) -> PathBuf {
+    resolve_hops(path, 0)
+}
+
+fn resolve_hops(path: &Path, hops: u32) -> PathBuf {
     if let Ok(p) = path.canonicalize() {
         return p;
     }
-    match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) if !parent.as_os_str().is_empty() => resolve(parent).join(name),
-        _ => path.to_path_buf(),
+    if hops < 40
+        && let Ok(target) = std::fs::read_link(path)
+    {
+        let parent = path.parent().unwrap_or(Path::new(""));
+        return resolve_hops(&parent.join(target), hops + 1);
+    }
+    let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return path.to_path_buf();
+    };
+    match path.components().next_back() {
+        Some(Component::ParentDir) => {
+            let up = resolve_hops(parent, hops);
+            up.parent().map(Path::to_path_buf).unwrap_or(up)
+        }
+        Some(Component::Normal(name)) => resolve_hops(parent, hops).join(name),
+        _ => resolve_hops(parent, hops),
     }
 }
 
@@ -312,5 +346,12 @@ mod tests {
         ));
         assert!(!uses_live_db_with(os("/tmp/other.db"), None));
         std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn live_db_through_dot_dot_in_a_missing_folder() {
+        let home = std::env::temp_dir().join(format!("hived-livedb-dotdot-{}", std::process::id()));
+        let via = home.join(".hive/nope/../hive.db");
+        assert!(uses_live_db_with(Some(via.into()), Some(home.into())));
     }
 }

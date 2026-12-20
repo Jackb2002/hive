@@ -5,7 +5,8 @@
 //! A scratch project (under the temp folder or a `scratchpad`, as `scripts/events.sh` decides)
 //! is not registered, and its events are not imported, while the live database would be used
 //! (`HIVE_DB` unset, or naming `~/.hive/hive.db`): `--mcp` there serves "no project" instead.
-//! Every process opens the same database: `~/.hive/hive.db`, or `$HIVE_DB`.
+//! Every process opens the same database: `~/.hive/hive.db`, or `$HIVE_DB` (a skipped scratch
+//! session opens none).
 //! Every process also keeps board files in step with the database every 2 s: `--mcp` its own
 //! project's, plain `hived` every registered project's (docs/v1.1-plan.md#board-sync).
 
@@ -72,17 +73,19 @@ async fn serve_mcp() -> Result<()> {
             return mcp::serve_stdio(mcp::Unavailable::no_project()).await;
         }
     };
-    let path = db::default_path()?;
     if mcp::project::uses_live_db()
         && (mcp::project::is_scratch(&project.dir) || mcp::project::is_scratch(&project.root))
     {
         eprintln!(
             "hived --mcp: {} is a scratch project (under the temp folder or a scratchpad); not registering it in {}. Set HIVE_DB to use another database.",
             project.dir.display(),
-            path.display()
+            db::default_path()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| "~/.hive/hive.db".to_string())
         );
         return mcp::serve_stdio(mcp::Unavailable::no_project()).await;
     }
+    let path = db::default_path()?;
     let store = SqliteStore::open(&path)?
         .with_project(&project.name)
         .with_env_session();
