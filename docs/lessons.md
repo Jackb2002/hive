@@ -20,12 +20,12 @@ One entry per failure that changed hive, or that the person agreed should change
 - What changed in hive: nothing yet. Proposed: [review](../skills/review/SKILL.md) and [stages](stages.md) require a fresh reviewer and tester pass after a send-back; [merge](../skills/merge/SKILL.md) refuses while the latest review has an open high or medium finding.
 
 ### 2026-12-20: kiln M2: sessions closed mid-review, and one agent was lost
-- What happened: all six kiln sessions closed at 16:49:56. T5, T7 and T9's sessions resumed at 18:01 and their reviewers and testers then finished, so about 71 min of their 1h 15m–1h 18m in `review` was closed sessions; T6, T8 and T10's `building` time likewise includes 18:10–19:27. One agent was lost: T9's tester (started 16:46:59) never reported, and T9 went to merge without its result. Kiln's open Q10 is about this. ([retro](retros/kiln-m2.md))
+- What happened: all six kiln sessions closed at 16:49:56. T5, T7 and T9's sessions resumed at 18:01 and T5 and T7's reviewers and testers then finished, so about 71 min of their 1h 15m–1h 18m in `review` was closed sessions; T6, T8 and T10's `building` time likewise includes 18:10–19:27. One agent was lost: T9's tester (started 16:46:59) never reported, and T9 went to merge without its result. Kiln's open Q10 is about this. ([retro](retros/kiln-m2.md))
 - Why: stage time is wall-clock time whether or not a session is open, and after a resume nothing checks that every agent a skill started has reported back.
 - What changed in hive: nothing yet. Proposed: show time with no open session apart from stage time ([status](../skills/status/SKILL.md), [organise](../skills/organise/SKILL.md) report, [stats.jq](../skills/retro/stats.jq)); [review](../skills/review/SKILL.md) records the agent ids it started, and after a resume re-runs any that never reported before moving the task. An agent counts as lost only if no stop follows its session's resume, not on `session.end`: most agents carry on after one.
 
 ### 2026-12-20: kiln M2: new tasks claimed on another task's branch
-- What happened: 4 of 11 claims ran on the previous task's branch: T12 on T11's, T8 on T7's, T10 on T9's, T6 on T5's. T6 and T8 never passed a gate; T12 went done on T11's branch. ([retro](retros/kiln-m2.md))
+- What happened: 4 of 11 claims ran on the previous task's branch: T12 on T11's, T8 on T7's, T10 on T9's, T6 on T5's. T6 and T8 never passed a gate; T12 went done on T11's branch, and its review findings were logged as T11's. ([retro](retros/kiln-m2.md))
 - Why: Q4 made `/hive:build` create a branch only when the session is on main; a session that finished a task keeps its branch for the next claim.
 - What changed in hive: nothing yet. Proposed: [build](../skills/build/SKILL.md) checks before claiming that the branch is this task's (or makes one) and stops if it holds another task's commits.
 
