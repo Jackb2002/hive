@@ -1,0 +1,23 @@
+# hive preset: UI-heavy. Settings: docs/settings.md
+[project]
+name = "my-project"
+spec = "PLAN.md"
+serial_files = ""
+
+[checks]
+on_edit = ""
+on_stop = ""
+max_stop_retries = 3
+
+[roles]                       # v0.7
+enabled = "product, architect, designer, developer, tester, reviewer, analyst"
+designer = "senior"
+
+[workflow]                    # v0.6 / v0.7
+needs_you = "manual-checks"
+approve_plans = "yes"
+design_review = "ui-tasks"
+
+[organiser]                   # v0.6
+max_children = 3
+archive_after_merge = "yes"

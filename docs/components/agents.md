@@ -2,6 +2,8 @@
 
 [← plan](../../PLAN.md)
 
+The full model of roles and levels, including the roles coming in v0.7 (Product, Designer, Analyst, Writer), is in [roles](../roles.md). This page covers the four agents that exist today: `planner` is the Architect's planning job, `implementer` the Developer.
+
 ## Levels
 The level sets the model and what an agent is trusted to do.
 

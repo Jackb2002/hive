@@ -1,0 +1,21 @@
+# hive preset: Careful. Settings: docs/settings.md
+[project]
+name = "my-project"
+spec = "PLAN.md"
+serial_files = ""
+
+[checks]
+on_edit = ""
+on_stop = ""
+max_stop_retries = 3
+
+[roles]                       # v0.7
+enabled = "product, architect, developer, tester, reviewer, analyst, writer"
+
+[workflow]                    # v0.6 / v0.7
+needs_you = "every-merge"
+approve_plans = "yes"
+
+[organiser]                   # v0.6
+max_children = 2
+archive_after_merge = "yes"

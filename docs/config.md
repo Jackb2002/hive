@@ -16,6 +16,8 @@ on_stop = "cargo clippy --workspace --all-targets -- -D warnings && cargo test -
 max_stop_retries = 3
 ```
 
+Per-project choices and presets are described in [settings](settings.md).
+
 | Key | Meaning |
 |---|---|
 | `project.spec` | Master doc the planner starts from |

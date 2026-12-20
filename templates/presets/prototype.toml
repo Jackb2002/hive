@@ -1,0 +1,21 @@
+# hive preset: Quick prototype. Settings: docs/settings.md
+[project]
+name = "my-project"
+spec = "PLAN.md"
+serial_files = ""
+
+[checks]
+on_edit = ""
+on_stop = ""
+max_stop_retries = 3
+
+[roles]                       # v0.7
+enabled = "developer, tester"
+
+[workflow]                    # v0.6 / v0.7
+needs_you = "failures"
+approve_plans = "no"
+
+[organiser]                   # v0.6
+max_children = 4
+archive_after_merge = "yes"

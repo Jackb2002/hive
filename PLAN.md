@@ -14,8 +14,10 @@
 | [docs/architecture.md](docs/architecture.md) | How the pieces fit together, and the end-to-end flow |
 | [docs/board-format.md](docs/board-format.md) | **Contract:** the task board file format |
 | [docs/config.md](docs/config.md) | **Contract:** the `hive.toml` format |
+| [docs/roles.md](docs/roles.md) | **Principle:** roles (the kind of job) and levels (how senior), and which role does which stage |
+| [docs/settings.md](docs/settings.md) | Project settings and presets (Quick prototype, Careful, UI-heavy); the v2 settings screen edits these |
 | [docs/components/skills.md](docs/components/skills.md) | `/hive:plan`, `/hive:build`, `/hive:review`, `/hive:status` |
-| [docs/components/agents.md](docs/components/agents.md) | Agents and their levels (Lead, Senior, Junior) |
+| [docs/components/agents.md](docs/components/agents.md) | The four agents that exist today and their levels |
 | [docs/components/hooks.md](docs/components/hooks.md) | Quality gates: after each edit, and before an agent stops |
 | [docs/components/roundup.md](docs/components/roundup.md) | `/hive:roundup`: a generated summary of where a project stands, plus open questions |
 | [docs/components/handover.md](docs/components/handover.md) | `/hive:handover`: a brief to paste into a new session |
