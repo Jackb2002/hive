@@ -1,0 +1,570 @@
+//! `HiveTools` on SQLite. Every change runs in one `BEGIN IMMEDIATE` transaction with its events.
+
+use super::*;
+use crate::event::{EventKind, NeedsYouReason};
+use crate::model::{Question, QuestionAbout, QuestionStatus};
+use crate::tools::{
+    AnswerInput, AskInput, ClaimTaskInput, HiveTools, ListTasksInput, MoveTaskInput, Roundup,
+    TaskIdInput, ToolResult,
+};
+use rusqlite::{Transaction, TransactionBehavior};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+impl SqliteStore {
+    /// The bound project, which must be registered.
+    fn bound(&self, conn: &Connection) -> ToolResult<String> {
+        let p = self.project.as_deref().ok_or(ToolError::NoProject)?;
+        if !project_exists(conn, p).map_err(storage)? {
+            return Err(ToolError::NoProject);
+        }
+        Ok(p.to_string())
+    }
+
+    /// Runs `f` in a `BEGIN IMMEDIATE` transaction on the bound project; commits on `Ok`.
+    fn write<T>(&self, f: impl FnOnce(&Transaction<'_>, &str) -> ToolResult<T>) -> ToolResult<T> {
+        let mut conn = self.lock();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage)?;
+        let project = self.bound(&tx)?;
+        let out = f(&tx, &project)?;
+        tx.commit().map_err(storage)?;
+        Ok(out)
+    }
+
+    fn read<T>(&self, f: impl FnOnce(&Connection, &str) -> rusqlite::Result<T>) -> ToolResult<T> {
+        let mut conn = self.lock();
+        // A deferred transaction: one consistent snapshot for the whole read.
+        let tx = conn.transaction().map_err(storage)?;
+        let project = self.bound(&tx)?;
+        f(&tx, &project).map_err(storage)
+    }
+
+    /// An event from this session, with the claim's agent, level and branch when there is one.
+    fn event(
+        &self,
+        project: &str,
+        kind: EventKind,
+        task: Option<&str>,
+        claim: Option<&Claim>,
+        data: Value,
+    ) -> Event {
+        Event {
+            id: None,
+            ts: time::now(),
+            project: project.to_string(),
+            kind,
+            task: task.map(String::from),
+            agent: claim.map(|c| c.agent.clone()),
+            level: claim.map(|c| c.level),
+            session: self
+                .session
+                .clone()
+                .or_else(|| claim.and_then(|c| c.session.clone())),
+            branch: claim.map(|c| c.branch.clone()),
+            data,
+        }
+    }
+
+    fn send(&self, tx: &Connection, e: Event) -> ToolResult<()> {
+        insert_event(tx, &e).map(|_| ()).map_err(storage)
+    }
+
+    /// The running agent row for this session and role, or a new one.
+    fn agent_for(
+        &self,
+        tx: &Connection,
+        project: &str,
+        role: &str,
+        level: Level,
+    ) -> ToolResult<i64> {
+        if let Some(session) = &self.session {
+            let found: Option<i64> = tx
+                .query_row(
+                    "SELECT id FROM agents WHERE project = ?1 AND session = ?2 AND role = ?3
+                     AND stopped_at IS NULL ORDER BY id DESC LIMIT 1",
+                    params![project, session, role],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(storage)?;
+            if let Some(id) = found {
+                return Ok(id);
+            }
+        }
+        tx.execute(
+            "INSERT INTO agents (project, role, level, session, started_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![project, role, level.as_str(), self.session, time::now()],
+        )
+        .map_err(storage)?;
+        Ok(tx.last_insert_rowid())
+    }
+
+    /// Ends the task's open assignment. An agent with no session (so no hook will stop it)
+    /// stops with its last assignment.
+    fn end_assignment(
+        &self,
+        tx: &Connection,
+        project: &str,
+        task: &str,
+        reason: &str,
+    ) -> ToolResult<()> {
+        let now = time::now();
+        let agent: Option<i64> = tx
+            .query_row(
+                "SELECT agent FROM assignments WHERE project = ?1 AND task = ?2 AND ended_at IS NULL",
+                params![project, task],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(storage)?;
+        tx.execute(
+            "UPDATE assignments SET ended_at = ?3, end_reason = ?4
+             WHERE project = ?1 AND task = ?2 AND ended_at IS NULL",
+            params![project, task, now, reason],
+        )
+        .map_err(storage)?;
+        if let Some(agent) = agent {
+            tx.execute(
+                "UPDATE agents SET stopped_at = ?2 WHERE id = ?1 AND session IS NULL AND stopped_at IS NULL
+                 AND NOT EXISTS (SELECT 1 FROM assignments WHERE agent = ?1 AND ended_at IS NULL)",
+                params![agent, now],
+            )
+            .map_err(storage)?;
+        }
+        Ok(())
+    }
+
+    /// Sets the stage (and `stage_since`) and sends `task.stage`, plus `needs-you` when it goes there.
+    #[allow(clippy::too_many_arguments)]
+    fn set_stage(
+        &self,
+        tx: &Connection,
+        project: &str,
+        row: &TaskRow,
+        to: Stage,
+        reason: Option<&str>,
+        needs: Option<NeedsYouReason>,
+        claim: Option<&Claim>,
+    ) -> ToolResult<()> {
+        let from = row.task.stage;
+        let now = time::now();
+        let (blocked_from, blocked_reason) = if to == Stage::Blocked {
+            (Some(from.as_str()), reason)
+        } else {
+            (None, None)
+        };
+        tx.execute(
+            "UPDATE tasks SET stage = ?3, stage_since = ?4, updated_at = ?4, blocked_from = ?5, blocked_reason = ?6
+             WHERE project = ?1 AND id = ?2",
+            params![project, row.task.id, to.as_str(), now, blocked_from, blocked_reason],
+        )
+        .map_err(storage)?;
+        let mut data = json!({"from": from, "to": to});
+        if let Some(r) = reason {
+            data["reason"] = json!(r);
+        }
+        let id = Some(row.task.id.as_str());
+        self.send(
+            tx,
+            self.event(project, EventKind::TaskStage, id, claim, data),
+        )?;
+        if to == Stage::NeedsYou {
+            let reason = needs.unwrap_or_else(|| needs_you_reason(reason, from, &row.task));
+            self.send(
+                tx,
+                self.event(
+                    project,
+                    EventKind::NeedsYou,
+                    id,
+                    claim,
+                    json!({"reason": reason}),
+                ),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn view(&self, tx: &Connection, project: &str, id: &str) -> ToolResult<TaskView> {
+        task_view(tx, project, id)
+            .map_err(storage)?
+            .ok_or_else(|| ToolError::UnknownTask(id.to_string()))
+    }
+}
+
+fn find<'a>(rows: &'a [TaskRow], id: &str) -> ToolResult<&'a TaskRow> {
+    rows.iter()
+        .find(|r| r.task.id == id)
+        .ok_or_else(|| ToolError::UnknownTask(id.to_string()))
+}
+
+/// Why a task moved to `needs-you`: the move's reason when it starts with one of the names
+/// (`merge`, `decision: pick a crate`…), else from where it came: unticked manual items →
+/// `manual-check`, from `verifying` → `gate-exhausted`, from `review` → `merge`, else `decision`.
+pub(crate) fn needs_you_reason(reason: Option<&str>, from: Stage, task: &Task) -> NeedsYouReason {
+    let named = reason
+        .and_then(|r| {
+            r.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+                .next()
+        })
+        .and_then(|w| serde_json::from_value(json!(w.to_ascii_lowercase())).ok());
+    named.unwrap_or(if task.manual_open() > 0 {
+        NeedsYouReason::ManualCheck
+    } else {
+        match from {
+            Stage::Verifying => NeedsYouReason::GateExhausted,
+            Stage::Review => NeedsYouReason::Merge,
+            _ => NeedsYouReason::Decision,
+        }
+    })
+}
+
+pub(crate) fn load_questions(
+    conn: &Connection,
+    project: &str,
+    open_only: bool,
+) -> rusqlite::Result<Vec<Question>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, text, task, about, context, status, answer, raised_at, answered_at
+         FROM questions WHERE project = ?1 AND (?2 = 0 OR status = 'open')",
+    )?;
+    let mut qs = stmt
+        .query_map(params![project, open_only], |r| {
+            let about: String = r.get(3)?;
+            let status: String = r.get(5)?;
+            Ok(Question {
+                id: r.get(0)?,
+                text: r.get(1)?,
+                task: r.get(2)?,
+                about: if about == "hive" {
+                    QuestionAbout::Hive
+                } else {
+                    QuestionAbout::Project
+                },
+                context: r.get(4)?,
+                status: if status == "answered" {
+                    QuestionStatus::Answered
+                } else {
+                    QuestionStatus::Open
+                },
+                answer: r.get(6)?,
+                raised_at: r.get(7)?,
+                answered_at: r.get(8)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    qs.sort_by_key(|q| {
+        let n = q.id.strip_prefix('Q').and_then(|d| d.parse::<u64>().ok());
+        (n.unwrap_or(u64::MAX), q.id.clone())
+    });
+    Ok(qs)
+}
+
+fn question(conn: &Connection, project: &str, id: &str) -> ToolResult<Question> {
+    load_questions(conn, project, false)
+        .map_err(storage)?
+        .into_iter()
+        .find(|q| q.id == id)
+        .ok_or_else(|| ToolError::UnknownQuestion(id.to_string()))
+}
+
+impl HiveTools for SqliteStore {
+    fn list_tasks(&self, input: ListTasksInput) -> ToolResult<Vec<TaskView>> {
+        let all = self.read(task_views)?;
+        Ok(match input.stage {
+            Some(s) => all.into_iter().filter(|v| v.task.stage == s).collect(),
+            None => all,
+        })
+    }
+
+    fn next_ready(&self) -> ToolResult<Vec<TaskView>> {
+        Ok(self
+            .read(task_views)?
+            .into_iter()
+            .filter(|v| v.ready)
+            .collect())
+    }
+
+    fn claim_task(&self, input: ClaimTaskInput) -> ToolResult<TaskView> {
+        self.write(|tx, project| {
+            let rows = load_tasks(tx, project).map_err(storage)?;
+            let row = find(&rows, &input.id)?;
+            if let Some(branch) = &row.task.owner {
+                return Err(ToolError::AlreadyClaimed {
+                    id: input.id.clone(),
+                    branch: branch.clone(),
+                });
+            }
+            let waiting = waiting_on(row, &rows);
+            if row.task.stage != Stage::Planned || !waiting.is_empty() {
+                return Err(ToolError::NotReady {
+                    id: input.id.clone(),
+                    stage: row.task.stage,
+                    waiting_on: waiting,
+                });
+            }
+            let with = overlapping(row, &rows);
+            if !with.is_empty() {
+                return Err(ToolError::FilesOverlap {
+                    id: input.id.clone(),
+                    with,
+                });
+            }
+            let agent = self.agent_for(tx, project, &input.agent, input.level)?;
+            let now = time::now();
+            let inserted = tx.execute(
+                "INSERT INTO assignments (project, task, agent, session, branch, started_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![project, input.id, agent, self.session, input.branch, now],
+            );
+            if let Err(e) = inserted {
+                // The unique open-assignment index: only reachable if the lock above were bypassed.
+                if e.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation) {
+                    return Err(ToolError::AlreadyClaimed {
+                        id: input.id.clone(),
+                        branch: "another session".into(),
+                    });
+                }
+                return Err(storage(e));
+            }
+            let claim = Claim {
+                agent: input.agent.clone(),
+                level: input.level,
+                branch: input.branch.clone(),
+                session: self.session.clone(),
+                since: now,
+            };
+            self.send(
+                tx,
+                self.event(
+                    project,
+                    EventKind::TaskClaim,
+                    Some(&input.id),
+                    Some(&claim),
+                    json!({}),
+                ),
+            )?;
+            self.set_stage(tx, project, row, Stage::Building, None, None, Some(&claim))?;
+            self.view(tx, project, &input.id)
+        })
+    }
+
+    fn move_task(&self, input: MoveTaskInput) -> ToolResult<TaskView> {
+        self.write(|tx, project| {
+            let rows = load_tasks(tx, project).map_err(storage)?;
+            let row = find(&rows, &input.id)?;
+            let (from, to) = (row.task.stage, input.to);
+            let bad = || ToolError::BadMove {
+                id: input.id.clone(),
+                from,
+                to,
+            };
+            let allowed = match (from, to) {
+                // Unblocking returns to where it was blocked from; an imported block (unknown
+                // origin) may only go back to `planned`.
+                (Stage::Blocked, _) => {
+                    to != Stage::Blocked
+                        && Stage::can_unblock_to(row.blocked_from.unwrap_or(Stage::Planned), to)
+                }
+                // Building needs a claim: use `claim_task`.
+                (Stage::Planned, Stage::Building) => false,
+                _ => from.can_move_to(to),
+            };
+            if !allowed {
+                return Err(bad());
+            }
+            let claims = open_claims(tx, project).map_err(storage)?;
+            let claim = claims.get(&input.id);
+            self.set_stage(tx, project, row, to, input.reason.as_deref(), None, claim)?;
+            match to {
+                Stage::Done => self.end_assignment(tx, project, &input.id, "done")?,
+                // `building → planned` is a release (docs/hived-contract.md#stage-moves).
+                Stage::Planned if from == Stage::Building && claim.is_some() => {
+                    self.end_assignment(tx, project, &input.id, "released")?;
+                    self.send(
+                        tx,
+                        self.event(
+                            project,
+                            EventKind::TaskRelease,
+                            Some(&input.id),
+                            claim,
+                            json!({}),
+                        ),
+                    )?;
+                }
+                _ => {}
+            }
+            self.view(tx, project, &input.id)
+        })
+    }
+
+    fn release_task(&self, input: TaskIdInput) -> ToolResult<TaskView> {
+        self.write(|tx, project| {
+            let rows = load_tasks(tx, project).map_err(storage)?;
+            let row = find(&rows, &input.id)?;
+            let claims = open_claims(tx, project).map_err(storage)?;
+            let claim = claims.get(&input.id).ok_or_else(|| ToolError::NotClaimed {
+                id: input.id.clone(),
+            })?;
+            self.end_assignment(tx, project, &input.id, "released")?;
+            self.send(
+                tx,
+                self.event(project, EventKind::TaskRelease, Some(&input.id), Some(claim), json!({})),
+            )?;
+            match (row.task.stage, row.blocked_from) {
+                (Stage::Building, _) => {
+                    self.set_stage(tx, project, row, Stage::Planned, None, None, Some(claim))?;
+                }
+                // Blocked while building: unblocking will find it unclaimed, so back to planned.
+                (Stage::Blocked, Some(Stage::Building)) => {
+                    tx.execute(
+                        "UPDATE tasks SET blocked_from = 'planned', updated_at = ?3 WHERE project = ?1 AND id = ?2",
+                        params![project, input.id, time::now()],
+                    )
+                    .map_err(storage)?;
+                }
+                _ => {}
+            }
+            self.view(tx, project, &input.id)
+        })
+    }
+
+    fn ask(&self, input: AskInput) -> ToolResult<Question> {
+        self.write(|tx, project| {
+            let rows = load_tasks(tx, project).map_err(storage)?;
+            let row = input.task.as_deref().map(|t| find(&rows, t)).transpose()?;
+            let n: i64 = tx
+                .query_row(
+                    "SELECT COALESCE(MAX(CAST(SUBSTR(id, 2) AS INTEGER)), 0) FROM questions WHERE project = ?1",
+                    [project],
+                    |r| r.get(0),
+                )
+                .map_err(storage)?;
+            let id = format!("Q{}", n + 1);
+            tx.execute(
+                "INSERT INTO questions (project, id, text, task, raised_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![project, id, input.question, input.task, time::now()],
+            )
+            .map_err(storage)?;
+            let claims = open_claims(tx, project).map_err(storage)?;
+            let claim = input.task.as_deref().and_then(|t| claims.get(t));
+            self.send(
+                tx,
+                self.event(
+                    project,
+                    EventKind::QuestionOpen,
+                    input.task.as_deref(),
+                    claim,
+                    json!({"id": id, "text": input.question}),
+                ),
+            )?;
+            if let Some(row) = row
+                && !matches!(row.task.stage, Stage::NeedsYou | Stage::Done)
+            {
+                let reason = format!("answer {id}");
+                self.set_stage(
+                    tx,
+                    project,
+                    row,
+                    Stage::NeedsYou,
+                    Some(&reason),
+                    Some(NeedsYouReason::Answer),
+                    claim,
+                )?;
+            }
+            question(tx, project, &id)
+        })
+    }
+
+    fn answer(&self, input: AnswerInput) -> ToolResult<Question> {
+        self.write(|tx, project| {
+            let q = question(tx, project, &input.id)?;
+            if q.status == QuestionStatus::Answered {
+                return Err(ToolError::AlreadyAnswered(input.id.clone()));
+            }
+            tx.execute(
+                "UPDATE questions SET status = 'answered', answer = ?3, answered_at = ?4
+                 WHERE project = ?1 AND id = ?2",
+                params![project, input.id, input.text, time::now()],
+            )
+            .map_err(storage)?;
+            let claims = open_claims(tx, project).map_err(storage)?;
+            let claim = q.task.as_deref().and_then(|t| claims.get(t));
+            self.send(
+                tx,
+                self.event(
+                    project,
+                    EventKind::QuestionAnswered,
+                    q.task.as_deref(),
+                    claim,
+                    json!({"id": input.id, "text": input.text}),
+                ),
+            )?;
+            question(tx, project, &input.id)
+        })
+    }
+
+    fn roundup(&self) -> ToolResult<Roundup> {
+        self.read(|conn, project| {
+            let views = task_views(conn, project)?;
+            let open_questions = load_questions(conn, project, true)?;
+            let needs = state::needs_you(conn, project, &views, &open_questions)?;
+            let mut counts: BTreeMap<Stage, usize> = Stage::ALL.iter().map(|s| (*s, 0)).collect();
+            for v in &views {
+                *counts.entry(v.task.stage).or_default() += 1;
+            }
+            let ready: Vec<String> = views
+                .iter()
+                .filter(|v| v.ready)
+                .map(|v| v.task.id.clone())
+                .collect();
+            let next_step = next_step(&views, &needs, &ready);
+            Ok(Roundup {
+                counts,
+                ready,
+                open_questions,
+                next_step,
+            })
+        })
+    }
+}
+
+/// One sentence: what a person (or the lead) should do next.
+fn next_step(views: &[TaskView], needs: &[crate::http::NeedsYouItem], ready: &[String]) -> String {
+    if let Some(n) = needs.first() {
+        let what = match (&n.task, &n.question) {
+            (Some(t), _) => t.clone(),
+            (None, Some(q)) => q.clone(),
+            (None, None) => "Something".into(),
+        };
+        return format!("{what} needs you: {}.", n.detail);
+    }
+    if let Some(id) = ready.first() {
+        let title = views
+            .iter()
+            .find(|v| &v.task.id == id)
+            .map(|v| v.task.title.as_str())
+            .unwrap_or("");
+        return format!("Claim {id} ({title}): it is ready.");
+    }
+    let busy: Vec<&str> = views
+        .iter()
+        .filter(|v| IN_PROGRESS.contains(&v.task.stage))
+        .map(|v| v.task.id.as_str())
+        .collect();
+    if !busy.is_empty() {
+        return format!("Wait for {} in progress.", busy.join(", "));
+    }
+    if views.is_empty() {
+        return "Plan the first tasks: the board is empty.".into();
+    }
+    if views.iter().all(|v| v.task.stage == Stage::Done) {
+        return "Everything is done: plan the next tasks.".into();
+    }
+    if let Some(b) = views.iter().find(|v| v.task.stage == Stage::Blocked) {
+        let why = b.blocked_reason.as_deref().unwrap_or("no reason given");
+        return format!("Unblock {} ({why}).", b.task.id);
+    }
+    "Move the next task forward: nothing is ready or in progress.".into()
+}

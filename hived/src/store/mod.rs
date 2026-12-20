@@ -1,2 +1,329 @@
-//! Storage: `SqliteStore`, implementing `tools::HiveTools` and `http::Store` over `db`.
-//! Built in task H1 (docs/v1-plan.md).
+//! Storage: [`SqliteStore`], implementing `tools::HiveTools` and `http::Store` over `db`.
+//! Built in task H1 (docs/v1-plan.md). Contract: docs/hived-contract.md.
+//!
+//! One `SqliteStore` holds one connection. Every `hived` process on the machine opens its own
+//! store on the same file; writes that check-then-change (a claim, a move) run in a
+//! `BEGIN IMMEDIATE` transaction, so they are serialized across processes, and the unique
+//! open-assignment index backs the claim up.
+//!
+//! The tools act on the bound project ([`SqliteStore::with_project`]); `Store` (HTTP) and the
+//! imports name their project.
+
+mod import;
+pub mod overlap;
+mod state;
+pub mod time;
+mod tools_impl;
+
+pub use import::EventImport;
+
+use crate::db;
+use crate::event::Event;
+use crate::model::{CheckItem, Level, Stage, Task};
+use crate::tools::{Claim, TaskView, ToolError};
+use anyhow::Context;
+use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+
+pub struct SqliteStore {
+    conn: Mutex<Connection>,
+    project: Option<String>,
+    session: Option<String>,
+}
+
+impl SqliteStore {
+    /// Wraps an open connection that already has the schema (`db::open`).
+    pub fn new(conn: Connection) -> Self {
+        SqliteStore {
+            conn: Mutex::new(conn),
+            project: None,
+            session: None,
+        }
+    }
+
+    /// Opens (creating if needed) the database at `path`; see [`db::open`].
+    pub fn open(path: &Path) -> anyhow::Result<Self> {
+        Ok(Self::new(db::open(path)?))
+    }
+
+    /// A private in-memory database, for tests.
+    pub fn open_in_memory() -> anyhow::Result<Self> {
+        Ok(Self::new(db::open_in_memory()?))
+    }
+
+    /// Binds the tools to a project (`project.name` in `hive.toml`). Without one, or until the
+    /// project is registered, every tool fails with `NoProject`.
+    pub fn with_project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+
+    /// The Claude Code session this store serves: recorded on claims, agents and events.
+    pub fn with_session(mut self, session: impl Into<String>) -> Self {
+        self.session = Some(session.into());
+        self
+    }
+
+    pub fn project_name(&self) -> Option<&str> {
+        self.project.as_deref()
+    }
+
+    /// Adds or updates a project: its main checkout and `hive.toml` text.
+    pub fn register_project(&self, name: &str, root: &str, config: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(!name.trim().is_empty(), "project name is empty");
+        self.lock().execute(
+            "INSERT INTO projects (name, root, config, updated_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(name) DO UPDATE SET root = ?2, config = ?3, updated_at = ?4",
+            params![name, root, config, time::now()],
+        )?;
+        Ok(())
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Connection> {
+        // A panic while holding the lock leaves no half-done transaction (it rolls back on drop).
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+fn storage(e: impl std::fmt::Display) -> ToolError {
+    ToolError::Storage(e.to_string())
+}
+
+fn project_exists(conn: &Connection, project: &str) -> rusqlite::Result<bool> {
+    conn.query_row("SELECT 1 FROM projects WHERE name = ?1", [project], |_| {
+        Ok(())
+    })
+    .optional()
+    .map(|r| r.is_some())
+}
+
+/// A `tasks` row.
+#[derive(Debug, Clone)]
+pub(crate) struct TaskRow {
+    /// `owner` is filled from the open assignment.
+    pub task: Task,
+    pub blocked_from: Option<Stage>,
+    pub blocked_reason: Option<String>,
+    pub stage_since: String,
+}
+
+/// `T12` → 12, for board order. Other ids sort after, by text.
+fn board_key(id: &str) -> (u64, String) {
+    let n = id
+        .strip_prefix('T')
+        .and_then(|d| d.parse().ok())
+        .unwrap_or(u64::MAX);
+    (n, id.to_string())
+}
+
+fn json_list<T: serde::de::DeserializeOwned>(text: String) -> rusqlite::Result<Vec<T>> {
+    serde_json::from_str(&text).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, e.into())
+    })
+}
+
+fn parse_name<T: std::str::FromStr>(text: String) -> rusqlite::Result<T>
+where
+    T::Err: std::error::Error + Send + Sync + 'static,
+{
+    text.parse().map_err(|e: T::Err| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, e.into())
+    })
+}
+
+/// Every task of a project in board order, with `owner` from open assignments.
+pub(crate) fn load_tasks(conn: &Connection, project: &str) -> rusqlite::Result<Vec<TaskRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, title, stage, depends, files, spec, done_when, blocked_from, blocked_reason, stage_since
+         FROM tasks WHERE project = ?1",
+    )?;
+    let mut rows = stmt
+        .query_map([project], |r| {
+            let blocked_from: Option<String> = r.get(7)?;
+            Ok(TaskRow {
+                task: Task {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    stage: parse_name(r.get(2)?)?,
+                    depends: json_list(r.get(3)?)?,
+                    owner: None,
+                    files: json_list(r.get(4)?)?,
+                    spec: r.get(5)?,
+                    done_when: json_list::<CheckItem>(r.get(6)?)?,
+                },
+                blocked_from: blocked_from.map(parse_name).transpose()?,
+                blocked_reason: r.get(8)?,
+                stage_since: r.get(9)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.sort_by_key(|r| board_key(&r.task.id));
+    let claims = open_claims(conn, project)?;
+    for r in &mut rows {
+        r.task.owner = claims.get(&r.task.id).map(|c| c.branch.clone());
+    }
+    Ok(rows)
+}
+
+/// Open assignments by task id.
+pub(crate) fn open_claims(
+    conn: &Connection,
+    project: &str,
+) -> rusqlite::Result<HashMap<String, Claim>> {
+    let mut stmt = conn.prepare(
+        "SELECT a.task, g.role, g.level, a.branch, a.session, a.started_at
+         FROM assignments a JOIN agents g ON g.id = a.agent
+         WHERE a.project = ?1 AND a.ended_at IS NULL",
+    )?;
+    stmt.query_map([project], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            Claim {
+                agent: r.get(1)?,
+                level: parse_name::<Level>(r.get(2)?)?,
+                branch: r.get(3)?,
+                session: r.get(4)?,
+                since: r.get(5)?,
+            },
+        ))
+    })?
+    .collect()
+}
+
+/// Stages whose work is in a worktree right now: `next_ready`'s overlap check looks at these.
+pub(crate) const IN_PROGRESS: [Stage; 3] = [Stage::Building, Stage::Verifying, Stage::Review];
+
+/// `a` depends on `b`, directly or through other tasks.
+fn depends_on(a: &str, b: &str, by_id: &HashMap<&str, &TaskRow>) -> bool {
+    let mut seen = HashSet::new();
+    let mut stack = vec![a];
+    while let Some(t) = stack.pop() {
+        if !seen.insert(t) {
+            continue;
+        }
+        if let Some(row) = by_id.get(t) {
+            for d in &row.task.depends {
+                if d == b {
+                    return true;
+                }
+                stack.push(d);
+            }
+        }
+    }
+    false
+}
+
+/// Dependencies of `row` that are not `done` (missing ones count as not done).
+pub(crate) fn waiting_on(row: &TaskRow, rows: &[TaskRow]) -> Vec<String> {
+    row.task
+        .depends
+        .iter()
+        .filter(|d| {
+            !rows
+                .iter()
+                .any(|o| &o.task.id == *d && o.task.stage == Stage::Done)
+        })
+        .cloned()
+        .collect()
+}
+
+/// Tasks in progress whose files overlap `row`'s, among those that could run alongside it
+/// (neither depends on the other: docs/board-format.md#rules).
+pub(crate) fn overlapping(row: &TaskRow, rows: &[TaskRow]) -> Vec<String> {
+    let by_id: HashMap<&str, &TaskRow> = rows.iter().map(|r| (r.task.id.as_str(), r)).collect();
+    rows.iter()
+        .filter(|o| o.task.id != row.task.id && IN_PROGRESS.contains(&o.task.stage))
+        .filter(|o| {
+            !depends_on(&row.task.id, &o.task.id, &by_id)
+                && !depends_on(&o.task.id, &row.task.id, &by_id)
+        })
+        .filter(|o| overlap::lists_overlap(&row.task.files, &o.task.files))
+        .map(|o| o.task.id.clone())
+        .collect()
+}
+
+fn is_ready(row: &TaskRow, rows: &[TaskRow]) -> bool {
+    row.task.stage == Stage::Planned
+        && waiting_on(row, rows).is_empty()
+        && overlapping(row, rows).is_empty()
+}
+
+/// Every task of a project as `TaskView`s, board order.
+pub(crate) fn task_views(conn: &Connection, project: &str) -> rusqlite::Result<Vec<TaskView>> {
+    let rows = load_tasks(conn, project)?;
+    let mut claims = open_claims(conn, project)?;
+    Ok(rows
+        .iter()
+        .map(|r| TaskView {
+            task: r.task.clone(),
+            ready: is_ready(r, &rows),
+            claim: claims.remove(&r.task.id),
+            stage_since: r.stage_since.clone(),
+            blocked_reason: r.blocked_reason.clone(),
+        })
+        .collect())
+}
+
+pub(crate) fn task_view(
+    conn: &Connection,
+    project: &str,
+    id: &str,
+) -> rusqlite::Result<Option<TaskView>> {
+    Ok(task_views(conn, project)?
+        .into_iter()
+        .find(|v| v.task.id == id))
+}
+
+/// Stores an event (its `id` is ignored) and returns the new id.
+pub(crate) fn insert_event(conn: &Connection, e: &Event) -> rusqlite::Result<i64> {
+    let data = if e.data.is_null() {
+        "{}".to_string()
+    } else {
+        e.data.to_string()
+    };
+    conn.execute(
+        "INSERT INTO events (ts, project, kind, task, agent, level, session, branch, data)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            e.ts,
+            e.project,
+            e.kind.as_str(),
+            e.task,
+            e.agent,
+            e.level.map(Level::as_str),
+            e.session,
+            e.branch,
+            data
+        ],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+pub(crate) const EVENT_COLUMNS: &str =
+    "id, ts, project, kind, task, agent, level, session, branch, data";
+
+pub(crate) fn event_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Event> {
+    let level: Option<String> = r.get(6)?;
+    let data: String = r.get(9)?;
+    Ok(Event {
+        id: Some(r.get(0)?),
+        ts: r.get(1)?,
+        project: r.get(2)?,
+        kind: parse_name(r.get(3)?)?,
+        task: r.get(4)?,
+        agent: r.get(5)?,
+        level: level.map(parse_name).transpose()?,
+        session: r.get(7)?,
+        branch: r.get(8)?,
+        data: serde_json::from_str(&data).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(9, rusqlite::types::Type::Text, e.into())
+        })?,
+    })
+}
+
+/// Reads a file, naming it in the error.
+fn read(path: &Path) -> anyhow::Result<String> {
+    std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))
+}
