@@ -263,3 +263,30 @@ fn events_jsonl_imports_once_and_reports_bad_lines() {
     assert!(s.project("kiln").unwrap().unwrap().agents.is_empty());
     assert!(path.exists(), "the file is left alone");
 }
+
+/// A hook gave up on hived (slow) and wrote the event to the file, but hived stored it anyway:
+/// the import must not store it twice, whatever the field or key order in the line.
+#[test]
+fn events_jsonl_skips_events_hived_already_accepted() {
+    let dir = TempDir::new();
+    let path = dir.0.join("events.jsonl");
+    let posted = r#"{"ts":"2026-12-20T15:38:01Z","project":"kiln","kind":"gate.run","task":"T3","session":"s1","branch":"t3","data":{"result":"fail","attempt":2,"max":3,"seconds":7}}"#;
+    let s = store();
+    s.append_event(&serde_json::from_str(posted).unwrap())
+        .unwrap();
+    // The same event as the file fallback wrote it: other field and key order.
+    let same = r#"{"kind":"gate.run","project":"kiln","ts":"2026-12-20T15:38:01Z","branch":"t3","session":"s1","task":"T3","data":{"seconds":7,"max":3,"attempt":2,"result":"fail"}}"#;
+    // A different event in the same second (next attempt) is kept.
+    let next = r#"{"ts":"2026-12-20T15:38:01Z","project":"kiln","kind":"gate.run","task":"T3","session":"s1","branch":"t3","data":{"result":"fail","attempt":3,"max":3,"seconds":7}}"#;
+    std::fs::write(&path, format!("{same}\n{next}\n")).unwrap();
+    let r = s.import_events_file(&path).unwrap();
+    assert_eq!((r.imported, r.duplicates), (1, 1), "{r:?}");
+    assert!(r.rejected.is_empty());
+    let attempts: Vec<_> = s
+        .events_after("kiln", 0, 10)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.data["attempt"].clone())
+        .collect();
+    assert_eq!(attempts, [2, 3]);
+}
