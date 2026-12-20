@@ -31,6 +31,12 @@
 - **Builds** with `/hive:build T<n>`. In a linked worktree, `build` reports stage changes instead of editing the board.
 - **Report** at the end: task id, branch and head commit; each done-when item with how it was met; gate result; manual-check steps written for a person; anything left open; friction with hive.
 
+## Session lifecycle
+- **Names:** every session is named `{Project} : {CurrentTask}`, spaces around the colon: `Hive : H1 Storage`, `Kiln : T3 Hotkeys`. A role session uses its role as the task: `Hive : Lead`, `Kiln : Organiser`. When a session's task changes, rename it to match.
+- **Role sessions** (lead, organiser) are long-lived and kept.
+- **Child sessions** are one task each: a fresh context in its own worktree and branch, started from the task's brief.
+- **After the merge** the organiser archives the child session. It never clears and reuses it: the worktree and branch belong to that task, and a fresh context per task is the point.
+
 ## Gates across sessions
 The [gate](hooks.md) already judges only its own session's work: each worktree has its own git dir (so the `hive-agents-running` marker and `.git/hive-hooks/` are per worktree), the retry counter is per session, and `git status` sees only that worktree's files. The organiser's own gate runs on main, so it re-checks every merge. To confirm in the first real run: no child's gate ever reports another child's files.
 
