@@ -2,7 +2,7 @@
 
 [← plan](../PLAN.md)
 
-One entry per failure that changed hive. Newest first.
+One entry per failure that changed hive, or that the person agreed should change it (those say "nothing yet. Proposed:" until a task acts on them). Newest first.
 
 ## Template
 ```
@@ -15,29 +15,29 @@ One entry per failure that changed hive. Newest first.
 <!-- entries below -->
 
 ### 2026-12-20: kiln M2: tasks merged after review fixes with no second review
-- What happened: kiln's T5 and T7 were sent back from review at 18:03 (T5 with 7 mediums; T7 with 2 highs, 6 mediums and 8 failing tester tests). After the fixes each went review → needs-you (merge) in 0–4 s; no reviewer or tester ran after 18:03. ([retro](retros/kiln-m2.md))
+- What happened: kiln's T5 and T7 were sent back from review at 18:03 (T5 with 7 mediums; T7 with 2 highs, 6 mediums and 8 failing tester tests). After the fixes each passed the gate and went review → needs-you (merge) in 0–4 s; no reviewer or tester ran after 18:03. T2 and T3 merged 2–3 min after their findings (1 high, 6 mediums between them) with no re-review. ([retro](retros/kiln-m2.md))
 - Why: a send-back returns to `building`, and nothing requires a new review pass before the merge.
 - What changed in hive: nothing yet. Proposed: [review](../skills/review/SKILL.md) and [stages](stages.md) require a fresh reviewer and tester pass after a send-back; [merge](../skills/merge/SKILL.md) refuses while the latest review has an open high or medium finding.
 
-### 2026-12-20: kiln M2: review and implementer agents died silently
-- What happened: T5, T7 and T9 sat in `review` 1h 15m–1h 18m with no events from 16:49 to 18:01; the implementers for T6, T8 and T10 never stopped after the sessions ended at 18:10, and T9's tester never reported. Same cause as kiln's open Q10. ([retro](retros/kiln-m2.md))
-- Why: an `agent.start` with no `agent.stop` is never treated as a death, and a session that ends or resumes leaves the gate's marker set.
-- What changed in hive: nothing yet. Proposed: hived records `agent.died` (a new numbered migration in `hived/migrations/`) for open agents on `session.end` or resume, shown by [status](../skills/status/SKILL.md) and [organise](../skills/organise/SKILL.md) report; [review](../skills/review/SKILL.md) writes the marker with a timestamp and the agent ids.
+### 2026-12-20: kiln M2: sessions closed mid-review, and one agent was lost
+- What happened: all six kiln sessions closed at 16:49:56. T5, T7 and T9's sessions resumed at 18:01 and their reviewers and testers then finished, so about 71 min of their 1h 15m–1h 18m in `review` was closed sessions; T6, T8 and T10's `building` time likewise includes 18:10–19:27. One agent was lost: T9's tester (started 16:46:59) never reported, and T9 went to merge without its result. Kiln's open Q10 is about this. ([retro](retros/kiln-m2.md))
+- Why: stage time is wall-clock time whether or not a session is open, and after a resume nothing checks that every agent a skill started has reported back.
+- What changed in hive: nothing yet. Proposed: show time with no open session apart from stage time ([status](../skills/status/SKILL.md), [organise](../skills/organise/SKILL.md) report, [stats.jq](../skills/retro/stats.jq)); [review](../skills/review/SKILL.md) records the agent ids it started, and after a resume re-runs any that never reported before moving the task. An agent counts as lost only if no stop follows its session's resume, not on `session.end`: most agents carry on after one.
 
 ### 2026-12-20: kiln M2: new tasks claimed on another task's branch
-- What happened: 4 of 11 claims ran on the previous task's branch: T12 on T11's, T8 on T7's, T10 on T9's, T6 on T5's. T6, T8 and T10 never passed a gate; T12 went done on T11's branch. ([retro](retros/kiln-m2.md))
+- What happened: 4 of 11 claims ran on the previous task's branch: T12 on T11's, T8 on T7's, T10 on T9's, T6 on T5's. T6 and T8 never passed a gate; T12 went done on T11's branch. ([retro](retros/kiln-m2.md))
 - Why: Q4 made `/hive:build` create a branch only when the session is on main; a session that finished a task keeps its branch for the next claim.
 - What changed in hive: nothing yet. Proposed: [build](../skills/build/SKILL.md) checks before claiming that the branch is this task's (or makes one) and stops if it holds another task's commits.
 
 ### 2026-12-20: kiln M2: gate runs not attributed to tasks
-- What happened: 39 of 50 `gate.run` events have no task and branch `main`, including every run from a `claude/*` worktree, so per-task gate counts can't be trusted. 2 of 13 implementer stops (16:52:38, 17:54:34) had no gate run within 90 s. ([retro](retros/kiln-m2.md))
-- Why: the gate takes its branch from the main checkout rather than the worktree the hook runs in, or the branch-to-task mapping doesn't match `claude/t<n>-…`; the events can't tell which.
-- What changed in hive: nothing yet. Proposed: [gate.sh](../scripts/gate.sh) and [lib.sh](../scripts/lib.sh) resolve the branch from the hook's worktree and map it to the task, with a test that a gate in a `claude/t5-*` worktree records T5. Follows the SubagentStop lesson below.
+- What happened: 39 of 50 `gate.run` events have no task: 38 record branch `main`, including every run from a `claude/*` worktree, and 1 is on `t3-hotkeys-config`. 10 tasks show no gate runs, so per-task gate counts can't be trusted. 2 of 13 implementer stops (16:52:38, 17:54:34) had no gate run within 90 s. ([retro](retros/kiln-m2.md))
+- Why: `hive_event` in [events.sh](../scripts/events.sh) takes the branch from `$PROJECT_DIR` (the main checkout, not the hook's worktree), and maps branch to task through the `owner:` lines of `.hive/board.md`, which failed even for `t3-hotkeys-config`.
+- What changed in hive: nothing yet. Proposed: [events.sh](../scripts/events.sh) takes the branch from the hook input's `cwd` and maps it to the task through hived's claim branch, with a test that a gate in a `claude/t5-*` worktree records T5. Follows the SubagentStop lesson below.
 
 ### 2026-12-20: kiln M2: the retro counted merges as waiting on you
-- What happened: kiln's needs-you total of 18m 04s included 5m 04s of `merge` waits, which are the organiser's time, not the person's; T2's wait begun before the window wasn't counted. ([retro](retros/kiln-m2.md))
-- Why: [stats.jq](../skills/retro/stats.jq) groups every needs-you reason as a wait on the person.
-- What changed in hive: nothing yet. Proposed: [stats.jq](../skills/retro/stats.jq) reports `merge` as organiser time and "waiting on you" as manual-check, answer and gate-exhausted only; [retro](../skills/retro/SKILL.md) says waits begun before the start aren't counted.
+- What happened: kiln's 19m 37s in needs-you included 5m 21s of `merge` waits, which are the organiser's time, not the person's; T2's wait begun before the window wasn't counted, and summing the stats' per-wait minutes gave 18m 04s. ([retro](retros/kiln-m2.md))
+- Why: [stats.jq](../skills/retro/stats.jq) groups every needs-you reason as a wait on the person and gives only rounded per-wait times, no totals.
+- What changed in hive: nothing yet. Proposed: [stats.jq](../skills/retro/stats.jq) reports `merge` as organiser time, "waiting on you" as manual-check, answer and gate-exhausted only, with exact totals per reason; [retro](../skills/retro/SKILL.md) says waits begun before the start aren't counted.
 
 ### 2026-12-20: the implementer was never gated, and /hive:build had Q7's problem too
 - What happened: kiln's Q8 pointed out that `/hive:build` runs the implementer in the background, so the main session's stop judged half-written code, as in Q7. Looking into it showed a bigger gap: a subagent finishing fires `SubagentStop`, not `Stop`, and hive only hooked `Stop`. So the implementer, the agent the gate exists for, was never gated.
