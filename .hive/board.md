@@ -85,10 +85,10 @@ hive building itself. The organiser is the main `Organiser` session; children ru
 - files: skills/**, agents/**, docs/components/handover.md, docs/components/organiser.md, hived/assets/dashboard.js, mod/hive-panel/hooks/**
 - spec: docs/components/dashboard.md
 - done-when:
-  - [ ] A written rule (in `docs/components/organiser.md` and every skill or agent that calls `ask` or moves a task to `needs-you`): one decision per prompt; the options are in the prompt itself, one line each; never "read file X to decide"; yes/no or pick-one where possible; say what happens on each answer
-  - [ ] `ask` callers pass the short options in `context` and the dashboard and panel show them as buttons, with a free-text answer still possible
-  - [ ] Manual checks are written as numbered steps with what you should see, shown in full on the card
-  - [ ] After Approve merge, the card shows "Approved: the organiser merges it next" and hides Send back
+  - [x] A written rule (in `docs/components/organiser.md` and every skill or agent that calls `ask` or moves a task to `needs-you`): one decision per prompt; the options are in the prompt itself, one line each; never "read file X to decide"; yes/no or pick-one where possible; say what happens on each answer
+  - [x] `ask` callers pass the short options in `context` and the dashboard and panel show them as buttons, with a free-text answer still possible
+  - [x] Manual checks are written as numbered steps with what you should see, shown in full on the card
+  - [x] After Approve merge, the card shows "Approved: the organiser merges it next" and hides Send back
   - [ ] Fix the dashboard bug seen five times on 2026-12-20 (T1, T2, T3, T4, T6): each Approve merge was followed 1–4 s later by a Send back with reason "approved", and the approval's note was empty. A test reproduces it first (approve with a typed note, then check no move was sent)
 
 ## T8: hived skips scratch projects too
@@ -103,13 +103,13 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [ ] Manual check: start a session in a scratch project; it doesn't appear on the live dashboard
 
 ## T9: List plans waiting for approval in the needs-you queue
-- status: review
+- status: done
 - depends: none
-- owner: claude/t9-plans-in-needs-you-775a6c
+- owner: none
 - files: hived/src/store/state.rs, hived/src/model.rs, hived/tests/store_plan_approval.rs, hived/tests/board_spec_stage.rs
 - spec: docs/settings.md
 - done-when:
-  - [x] With `approve_plans = "yes"`, hived's needs-you list has one `plan` item naming the `spec` tasks, so the dashboard and panel show it
+  - [x] With `approve_plans = "yes"`, hived's needs-you list has one `decision` item per `spec` task ("plan to approve"), so the dashboard and panel show it
   - [x] T3's saved tests (`t3-store_plan_approval.rs`, `t3-board_spec_stage.rs` in the shared notes folder) are added and pass
 
 ## T10: Reconnect when the live stream goes quiet
@@ -171,3 +171,24 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [ ] A paused state per project (a Pause / Resume button on the dashboard and in the panel, and `/hive:pause`, `/hive:resume`) that the Stop and SubagentStop gates honour: while paused they skip `on_stop` and let the session stop
   - [ ] While paused, `/hive:organise` starts nothing and `/hive:build` refuses to start, each saying why
   - [ ] A test pauses a scratch project and sees the gate skip with exit 0
+
+## T15: Questions about a spec task don't strand its plan
+- status: planned
+- depends: none
+- owner: none
+- files: hived/src/store/tools_impl.rs, hived/tests/store_plan_approval_edges.rs
+- spec: docs/components/stages.md
+- done-when:
+  - [ ] `ask()` with a `task` in `spec` records the question but leaves the task in `spec`, so it can still move to `planned`
+  - [ ] The two `#[ignore]`d tests in `hived/tests/store_plan_approval_edges.rs` are un-ignored and pass
+  - [ ] `roundup`'s `next_step` puts tasks ready to start ahead of plans waiting for approval
+
+## T16: Scratch sessions get a clear "scratch project" error
+- status: planned
+- depends: none
+- owner: none
+- files: hived/src/mcp/mod.rs, hived/src/tools.rs, hived/tests/**
+- spec: docs/events.md
+- done-when:
+  - [ ] In a scratch project on the live database, hive's tools say "this is a scratch project, so hive is off; set HIVE_DB to use a test database", not "no hive.toml"
+  - [ ] A test checks the message
