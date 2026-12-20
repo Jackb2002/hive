@@ -54,3 +54,8 @@ All bodies JSON. Errors `{"error": "<message>"}`: `400` bad input or bad move, `
 R0, W1, W2, W4, W5 and W6 run in parallel; W3 starts after R0. Shared files: `store/mod.rs` and `db.rs` are W1's (W6 asks for the one line its migration needs); `model.rs` is W6's (W1 asks for `TaskView.approved` if it lives there). Nobody edits `Cargo.toml`/`Cargo.lock` without asking. The organiser owns the other docs and merges W1, W6, then the rest.
 
 **Live system:** kiln runs on hived throughout. Tests use `HIVE_DB`, `HIVE_PORT` and temp folders; never `~/.hive`, port 7473 or the kiln folder; no `cargo build --release` or `cargo install`.
+
+## Status
+R0, W1, W2, W4, W5 and W6 are merged on `main` (135 tests). Fixed at merge: migrations ordered `0003` then `0004`; the token side file is unique per call (a race W1's own test caught); `demo.js` is served; `/hive:review` always hands clean tasks to `needs-you` (merge) so `/hive:merge` never misses one; `/hive:build` without hived reports instead of editing the board in a worktree. Desktop-app research: [desktop-app](research/desktop-app.md). Next: W3, from R0's plan.
+
+Open, from the sessions: `TaskView` has no needs-you reason (the organiser reads it from the project's `needs_you` items); `approve_plans` isn't enforced; nothing real has run yet with roles, `/hive:organise` or `/hive:merge`.

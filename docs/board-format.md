@@ -31,6 +31,7 @@ File: `.hive/board.md` in the project root. Written by the planner; read by ever
 | `status` | A [stage](stages.md): `planned` · `building` · `verifying` · `review` · `needs-you` · `done` · `blocked` |
 | `depends` | `none`, or task ids separated by commas (`T1, T2`) |
 | `owner` | `none`, or the branch name working on it |
+| `role` | Optional: `product` · `architect` · `designer` · `developer` · `tester` · `reviewer` · `analyst` · `writer` ([roles](roles.md)). Left out means `developer`; an unknown role is an error |
 | `files` | glob patterns of files this task may touch. Tasks that could be ready at the same time must not overlap (see rules) |
 | `spec` | link to the doc section describing the work |
 | `done-when` | checklist that can be checked objectively; the gates cover tests and lint on top. An item starting with `Manual check:` needs a person: see [manual items](#manual-items) |

@@ -8,12 +8,12 @@ Each project tailors hive to its workflow in `hive.toml`. The settings screen (v
 |---|---|---|---|
 | Checks | Format, lint and test commands; retries before the gate gives up | `[checks]` | works now |
 | Serial files | Files only one task at a time may change | `project.serial_files` | works now |
-| Roles in use | Switch [roles](roles.md) on or off, e.g. no Designer for a CLI | `[roles] enabled` | v0.7 |
-| Level per role | Lead, Senior or Junior for each role | `[roles] <role> = "<level>"` | v0.7 |
-| Stages | Skip the design step; require your approval of plans | `[workflow]` | v0.7 |
-| When to involve you | Every merge, only failures, or manual checks only. With `failures` or `manual-checks`, a clean review goes straight to `done` | `[workflow] needs_you` | v0.6 |
-| Parallel limit | How many task sessions run at once | `[organiser] max_children` | v0.6 |
-| Session housekeeping | Naming format, archive after merge | `[organiser]` | v0.6 |
+| Roles in use | Switch [roles](roles.md) on or off, e.g. no Designer for a CLI | `[roles] enabled` | works (v2) |
+| Level per role | Lead, Senior or Junior for each role | `[roles] <role> = "<level>"` | works (v2) |
+| Stages | Skip the design step; require your approval of plans | `[workflow]` | works (v2) |
+| When to involve you | Every merge, only failures, or manual checks only. With `failures` or `manual-checks`, `/hive:merge` merges clean reviews without waiting for your approval | `[workflow] needs_you` | works (v2) |
+| Parallel limit | How many task sessions run at once | `[organiser] max_children` | works (v2) |
+| Session housekeeping | Naming format, archive after merge | `[organiser]` | works (v2) |
 
 ## Presets
 Starter `hive.toml` files in `templates/presets/`; pick one, then adjust.
@@ -24,4 +24,4 @@ Starter `hive.toml` files in `templates/presets/`; pick one, then adjust.
 | [Careful](../templates/presets/careful.toml) | Shared or long-lived code | Every role except Designer; you approve plans and every merge; 2 in parallel |
 | [UI-heavy](../templates/presets/ui-heavy.toml) | Apps like kiln | Designer on, design review on UI tasks, manual checks on; 3 in parallel |
 
-Settings marked v0.6 or v0.7 are documented here first so presets and the settings screen agree; hive ignores them until that version ships.
+All of these can be edited on the dashboard's settings screen (v2), which also applies presets. `approve_plans` is read by the settings screen but nothing enforces it yet.

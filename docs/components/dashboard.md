@@ -44,5 +44,5 @@ Everything else should flow without you. Time spent in this lane is the main mea
 ## Built with
 Plain HTML and a small script served by hived; live updates from `/api/projects/{p}/stream`. No build step, so agents can change it easily.
 
-## Read-only at first
-v1 only shows. Buttons (approve, answer, release a task) come in v2, through the same routes the MCP tools use.
+## Actions (v2)
+On needs-you items, cards and the task panel: tick a manual check, answer a question, approve a merge (with a note), send a task back to building, release a claim. Each sends the token from the page ([v2 contract](../v2-plan.md#safety-for-write-routes)); errors show hived's own text. A settings screen (`#/p/<project>/settings`) edits `hive.toml` with presets. `?demo` fakes the write routes in the page for trying the UI without a real project.

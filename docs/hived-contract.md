@@ -7,7 +7,7 @@ The interfaces of [hived](components/hived.md) that v1's build tasks code agains
 ## Code layout
 | File | Holds |
 |---|---|
-| `hived/migrations/0001_init.sql` | The SQLite schema |
+| `hived/migrations/0001_init.sql` | The SQLite schema; later migrations: `0002` `task.tick`, `0003` `merge.approved` and `settings.changed`, `0004` `tasks.role` |
 | `hived/src/db.rs` | Opening `~/.hive/hive.db` (or `$HIVE_DB`), WAL, running migrations |
 | `hived/src/model.rs` | `Stage`, `Level`, `Task`, `CheckItem`, `Question`; the stage-move table |
 | `hived/src/event.rs` | `Event`, `EventKind`, typed `data` per kind, `Event::validate` |
