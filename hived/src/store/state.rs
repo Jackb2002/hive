@@ -63,6 +63,17 @@ pub(crate) fn needs_you(
             since: v.stage_since.clone(),
         });
     }
+    if approve_plans(conn, project) {
+        for v in views.iter().filter(|v| v.task.stage == Stage::Spec) {
+            items.push(NeedsYouItem {
+                reason: NeedsYouReason::Decision,
+                task: Some(v.task.id.clone()),
+                question: None,
+                detail: "plan to approve: move it to planned to start it".into(),
+                since: v.stage_since.clone(),
+            });
+        }
+    }
     for q in open_questions
         .iter()
         .filter(|q| !shown.contains(&q.id.as_str()))
@@ -77,6 +88,23 @@ pub(crate) fn needs_you(
     }
     items.sort_by(|a, b| a.since.cmp(&b.since));
     Ok(items)
+}
+
+/// Whether the project's `hive.toml` has `[workflow] approve_plans = "yes"`.
+fn approve_plans(conn: &Connection, project: &str) -> bool {
+    let root: Option<String> = conn
+        .query_row(
+            "SELECT root FROM projects WHERE name = ?1",
+            [project],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    let Some(root) = root else { return false };
+    crate::settings::load(&crate::settings::file(std::path::Path::new(&root)))
+        .map(|s| s.values.get("workflow.approve_plans").map(String::as_str) == Some("yes"))
+        .unwrap_or(false)
 }
 
 fn default_detail(reason: NeedsYouReason, task: &Task) -> String {
