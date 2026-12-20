@@ -31,12 +31,39 @@ hive_branch_task() {
     $0 ~ "^- owner:[[:space:]]*" b "[[:space:]]*$" { print t; exit }' "$PROJECT_DIR/.hive/board.md"
 }
 
+# hive_is_scratch <dir>: succeeds when <dir> (resolved physically) is under the system temp folder
+# ($TMPDIR, /tmp, /var/folders, /var/tmp, and their /private forms on macOS) or has a path
+# component named `scratchpad`. Compared on path-component boundaries, so /tmpfoo is not scratch.
+hive_is_scratch() {
+  local dir t tmp
+  dir="$(cd "$1" 2>/dev/null && pwd -P)" || dir="$1"
+  dir="${dir%/}/"
+  [[ "$dir" == */scratchpad/* ]] && return 0
+  tmp="${TMPDIR:-}"
+  [ -n "$tmp" ] && tmp="$(cd "$tmp" 2>/dev/null && pwd -P)"
+  for t in "$tmp" /tmp /private/tmp /var/folders /private/var/folders /var/tmp /private/var/tmp; do
+    [ -n "$t" ] && [ "$t" != / ] || continue
+    [[ "$dir" == "${t%/}/"* ]] && return 0
+  done
+  return 1
+}
+
 # hive_post <event-json>: send one event to hived (POST /events on 127.0.0.1, port $HIVE_PORT,
 # default 7473). Succeeds only on a 2xx answer. Never slow: a refused connection fails at once,
 # connecting gives up after 0.25 s and the whole request after 1 s; no retries. ~/.curlrc and
 # proxy settings are ignored, so the request always goes straight to localhost.
+# Scratch projects (see hive_is_scratch) are not sent, so they stay out of the live hived's
+# projects list: hive_post fails and the event goes to the file. Setting HIVE_PORT (non-empty)
+# explicitly overrides that. HIVE_DEFAULT_PORT replaces only the 7473 default (tests use it to
+# aim at a dummy listener); it does not count as setting HIVE_PORT.
 hive_post() {
-  local port="${HIVE_PORT:-7473}" code
+  local port code
+  if [ -z "${HIVE_PORT:-}" ]; then
+    hive_is_scratch "$PROJECT_DIR" && return 1
+    port="${HIVE_DEFAULT_PORT:-7473}"
+  else
+    port="$HIVE_PORT"
+  fi
   [[ "$port" =~ ^[0-9]+$ ]] || return 1
   command -v curl >/dev/null || return 1
   code="$(curl -q -s -o /dev/null -w '%{http_code}' --noproxy '*' \
