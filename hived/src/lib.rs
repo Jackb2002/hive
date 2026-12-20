@@ -6,5 +6,7 @@ pub mod board;
 pub mod db;
 pub mod event;
 pub mod http;
+pub mod mcp;
 pub mod model;
+pub mod store;
 pub mod tools;
