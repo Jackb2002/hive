@@ -7,23 +7,30 @@ The role and its rules: `${CLAUDE_PLUGIN_ROOT}/docs/components/organiser.md`. Ch
 ## Every form starts here
 1. **hived or the files:** check once, as `${CLAUDE_PLUGIN_ROOT}/docs/components/skills.md#hived-or-the-files` says (one `list_tasks`). With hived, also call `roundup` for open questions.
 2. **Where this session is:** the organiser runs in the project's main checkout, on the default branch (`origin/HEAD`, else `main`, else `master`). If `git rev-parse --absolute-git-dir` differs from `git rev-parse --path-format=absolute --git-common-dir` (a linked worktree; the plain forms differ in any subfolder) or the branch isn't the default, say so and stop: children branch from the default branch, and with hived the board mirror pauses while the main checkout is elsewhere. Never `git switch` the main checkout.
-3. **Settings** from `hive.toml`: `project.name`, `project.serial_files`, `[organiser] max_children` (2 if unset), `[organiser] archive_after_merge` (`yes` if unset), `[workflow] needs_you` (`every-merge` if unset).
+3. **Settings** from `hive.toml`: `project.name`, `project.serial_files`, `[organiser] max_children` (2 if unset), `[organiser] archive_after_merge` (`yes` if unset), `[workflow] needs_you` (`every-merge` if unset), `[workflow] approve_plans` (`no` if unset).
 4. **App or terminal:** the app path is used when this session has the Claude desktop app's session tools (`mcp__ccd_session__start_session`, `mcp__ccd_session_mgmt__list_sessions`, `archive_session`, `set_session_title`; they may be deferred: load them with tool search `select:<names>`). Otherwise the terminal path: print what to run and let the person run it.
 5. **Names:** this session is `{Project} : Organiser`, each child `{Project} : T<n> <Title>`, where `{Project}` is `project.name` with a capital first letter and `<Title>` is the task title cut to a few words (`Kiln : T3 Hotkeys`). On the app path, if this session's title isn't `{Project} : Organiser`, rename it with `set_session_title("self", …)` once.
 
-**Children** are the tasks the organiser started and that aren't `done`: a task with a brief at `.hive/briefs/T<n>.md` (written at start), or a claim (hived) / an `owner` (files). A brief with no claim yet is a child that is still starting; count it.
+**Children** are the tasks the organiser started and that aren't `done`: a task with a brief at `.hive/briefs/T<n>.md` (written at start), or a claim (hived) / an `owner` (files). A brief with no claim yet is a child that is still starting; count it. Tasks in `spec` aren't children.
 
 ## `/hive:organise`
 Report, then offer:
-- **Needs you** (one queue, the same list the dashboard shows): tasks in `needs-you` with their reason (unticked `Manual check:` items with the child's steps, `merge`, `gate-exhausted`, a question), and open questions (`roundup`; files: `status: open` in `.hive/questions.md`). With hived, `list_tasks` carries no needs-you reason: infer it (unticked manual items → manual checks; an open question on the task → that question; `approved` true → approved, waiting for `/hive:merge`; else merge), and if that's unclear, read the task's last `needs-you` event from `GET http://127.0.0.1:<port>/api/projects/<project>/events?task=T<n>&kind=needs-you` (port `HIVE_PORT`, else 7473; read only). Order by what it unblocks: merges and answers that release the most `planned` tasks (through `depends`, counted transitively) first, then manual checks, then `about: hive` questions last. One line each, with what to do.
+- **Needs you** (one queue, the same list the dashboard shows): tasks in `needs-you` with their reason (unticked `Manual check:` items with the child's steps, `merge`, `gate-exhausted`, a question), and open questions (`roundup`; files: `status: open` in `.hive/questions.md`). With hived, `list_tasks` carries no needs-you reason: infer it (unticked manual items → manual checks; an open question on the task → that question; `approved` true → approved, waiting for `/hive:merge`; else merge), and if that's unclear, read the task's last `needs-you` event from `GET http://127.0.0.1:<port>/api/projects/<project>/events?task=T<n>&kind=needs-you` (port `HIVE_PORT`, else 7473; read only). If `approve_plans` is `yes` and any tasks are in `spec`, add one line for them all, `plan to approve: T7, T8, T9`: approve here (say yes, or name the ones to approve), or on the dashboard by moving them to Planned. Order by what it unblocks: merges, plan approvals and answers that release the most `planned` tasks (through `depends`, counted transitively; a plan approval counts the tasks it would release plus the `planned` tasks depending on them) first, then manual checks, then `about: hive` questions last. One line each, with what to do.
 - **Children:** each with stage, branch, how long in that stage, and, on the app path, the session's state from `list_sessions` (matched by title). Flag a child whose session is gone or `failed`, and a brief older than 10 minutes with no claim.
 - **Ready to start:** the set the `start` form would pick (rules below), and how many slots are free (`max_children` minus children).
+- If a plan is waiting, ask about it first. On yes, approve it (below), then work out the ready set again.
 - Then ask once whether to start that set. On yes, run the `start` form for it.
+
+**Approving a plan** (only on the person's yes in this session, to all of the `spec` tasks or the ones they name):
+1. With hived: `move_task(id, "planned", "plan approved")` for each. Once the mirror shows them `planned`, commit it alone (`board: plan approved`).
+2. Without hived: set each one's `status: planned` in `.hive/board.md`, run `${CLAUDE_PLUGIN_ROOT}/scripts/event.sh` `task.stage '{"from":"spec","to":"planned"}' <id>` for each, then commit the board alone (`board: plan approved`).
+3. The rest stay `spec` and stay in the queue.
 
 ## `/hive:organise start T3 T5`
 With no ids, use the set from the rules. With ids, check each against the rules and refuse (with the reason) the ones that break them; start the rest.
 
 **Picking** (from `next_ready` with hived, else `planned` tasks whose dependencies are `done`):
+- Never a task in `spec`: it waits for its plan to be approved (refuse it with that reason).
 - Never more children than `max_children`.
 - No two children whose `files` globs could match the same file; compare against every child, including ones still starting (`next_ready` only checks claimed tasks).
 - A task whose `files` could match a `serial_files` path runs with no other child touching serial files. Start those first: they merge first, and later tasks usually depend on them.
@@ -66,7 +73,7 @@ Then show the needs-you queue as in the bare form.
 5. Show what became ready and offer the `start` form for it.
 
 ## Always
-- Start children only when the person asked: by the `start` form, or a yes to the offer. Archive only on the person's yes.
+- Start children only when the person asked: by the `start` form, or a yes to the offer. Archive only on the person's yes. Approve a plan only on the person's yes in this session.
 - One writer per file: never start a child, or edit files here, for a task whose files a running child may touch. If a child is waiting on the person, don't do its work here.
 - A child that messages this session while blocked: answer from the docs if the answer is there; otherwise put the question in the queue (with hived `ask(question, task)` moves its task to `needs-you`).
 - Tool errors are answers (`T5 touches the same files as T2 in progress`): report them and stop, as the shared rule says.
