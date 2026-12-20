@@ -1,0 +1,52 @@
+# hived: the hive server (v1)
+
+[← plan](../../PLAN.md)
+
+**Why:** in v0 each worktree has its own copy of the board and the event log, so parallel sessions can't see each other and there's nothing to show live ([architecture](../architecture.md#the-known-problem-in-v0)).
+
+**What:** one small Rust program per machine, serving every hive project. It replaces the Markdown board as the source of truth, and still writes `.hive/board.md` so people and agents can read it.
+
+```
+ sessions / agents ──MCP (stdio)──┐
+                                  ├──► hived ──► SQLite (~/.hive/hive.db)
+ hooks ──HTTP POST /events────────┘      │
+                                         └──► dashboard  http://127.0.0.1:7473
+                                               (live updates via server-sent events)
+```
+
+## Storage: `~/.hive/hive.db`
+| Table | Holds |
+|---|---|
+| `projects` | name, root path, `hive.toml` snapshot |
+| `tasks` | id, title, [stage](../stages.md), depends, files globs, spec link, done-when |
+| `agents` | role, [level](agents.md), model |
+| `assignments` | task ↔ agent ↔ session ↔ branch/worktree, start and end times |
+| `events` | every [event](../events.md), append-only |
+| `questions` | open and answered questions |
+
+## MCP tools (agents and skills use these)
+| Tool | Does |
+|---|---|
+| `list_tasks(stage?)` | Tasks, optionally filtered by stage |
+| `next_ready()` | Ready tasks whose `files` don't overlap anything in progress |
+| `claim_task(id, agent, level, branch)` | Atomic: fails if already claimed or not ready. Sends `task.claim` |
+| `move_task(id, to, reason?)` | Changes stage, checking the move is allowed by the stages contract |
+| `release_task(id)` | Gives up a claim |
+| `ask(question, task?)` / `answer(id, text)` | Questions; an open question puts its task in `needs-you` |
+| `roundup()` | Status counts, ready tasks, open questions, next step ([roundup](roundup.md)) |
+
+## HTTP (dashboard and hooks)
+| Route | Does |
+|---|---|
+| `GET /` | The [dashboard](dashboard.md) |
+| `POST /events` | Hooks send events here |
+| `GET /api/projects`, `GET /api/projects/{p}` | Current state as JSON |
+| `GET /api/projects/{p}/stream` | Live stream of events (server-sent events) |
+
+Binds to `127.0.0.1` only. No login; it never leaves the machine.
+
+## Crates to try (check versions when starting)
+`tokio`, `axum` (web server and live stream), `rusqlite` or `sqlx` (SQLite), `rmcp` (official Rust MCP SDK), `serde_json`, `globset` (file-overlap checks).
+
+## Starting it
+The plugin's `.mcp.json` starts `hived --mcp` for each session (MCP over stdio). The first copy also starts the web server; later copies find it running and only serve MCP, all sharing the same database.

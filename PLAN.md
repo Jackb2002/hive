@@ -1,0 +1,43 @@
+# hive: master plan
+
+[← index](../README.md)
+
+**What:** a Claude Code plugin that turns a spec into a task board, then has agents build tasks in parallel worktrees, gated by checks you can run (tests, lint) and reviewed by a separate agent. It works with any language; checks are configured per project in `hive.toml`.
+
+**Status:** v0, scaffolded. Nothing tested yet.
+
+## Contents
+
+| Doc | What it covers |
+|---|---|
+| [docs/vision.md](docs/vision.md) | Goals, principles, non-goals |
+| [docs/architecture.md](docs/architecture.md) | How the pieces fit together, and the end-to-end flow |
+| [docs/board-format.md](docs/board-format.md) | **Contract:** the task board file format |
+| [docs/config.md](docs/config.md) | **Contract:** the `hive.toml` format |
+| [docs/components/skills.md](docs/components/skills.md) | `/hive:plan`, `/hive:build`, `/hive:review`, `/hive:status` |
+| [docs/components/agents.md](docs/components/agents.md) | Agents and their levels (Lead, Senior, Junior) |
+| [docs/components/hooks.md](docs/components/hooks.md) | Quality gates: after each edit, and before an agent stops |
+| [docs/components/roundup.md](docs/components/roundup.md) | `/hive:roundup`: a generated summary of where a project stands, plus open questions |
+| [docs/components/handover.md](docs/components/handover.md) | `/hive:handover`: a brief to paste into a new session |
+| [docs/stages.md](docs/stages.md) | **Contract:** the stages every task moves through |
+| [docs/events.md](docs/events.md) | **Contract:** the event format the live dashboard is built from |
+| [docs/components/hived.md](docs/components/hived.md) | v1: `hived`, the Rust server holding the shared board and events |
+| [docs/components/dashboard.md](docs/components/dashboard.md) | v1: live dashboard per project: stages, agents, levels, what needs you |
+| [docs/components/panel-mod.md](docs/components/panel-mod.md) | v2: the dashboard in a panel inside the desktop app |
+| [docs/roadmap.md](docs/roadmap.md) | Milestones v0 → v3 |
+| [docs/rules.md](docs/rules.md) | Rules for developing hive itself |
+| [docs/install.md](docs/install.md) | Loading the plugin locally |
+| [docs/lessons.md](docs/lessons.md) | Log of what went wrong and how hive changed |
+
+## Plugin layout
+
+```
+hive/
+├── .claude-plugin/   plugin.json, marketplace.json
+├── agents/           planner, implementer, reviewer, tester
+├── skills/           plan, build, review, status, roundup, ask, handover
+├── hooks/hooks.json  wires up the gate scripts
+├── scripts/          post-edit.sh, gate.sh
+├── templates/        hive.toml and board starter files
+└── hived/            (v1) Rust server: shared board, events, dashboard
+```

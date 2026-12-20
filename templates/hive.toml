@@ -1,0 +1,10 @@
+# hive config. Format: docs/config.md in the hive plugin.
+[project]
+name = "my-project"
+spec = "PLAN.md"
+serial_files = ""   # e.g. "Cargo.toml, Cargo.lock"
+
+[checks]
+on_edit = ""
+on_stop = ""
+max_stop_retries = 3

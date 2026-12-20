@@ -1,0 +1,19 @@
+# Vision
+
+[← plan](../PLAN.md)
+
+## Goal
+Make multi-agent development in Claude Code repeatable: any project with a spec and a `hive.toml` can be planned, built in parallel and checked the same way each time.
+
+## Principles
+1. **Checks beat opinions.** An agent is done when the gates pass, not when it says so.
+2. **Contracts first.** Shared interfaces are fixed before work is split across agents.
+3. **Isolation.** One task per session, one session per worktree, and each agent starts with a fresh context.
+4. **State in files.** The board, config and lessons live in the repo, where people and agents can read and diff them.
+5. **Works with any language.** hive knows nothing about Rust; `hive.toml` names the commands.
+6. **Small agents.** Each subagent has one job and only the tools it needs.
+
+## Non-goals
+- Replacing human review of merges.
+- Running fully unattended. A person merges branches and makes the decisions.
+- Calling the Claude API directly. hive runs inside Claude Code and uses whatever plan it's logged into.

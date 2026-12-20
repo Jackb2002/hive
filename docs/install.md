@@ -1,0 +1,27 @@
+# Installing hive locally
+
+[← plan](../PLAN.md)
+
+**Installed and checked on 2026-12-20** for the kiln project, scope `local` (written to `kiln/.claude/settings.local.json`, which git ignores).
+
+## What was run (from the kiln folder)
+```bash
+claude plugin marketplace add /Users/jackpersonal/Projects/hive-kiln/hive --scope local
+```
+```bash
+claude plugin install hive@hive-local --scope local
+```
+The desktop app bundles the `claude` program; if it isn't on your PATH, the same commands work in a session as `/plugin marketplace add …` and `/plugin install …`.
+
+## How it loads
+- The plugin is read straight from `hive/`, so edits to it apply when you start a new session. No reinstall needed.
+- Scope `local` means hive is only on in sessions opened on the kiln folder. To use it elsewhere, run the same commands in that folder, or use `--scope user` for everywhere.
+
+## Checks
+```bash
+claude plugin validate /Users/jackpersonal/Projects/hive-kiln/hive
+```
+```bash
+claude plugin details hive@hive-local
+```
+`details` should list 7 skills, 4 agents and 2 hooks.

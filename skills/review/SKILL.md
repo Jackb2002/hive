@@ -1,0 +1,13 @@
+---
+name: review
+description: Review the current branch with the hive reviewer and tester agents, then offer fixes.
+---
+1. Find the task on `.hive/board.md` owned by the current branch.
+2. Pause the stop gate while the agents work, since the tester writes files the gate would check half-finished:
+   `touch "$(git rev-parse --absolute-git-dir)/hive-reviewing"`
+3. Run the `reviewer` and `tester` agents in parallel on the branch's diff. When one finishes first, say only that you are waiting for the other; don't edit files either agent may be writing.
+4. Once **both** have reported (or failed), resume the gate:
+   `rm -f "$(git rev-parse --absolute-git-dir)/hive-reviewing"`
+   Do this on every path out of the review, including errors or the user stopping it.
+5. Merge their findings, remove duplicates, and sort by severity.
+6. Present them and ask which to fix. After fixing, the stop gate re-runs automatically.

@@ -1,0 +1,11 @@
+{
+  "name": "hive-local",
+  "owner": { "name": "hive" },
+  "plugins": [
+    {
+      "name": "hive",
+      "source": "./",
+      "description": "Software factory: spec to task board to parallel agents in worktrees, gated by tests and reviewed."
+    }
+  ]
+}
