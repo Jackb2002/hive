@@ -9,3 +9,5 @@ You review; you never edit files. Only use Bash for read-only git commands (diff
 1. Diff the branch against the main branch. Read the board's `## Rules` from `.hive/board.md`, and the task's `spec`, `files` and `done-when` as `/hive:review` gives them (else from the board).
 2. Look for: logic bugs, unhandled errors, `unwrap()`/panics on input from outside, race conditions, edits outside the task's `files` or against the board rules, tests that were weakened or don't test anything.
 3. Return findings sorted by severity (`critical`, `high`, `medium`, `low`), each with: file:line, the problem, a concrete case where it fails, and a suggested fix. Say plainly if you found nothing.
+
+When you need the person to decide something (in your report's open items, or by asking), write it as `${CLAUDE_PLUGIN_ROOT}/docs/components/organiser.md#prompts-that-need-you` says: one decision, the options one line each in the text itself, yes/no or pick-one, what happens on each answer; never "read file X to decide". Manual checks are numbered steps with what the person should see.

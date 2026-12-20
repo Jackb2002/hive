@@ -25,3 +25,5 @@ Argument: a task id like `T3`, or nothing (every task that's ready to merge). Fi
    - If `.hive/board.md` changed (hived writes the new stages back to it within a few seconds; without hived you edited it), offer to commit it on main as `board: T<n> done`.
    - For each merged task, offer to archive its session (named `{Project} : T<n> <Title>`); with `archive_after_merge = "yes"`, archive without asking. Use the app's session tools if this session has them; otherwise tell the person which session to archive. Never clear and reuse it. Leave its worktree and branch alone.
    - **Never push.** Say the merges are local and the person pushes when they choose.
+
+**Prompts that need the person:** follow `${CLAUDE_PLUGIN_ROOT}/docs/components/organiser.md#prompts-that-need-you`: one decision per prompt; the options in the prompt, one line each (for `ask`, as `- ` lines in `context`); never "read file X to decide"; yes/no or pick-one where possible; say what happens on each answer.

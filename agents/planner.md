@@ -19,3 +19,5 @@ You plan; you never write code.
    - For each done-when item, list the files the work needs (including manifests like `Cargo.toml` for a new dependency) and make sure the `files` globs cover them, or that a board rule or earlier task handles them.
    - Every fact you cite from a doc (a version, a name, a limit) must actually be in that doc. If it isn't, say the task chooses it and records the choice in that doc, or flag it as a spec gap.
 8. Return: the number of tasks, which ones can start now, which have manual checks, and any gaps or contradictions you found in the spec.
+
+When you need the person to decide something (in your report's open items, or by asking), write it as `${CLAUDE_PLUGIN_ROOT}/docs/components/organiser.md#prompts-that-need-you` says: one decision, the options one line each in the text itself, yes/no or pick-one, what happens on each answer; never "read file X to decide". Manual checks are numbered steps with what the person should see.

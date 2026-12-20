@@ -39,10 +39,12 @@ Argument: a task id like `T3`, or nothing. First check whether hived is availabl
    - **After the implementer passes the gate**, run the `designer` agent again to check the built UI against the design. If it reports `high` differences, give them to the implementer once to fix; then check again. Differences still left go in the `done-when` report as findings for `/hive:review`, and a Designer check that couldn't run (no way to open the UI) becomes a `needs-you` item for the user.
 6. **When it finishes with the gate passing:**
    - **With hived, tick** each `done-when` item the agent reports as met: `tick(id, item)`, where `item` is the item's 1-based position in the task's `done_when` from `list_tasks`. (Without hived, only confirmed manual items are ticked, below.)
-   - If any `Manual check:` items are unticked, the task goes to `needs-you`: list each with the agent's instructions and ask the user to check them. Tick each one they confirm (with hived, `tick(id, item)`; without, in `.hive/board.md`); when all are ticked, the task goes to `review`.
+   - If any `Manual check:` items are unticked, the task goes to `needs-you`: list each with the agent's instructions and ask the user to check them, each as numbered steps with what they should see (written in full on the task, as the rule below says). Tick each one they confirm (with hived, `tick(id, item)`; without, in `.hive/board.md`); when all are ticked, the task goes to `review`.
    - Otherwise it goes to `review`.
    - With hived, make each move with `move_task`: first `move_task(id, "verifying", "gate passed")`, then `move_task(id, "needs-you", "manual-check: <n> items")` or `move_task(id, "review")`; after the user ticks every manual item, `move_task(id, "review", "manual checks ticked")`. Without hived, set `status:` on the board.
 
    Show the `done-when` report and suggest `/hive:review` next.
 
    If the agent stops without the gate passing, or the user stops it, say what's left and ask whether to keep the claim. With hived: if retries are used up, `move_task(id, "verifying")` then `move_task(id, "needs-you", "gate-exhausted")`; if the user gives the task up, `release_task(id)`.
+
+**Prompts that need the person:** follow `${CLAUDE_PLUGIN_ROOT}/docs/components/organiser.md#prompts-that-need-you`: one decision per prompt; the options in the prompt, one line each (for `ask`, as `- ` lines in `context`); never "read file X to decide"; yes/no or pick-one where possible; say what happens on each answer.

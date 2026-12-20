@@ -59,6 +59,16 @@ A child counts from when its brief is written (`.hive/briefs/T<n>.md`), not from
 ## Gates across sessions
 The [gate](hooks.md) judges only its own session's work: each worktree has its own git dir (so the `hive-agents-running` marker and `.git/hive-hooks/` are per worktree), the retry counter is per session, and `git status` sees only that worktree's files. `/hive:merge` re-runs the checks on the default branch after each merge. To confirm in the first real run: no child's gate ever reports another child's files.
 
+## Prompts that need you
+Every prompt the person has to answer (an `ask`, a task moved to `needs-you`, a question in a session) follows one rule, so it can be answered on the spot, from the dashboard or panel, without opening anything:
+- **One decision per prompt.** Two decisions are two prompts.
+- **The options are in the prompt itself, one line each.** Never "read file X to decide": put what the person needs to decide in the prompt.
+- **Yes/no or pick-one** wherever possible; free text only when the answer really is open.
+- **Say what happens on each answer** ("Yes: merges T4 next. No: back to building with your reason").
+- **`ask` callers pass the short options in `context`**: one option per line starting with `- ` (for example `- Yes: merge T4 now`). Any other lines of `context` are the link or note, shown as "More". The dashboard and panel show each `- ` line as a button that answers with that text; the free-text box stays for anything else.
+- **Manual checks are numbered steps with what you should see** ("1. Run X. You should see Y."), written in full on the task: the card shows every step.
+- **Approved merges.** After Approve merge the card reads "Approved: the organiser merges it next" and Send back is hidden.
+
 ## Not verified yet
 - The app path end to end: starting, finding and archiving real child sessions wasn't run while kiln was live; it follows the session tools' documented inputs.
 - With hived, the organiser was walked against the [contract](../hived-contract.md#mcp-tools), not run against a live hived.

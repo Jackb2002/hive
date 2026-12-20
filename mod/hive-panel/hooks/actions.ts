@@ -105,8 +105,9 @@ export function inputFor(a: Action): string {
     case 'answer':
       return `ans:${a.question}`
     case 'approve':
-    case 'send-back':
       return `note:${a.task}`
+    case 'send-back':
+      return `back:${a.task}`
     default:
       return ''
   }

@@ -14,3 +14,5 @@ description: Review the current branch with the hive reviewer and tester agents,
    - Blocking findings: `move_task(id, "building", "review")`, and list the blocking findings for the next build.
    - None: `move_task(id, "needs-you", "merge")`, always. A clean task still has to be merged: `/hive:merge` merges it without waiting for your approval when `[workflow] needs_you` is `failures` or `manual-checks`, and moves it to `done` itself.
 7. Present the findings and ask which to fix. After fixing, the stop gate re-runs automatically; a task sent back to `building` goes through `/hive:build`'s moves again.
+
+**Prompts that need the person:** follow `${CLAUDE_PLUGIN_ROOT}/docs/components/organiser.md#prompts-that-need-you`: one decision per prompt; the options in the prompt, one line each (for `ask`, as `- ` lines in `context`); never "read file X to decide"; yes/no or pick-one where possible; say what happens on each answer.

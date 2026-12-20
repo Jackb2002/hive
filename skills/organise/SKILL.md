@@ -58,7 +58,7 @@ For each report:
    - With hived the child has already moved and ticked through the tools. Compare `list_tasks` with the report: if they disagree (a stage the report doesn't claim, an item reported met but not ticked), say so; don't fix it with your own `move_task` or `tick` unless the person says to. Never edit `.hive/board.md` to fix state.
    - Without hived: set `status` (the stage the report gives: `review`, `needs-you`, or back to `building`), tick the reported items in `.hive/board.md`, and commit the board alone.
 3. **Manual checks** go into the needs-you queue with the child's steps, as written for a person. When the person confirms one here, tick it (`tick(id, item)`, or in the board file); once all are ticked, the task moves to `review` (`move_task(id, "review", "manual checks ticked")`).
-4. **Friction with hive** becomes an `about: hive` question, unless the child already asked it (check open questions): `ask(question, about: "hive", context: <link>)` with no `task` (a task on the question would move that task to `needs-you`); without hived, an entry in `.hive/questions.md` with `- about: hive`, as `/hive:ask` writes them.
+4. **Friction with hive** becomes an `about: hive` question, unless the child already asked it (check open questions): `ask(question, about: "hive", context: <options as `- ` lines, then the link>)` with no `task` (a task on the question would move that task to `needs-you`); without hived, an entry in `.hive/questions.md` with `- about: hive`, as `/hive:ask` writes them.
 5. **Left open** items: ask the person whether each becomes a new task (they add it to `.hive/board.md`; with hived it syncs in) or a question.
 
 Then show the needs-you queue as in the bare form.
@@ -78,3 +78,5 @@ Then show the needs-you queue as in the bare form.
 - A child that messages this session while blocked: answer from the docs if the answer is there; otherwise put the question in the queue (with hived `ask(question, task)` moves its task to `needs-you`).
 - Tool errors are answers (`T5 touches the same files as T2 in progress`): report them and stop, as the shared rule says.
 - The organiser doesn't build tasks itself, not even a small serial one: `/hive:build` would switch the main checkout to a task branch. Every task gets a child.
+
+**Prompts that need the person:** follow `${CLAUDE_PLUGIN_ROOT}/docs/components/organiser.md#prompts-that-need-you`: one decision per prompt; the options in the prompt, one line each (for `ask`, as `- ` lines in `context`); never "read file X to decide"; yes/no or pick-one where possible; say what happens on each answer.

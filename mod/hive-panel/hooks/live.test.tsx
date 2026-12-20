@@ -21,7 +21,7 @@ const STATE = {
     { reason: 'answer', task: 'T3', question: 'Q1', detail: 'Q1: which?', since: '' },
     { reason: 'merge', task: 'T4', question: null, detail: 'ready to merge', since: '' },
   ],
-  open_questions: [{ id: 'Q1', text: 'NSStatusItem or MenuBarExtra?', task: 'T3', status: 'open', answer: null, raised_at: '' }],
+  open_questions: [{ id: 'Q1', text: 'NSStatusItem or MenuBarExtra?', task: 'T3', status: 'open', answer: null, raised_at: '', context: 'docs/x.md\n- MenuBarExtra: simpler\n- NSStatusItem: more control' }],
   events: [{ id: 3, ts: '', project: 'kiln', kind: 'task.stage' }],
 }
 
@@ -216,9 +216,13 @@ test('each action calls its route with the token', async ($, on) => {
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   // Send back takes the reason typed in the merge item's input.
-  await ui.input({ key: 'note:T4', text: 'tests are flaky', kind: 'change' })
+  await ui.input({ key: 'back:T4', text: 'tests are flaky', kind: 'change' })
   await ui.press({ key: 'send-back:T4' })
   expect(posts().at(-1)).toEqual({ method: 'POST', url: '/api/projects/kiln/tasks/T4/move', token: 'tok1', body: { to: 'building', reason: 'tests are flaky' } })
+  // A short option from the question's context is a button that answers with its text.
+  expect(await ui.find({ key: 'opt:Q1:MenuBarExtra: simpler' })).toBeTruthy()
+  await ui.press({ key: 'opt:Q1:NSStatusItem: more control' })
+  expect(posts().at(-1)?.body).toEqual({ text: 'NSStatusItem: more control' })
   // Answer from the pane: typed, then the button.
   await ui.input({ key: 'ans:Q1', text: 'MenuBarExtra', kind: 'change' })
   await ui.press({ key: 'answer:Q1' })
@@ -295,4 +299,18 @@ test('a child session in a worktree gets no band and no organiser buttons', asyn
   expect(await pane.find({ key: 'approve:T4' })).toBeTruthy()
   expect(await pane.find({ key: 'org:merge' })).toBeUndefined()
   await pane.unmount()
+})
+
+test('approving with a typed note sends the approval and no move', async ($, on) => {
+  const w = world(on)
+  await start($, w)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const before = w.calls.filter(c => c.method === 'POST').length
+  await ui.input({ key: 'note:T4', text: 'approved', kind: 'change' })
+  await ui.press({ key: 'approve:T4' })
+  for (let i = 0; i < 5; i++) await w.clock.settle()
+  const posts = w.calls.filter(c => c.method === 'POST').slice(before)
+  expect(posts.map(c => c.url)).toEqual(['/api/projects/kiln/tasks/T4/approve'])
+  expect(posts[0].body).toEqual({ note: 'approved' })
+  await ui.unmount()
 })
