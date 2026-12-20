@@ -82,7 +82,6 @@ hive building itself. The organiser is the main `Organiser` session; children ru
 - status: planned
 - depends: none
 - owner: none
-- role: product
 - files: skills/**, agents/**, docs/components/handover.md, docs/components/organiser.md, hived/assets/dashboard.js, mod/hive-panel/hooks/**
 - spec: docs/components/dashboard.md
 - done-when:
