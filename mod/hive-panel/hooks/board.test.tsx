@@ -95,31 +95,30 @@ const PANE = {
   },
 } as const
 
-test('the pane draws lanes and the needs-you box, on every surface', async ($, on) => {
+// The v0 file view is now the offline fallback: seed the files snapshot, live stays offline.
+test('offline, the pane draws board.md lanes and questions, on every surface', async ($, on) => {
   const tasks = parseBoard(BOARD)
-  on('state.get', () => ({
-    value: {
-      value: {
-        shape: 'snapshot-1',
+  on('state.get', (_, e) => {
+    if ((e as { key: string }).key === 'snapshot') {
+      return {
         value: {
-          project: 'kiln',
-          hasBoard: true,
-          tasks,
-          questions: openQuestions(QUESTIONS, 'q.md'),
-          readAt: 1,
+          value: {
+            shape: 'snapshot-1',
+            value: { project: 'kiln', hasBoard: true, tasks, questions: openQuestions(QUESTIONS, 'q.md'), readAt: 1 },
+          },
+          version: 1,
         },
-      },
-      version: 1,
-    },
-  }))
+      }
+    }
+    return { value: { value: null, version: 0 } } as never
+  })
 
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     for (const bodyColumns of [40, 120]) {
       const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns }, surface })
-      expect((await ui.find({ type: 'Text', text: /^Needs you$/ }))?.text).toBe('Needs you')
+      expect((await ui.find({ type: 'Text', text: /read-only/ }))?.text).toBe('hived not running · showing board.md, read-only')
       expect((await ui.find({ type: 'Text', text: /Q2/ }))?.text).toBe('Q2 How many sessions?')
       expect((await ui.find({ type: 'Text', text: /^planned/ }))?.text).toBe('planned · 2')
-      expect((await ui.find({ type: 'Text', text: /2 manual checks/ }))).toBeTruthy()
       await ui.unmount()
     }
   }
@@ -127,6 +126,6 @@ test('the pane draws lanes and the needs-you box, on every surface', async ($, o
 
 test('with no board the pane says how to make one', async $ => {
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect((await ui.find({ type: 'Text', text: /No hive board/ }))?.text).toBe('No hive board here')
+  expect((await ui.find({ type: 'Text', text: /No .hive.board.md/ }))?.text).toBe('No .hive/board.md here either. Run /hive:plan to make one.')
   await ui.unmount()
 })

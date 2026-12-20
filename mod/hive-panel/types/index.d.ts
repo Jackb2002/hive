@@ -1,3 +1,4 @@
+// v0 (files): what board.ts parses out of .hive/board.md and .hive/questions.md.
 export type Task = {
   id: string
   title: string
@@ -17,8 +18,122 @@ export type Snapshot = {
   readAt: number
 }
 
+// v2 (hived): the shapes hived's HTTP API answers (hived/src/http.rs, tools.rs, model.rs).
+export type CheckItem = { text: string; done: boolean; manual: boolean }
+
+export type Claim = {
+  agent: string
+  level: string
+  branch: string
+  session: string | null
+  since: string
+}
+
+export type TaskView = {
+  id: string
+  title: string
+  stage: string
+  depends: string[]
+  owner: string | null
+  files: string[]
+  spec: string
+  done_when: CheckItem[]
+  role?: string | null
+  ready: boolean
+  claim: Claim | null
+  stage_since: string
+  blocked_reason: string | null
+  approved?: boolean
+}
+
+export type HiveQuestion = {
+  id: string
+  text: string
+  task: string | null
+  status: string
+  answer: string | null
+  raised_at: string
+}
+
+export type NeedsYouItem = {
+  reason: string
+  task: string | null
+  question: string | null
+  detail: string
+  since: string
+}
+
+export type HiveEvent = {
+  id?: number
+  ts: string
+  project: string
+  kind: string
+  task?: string
+  agent?: string
+  level?: string
+  data?: unknown
+}
+
+export type ProjectSummary = {
+  name: string
+  root: string
+  needs_you: number
+}
+
+export type ProjectState = {
+  name: string
+  root: string
+  tasks: TaskView[]
+  needs_you: NeedsYouItem[]
+  open_questions: HiveQuestion[]
+}
+
+/** Where the pane's data comes from right now. */
+export type Mode = 'starting' | 'live' | 'polling' | 'offline' | 'no-project'
+
+/** The pane's live value: hived's snapshot of this session's project. */
+export type Live = {
+  mode: Mode
+  /** hived's project name, '' until matched. */
+  project: string
+  state: ProjectState | null
+  /** Last stream event id seen, the `after=` of the next reconnect. */
+  lastEvent: number
+  /** Why it is offline or polling, one line. */
+  note: string
+  /** The project's main checkout folder (for board.md offline). */
+  main: string
+  /** This session is the project's organiser: band, toasts, organiser buttons. */
+  organiser: boolean
+  at: number
+}
+
+/** Which screen the pane shows. */
+export type View = { screen: 'board' } | { screen: 'task'; id: string; events: HiveEvent[] }
+
+/** Actions in flight, by key (`approve:T4`), and the last result line per key. */
+export type Pending = { busy: string[]; result: Record<string, { ok: boolean; text: string }> }
+
+/** Settings this session overrides with /hive-connect. */
+export type Connect = {
+  port: number
+  tokenFile: string
+  /** Pin this session to a hived project by name ('' = match by folder). */
+  project: string
+  /** Band, toasts and organiser buttons: by title/folder (auto), or forced on/off. */
+  organiser: 'auto' | 'on' | 'off'
+}
+
 declare module 'claude-code' {
   interface PluginState {
-    'hive-panel': { snapshot: Shaped<Snapshot> }
+    'hive-panel': {
+      snapshot: Shaped<Snapshot>
+      live: Shaped<Live>
+      view: Shaped<View>
+      pending: Shaped<Pending>
+      drafts: Shaped<Record<string, string>>
+      connect: Shaped<Connect>
+      seen: Shaped<string[]>
+    }
   }
 }
