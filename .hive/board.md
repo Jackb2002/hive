@@ -11,9 +11,9 @@ hive building itself. The organiser is the main `Organiser` session; children ru
 - Only `hived/Cargo.toml` and `hived/Cargo.lock` are serial files; a task that needs a new crate stops at `needs-you`.
 
 ## T1: Give TaskView the reason a task needs you
-- status: building
+- status: done
 - depends: none
-- owner: claude/t1-needs-you-reason-567ec5
+- owner: none
 - files: hived/src/tools.rs, hived/src/store/**, hived/src/mcp/**, hived/tests/store_needs_you*.rs
 - spec: docs/v2-plan.md#status
 - done-when:
@@ -22,9 +22,9 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [x] A test moves a task to `needs-you` with each reason and back out, and checks the field each time
 
 ## T2: Notice a dead live stream sooner
-- status: building
+- status: done
 - depends: none
-- owner: claude/t2-stream-ping-a91c1c
+- owner: none
 - files: hived/src/http.rs, hived/tests/http_stream*.rs
 - spec: docs/research/desktop-app.md#needs-elsewhere-not-changed-here
 - done-when:
@@ -32,9 +32,9 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [x] A test reads a quiet stream and sees a ping within 6 s
 
 ## T3: Enforce approve_plans
-- status: building
+- status: done
 - depends: none
-- owner: claude/t3-approve-plans-1bfaa9
+- owner: none
 - role: architect
 - files: skills/plan/**, skills/organise/**
 - spec: docs/settings.md
@@ -45,9 +45,9 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [x] `docs/settings.md` no longer says nothing enforces it (reported to the organiser, who edits it)
 
 ## T4: Keep scratch projects out of the live hived
-- status: building
+- status: done
 - depends: none
-- owner: claude/t4-scratch-isolation-dc83ef
+- owner: none
 - files: scripts/**, hooks/**
 - spec: docs/events.md#where-events-go
 - done-when:
@@ -56,7 +56,7 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [ ] Manual check: a scratch project's events no longer appear in the live dashboard's projects list
 
 ## T5: Learn from kiln's first milestone
-- status: needs-you
+- status: building
 - depends: none
 - owner: claude/t5-kiln-retro-4e01a0
 - role: analyst
@@ -64,13 +64,13 @@ hive building itself. The organiser is the main `Organiser` session; children ru
 - spec: skills/retro/SKILL.md
 - done-when:
   - [x] `/hive:retro` runs on kiln's events (read only, from the live hived's events route) and its output is saved as `docs/retros/kiln-m2.md`
-  - [ ] Its 3–5 proposed lessons are added to `docs/lessons.md` after the person agrees to each
+  - [x] Its 3–5 proposed lessons are added to `docs/lessons.md` after the person agrees to each
   - [x] Each lesson that implies a change to hive is listed in the report as a proposed task
 
 ## T6: Fill in the plugin's metadata
-- status: building
+- status: done
 - depends: none
-- owner: claude/t6-plugin-metadata-23dd70
+- owner: none
 - role: writer
 - files: README.md, .claude-plugin/plugin.json, mod/hive-panel/.claude-plugin/plugin.json, docs/install.md
 - spec: docs/install.md
@@ -90,3 +90,59 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [ ] `ask` callers pass the short options in `context` and the dashboard and panel show them as buttons, with a free-text answer still possible
   - [ ] Manual checks are written as numbered steps with what you should see, shown in full on the card
   - [ ] After Approve merge, the card shows "Approved: the organiser merges it next" and hides Send back
+  - [ ] Fix the dashboard bug seen five times on 2026-12-20 (T1, T2, T3, T4, T6): each Approve merge was followed 1–4 s later by a Send back with reason "approved", and the approval's note was empty. A test reproduces it first (approve with a typed note, then check no move was sent)
+
+## T8: hived skips scratch projects too
+- status: planned
+- depends: none
+- owner: none
+- files: hived/src/main.rs, hived/src/mcp/project.rs, hived/tests/scratch_*.rs
+- spec: docs/events.md#where-events-go
+- done-when:
+  - [ ] `hived --mcp` in a project under the system temp folder or a `scratchpad` path, with `HIVE_DB` unset, doesn't register it in `~/.hive/hive.db` or import its events (same rule as `hive_is_scratch` in `scripts/events.sh`)
+  - [ ] A test runs the check against temp and non-temp paths, and one starts hived in a temp project with `HIVE_DB` pointing at a test file and sees no project row
+  - [ ] Manual check: start a session in a scratch project; it doesn't appear on the live dashboard
+
+## T9: List plans waiting for approval in the needs-you queue
+- status: planned
+- depends: none
+- owner: none
+- files: hived/src/store/state.rs, hived/src/model.rs, hived/tests/store_plan_approval.rs, hived/tests/board_spec_stage.rs
+- spec: docs/settings.md
+- done-when:
+  - [ ] With `approve_plans = "yes"`, hived's needs-you list has one `plan` item naming the `spec` tasks, so the dashboard and panel show it
+  - [ ] T3's saved tests (`t3-store_plan_approval.rs`, `t3-board_spec_stage.rs` in the shared notes folder) are added and pass
+
+## T10: Reconnect when the live stream goes quiet
+- status: planned
+- depends: none
+- owner: none
+- role: designer
+- files: hived/assets/dashboard.js, mod/hive-panel/hooks/live.ts, mod/hive-panel/tests/**
+- spec: docs/research/desktop-app.md
+- done-when:
+  - [ ] The dashboard and the panel drop the stream and reconnect (with `after=`) after 15 s with no event or ping
+  - [ ] A panel test feeds a stream that stops and sees a reconnect; the dashboard part is a manual check
+  - [ ] While reconnecting, both show "reconnecting…" instead of stale data
+
+## T11: Fix the hook edge cases T4's tests found
+- status: planned
+- depends: none
+- owner: none
+- files: scripts/**, hooks/**
+- spec: docs/components/hooks.md
+- done-when:
+  - [ ] `bash scripts/test-scratch-events-edge.sh` passes all 70 checks, or a failing check is shown to expect the wrong thing and is corrected (F1 and F3 expect exit 0 from a failing gate, which should block with 2)
+  - [ ] Hooks never write into `.hive` when it's a file, read-only, or full; they exit 0 and lose the event quietly
+
+## T12: Start children in the project's own folder; give the writer a shell
+- status: planned
+- depends: none
+- owner: none
+- role: architect
+- files: skills/organise/**, skills/handover/**, agents/writer.md, docs/components/handover.md
+- spec: docs/components/organiser.md
+- done-when:
+  - [ ] `/hive:organise start` passes the project root as the session's folder, so the worktree is cut from the project's repo even when the organiser runs elsewhere
+  - [ ] Every child brief starts with a check that `git rev-parse --git-common-dir` is the project's and stops if not
+  - [ ] The writer agent can run the commands its task's done-when names (Bash), still never changing behaviour
