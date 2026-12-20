@@ -79,9 +79,9 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [x] README has the marketplace install lines for both plugins and links to `docs/install.md`
 
 ## T7: Make every needs-you prompt answerable on the spot
-- status: planned
+- status: building
 - depends: none
-- owner: none
+- owner: claude/t7-clear-prompts-3bee5c
 - files: skills/**, agents/**, docs/components/handover.md, docs/components/organiser.md, hived/assets/dashboard.js, mod/hive-panel/hooks/**
 - spec: docs/components/dashboard.md
 - done-when:
@@ -92,25 +92,25 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [ ] Fix the dashboard bug seen five times on 2026-12-20 (T1, T2, T3, T4, T6): each Approve merge was followed 1–4 s later by a Send back with reason "approved", and the approval's note was empty. A test reproduces it first (approve with a typed note, then check no move was sent)
 
 ## T8: hived skips scratch projects too
-- status: planned
+- status: needs-you
 - depends: none
-- owner: none
+- owner: claude/t8-hived-skips-scratch-f003ea
 - files: hived/src/main.rs, hived/src/mcp/project.rs, hived/tests/scratch_*.rs
 - spec: docs/events.md#where-events-go
 - done-when:
-  - [ ] `hived --mcp` in a project under the system temp folder or a `scratchpad` path, with `HIVE_DB` unset, doesn't register it in `~/.hive/hive.db` or import its events (same rule as `hive_is_scratch` in `scripts/events.sh`)
-  - [ ] A test runs the check against temp and non-temp paths, and one starts hived in a temp project with `HIVE_DB` pointing at a test file and sees no project row
+  - [x] `hived --mcp` in a project under the system temp folder or a `scratchpad` path, with `HIVE_DB` unset, doesn't register it in `~/.hive/hive.db` or import its events (same rule as `hive_is_scratch` in `scripts/events.sh`)
+  - [x] A test runs the check against temp and non-temp paths, and one starts hived in a temp project with `HIVE_DB` pointing at a test file and sees no project row
   - [ ] Manual check: start a session in a scratch project; it doesn't appear on the live dashboard
 
 ## T9: List plans waiting for approval in the needs-you queue
-- status: planned
+- status: review
 - depends: none
-- owner: none
+- owner: claude/t9-plans-in-needs-you-775a6c
 - files: hived/src/store/state.rs, hived/src/model.rs, hived/tests/store_plan_approval.rs, hived/tests/board_spec_stage.rs
 - spec: docs/settings.md
 - done-when:
-  - [ ] With `approve_plans = "yes"`, hived's needs-you list has one `plan` item naming the `spec` tasks, so the dashboard and panel show it
-  - [ ] T3's saved tests (`t3-store_plan_approval.rs`, `t3-board_spec_stage.rs` in the shared notes folder) are added and pass
+  - [x] With `approve_plans = "yes"`, hived's needs-you list has one `plan` item naming the `spec` tasks, so the dashboard and panel show it
+  - [x] T3's saved tests (`t3-store_plan_approval.rs`, `t3-board_spec_stage.rs` in the shared notes folder) are added and pass
 
 ## T10: Reconnect when the live stream goes quiet
 - status: planned
@@ -160,3 +160,14 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [ ] Dragging a ready Planned card to Building asks "Start T3 now?" and, on yes, asks the organiser to start it: hived records a `start.requested` event (new kind, with its migration), the organiser's `/hive:organise` and the panel's band list it, and in the desktop app the panel runs `/hive:organise start T3` in the organiser session. The card shows "starting…" until the child claims it. A task that isn't ready (dependencies not done, or files overlapping a running task) refuses the drop and says why
   - [ ] Works with the keyboard too (pick up, arrow to a column, Enter), and on `?demo`
   - [ ] Manual check: drag a needs-you card to Building on `?demo` and see it move, then try Done and see it refused
+
+## T14: A pause switch that stops every build and test
+- status: planned
+- depends: none
+- owner: none
+- files: scripts/**, hooks/**, hived/src/**, hived/assets/dashboard.js, mod/hive-panel/**, docs/components/hooks.md
+- spec: docs/components/hooks.md
+- done-when:
+  - [ ] A paused state per project (a Pause / Resume button on the dashboard and in the panel, and `/hive:pause`, `/hive:resume`) that the Stop and SubagentStop gates honour: while paused they skip `on_stop` and let the session stop
+  - [ ] While paused, `/hive:organise` starts nothing and `/hive:build` refuses to start, each saying why
+  - [ ] A test pauses a scratch project and sees the gate skip with exit 0
