@@ -1,11 +1,18 @@
 {
   "name": "hive-local",
-  "owner": { "name": "hive" },
+  "owner": {
+    "name": "hive"
+  },
   "plugins": [
     {
       "name": "hive",
       "source": "./",
       "description": "Software factory: spec to task board to parallel agents in worktrees, gated by tests and reviewed."
+    },
+    {
+      "name": "hive-panel",
+      "source": "./mod/hive-panel",
+      "description": "Read-only hive board beside the chat in the Claude desktop app: tasks by stage, open questions, and a status line."
     }
   ]
 }

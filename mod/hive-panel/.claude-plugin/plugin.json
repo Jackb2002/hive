@@ -1,0 +1,6 @@
+{
+  "name": "hive-panel",
+  "version": "0.1.0",
+  "description": "Read-only hive board beside the chat: tasks by stage, open questions, and a status line",
+  "types": "./types/index.d.ts"
+}

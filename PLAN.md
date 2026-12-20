@@ -23,7 +23,7 @@
 | [docs/events.md](docs/events.md) | **Contract:** the event format the live dashboard is built from |
 | [docs/components/hived.md](docs/components/hived.md) | v1: `hived`, the Rust server holding the shared board and events |
 | [docs/components/dashboard.md](docs/components/dashboard.md) | v1: live dashboard per project: stages, agents, levels, what needs you |
-| [docs/components/panel-mod.md](docs/components/panel-mod.md) | v2: the dashboard in a panel inside the desktop app |
+| [docs/components/panel-mod.md](docs/components/panel-mod.md) | Panel beside the chat in the desktop app: board and status line (v0), live from hived (v1), actions (v2) |
 | [docs/roadmap.md](docs/roadmap.md) | Milestones v0 → v3 |
 | [docs/rules.md](docs/rules.md) | Rules for developing hive itself |
 | [docs/install.md](docs/install.md) | Loading the plugin locally |

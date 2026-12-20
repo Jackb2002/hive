@@ -35,7 +35,7 @@ person merges the branch, task marked done
 | Events | File in v0, hived in v1 | [events](events.md) |
 | Live dashboard | Served by hived (v1) | [dashboard](components/dashboard.md) |
 | Project summary | Skill → `ROUNDUP.md` (+ page), MCP tool in v1, panel tab in v2 | [roundup](components/roundup.md) |
-| Dashboard in the app | Desktop app mod (v2) | [panel-mod](components/panel-mod.md) |
+| Dashboard in the app | Desktop app mod: read-only from files (v0), from hived (v1), actions (v2) | [panel-mod](components/panel-mod.md) |
 
 ## The known problem in v0
 Each worktree has **its own copy** of `.hive/board.md` and `.hive/events.jsonl`, so a task claimed in one session isn't visible in the others, and there's no single place to watch. In v0 a person assigns task ids by hand (`/hive:build T3`) and updates the board after merging. v1 fixes this with [hived](components/hived.md): one shared board and event store per machine, with the [live dashboard](components/dashboard.md) on top.
