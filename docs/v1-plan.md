@@ -15,3 +15,18 @@ How v1 ([hived](components/hived.md) + the read-only [dashboard](components/dash
 | H6 | Skills use the MCP tools: `/hive:build` with no id, `/hive:ask` → `ask` | `skills/**`, `agents/**` | H2 |
 
 H0–H4 are merged (73 tests). H5 and H6 can run in parallel, since their files don't overlap. Earlier, H1–H3 ran in parallel: their files don't overlap. H2 and H3 test against fakes of `HiveTools` / `Store`, so they don't wait for H1.
+
+## Status
+H0–H6 are merged on `main` (75 tests). The end-to-end test races 8 `hived --mcp` processes for 6 tasks with no double claims, and the dashboard was watched updating live. **Not yet seen with real Claude Code sessions doing real work**, which is the roadmap's "done when".
+
+## v1.1 follow-ups
+Found while building H1–H6. Each changes the contract, so they go together.
+
+| Id | Problem | Fix |
+|---|---|---|
+| F1 | Claims record no session id, so `session.end` never ends the claim's agent; the dashboard keeps showing it active | Pass the Claude Code session id to `hived --mcp` (check `CLAUDE_CODE_SESSION_ID` matches the hooks' `session_id` in a real session) |
+| F2 | A re-plan isn't picked up: the board is imported only once, and hived never writes `board.md` back, so the file falls behind | Import a changed board by merging tasks (never undoing claims); write `board.md` back after each change |
+| F3 | No tool ticks a done-when item, so confirmed manual checks stay "to tick" in `roundup()` | Add `tick(id, item)` |
+| F4 | `ask` takes no `about` or `context`, though questions store both | Add both as optional inputs |
+| F5 | Two sessions starting together on an empty database can both import the board, undoing a claim in between | Do "import only if empty" in one transaction |
+| F6 | Only `/hive:build` moves stages; the gate doesn't, and `/hive:review` doesn't move tasks to `needs-you` or back to `building` | Gate moves `building` → `verifying` → result; review moves on findings |

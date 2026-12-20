@@ -52,4 +52,8 @@ Schema, types, stage moves, tool inputs/outputs/errors and JSON shapes: **[hived
 `tokio`, `axum` (web server and live stream), `rusqlite` (SQLite; [why not sqlx](../hived-contract.md#crates)), `rmcp` (official Rust MCP SDK, added with the MCP server), `serde`/`serde_json`, `anyhow`/`thiserror`, `globset` (file-overlap checks, added with storage).
 
 ## Starting it
-The plugin starts `hived --mcp` for each session (MCP over stdio), in the session's folder, bound to the nearest `hive.toml`. It runs the first `hived` it finds: `$HIVED` if set, then `hived` on `PATH` (after `cargo install --path hived`), then `hived/target/release/hived` in the plugin folder. Outside a hive project every tool answers `NoProject`, so the server still starts and explains itself. The first copy also starts the web server; later copies find it running and only serve MCP, all sharing the same database. `hived` with no arguments runs only the web server. `$HIVE_DB` overrides the database path.
+- **Declared in** `.claude-plugin/plugin.json` (`mcpServers`), not a root `.mcp.json`, so hive's own sessions don't get a second copy.
+- **Each session** runs `hived --mcp` in its own folder, bound to the nearest `hive.toml`. It uses the first `hived` it finds: `$HIVED`, then `hived` on `PATH`, then `hived/target/release/hived` in the plugin folder ([install](../install.md#hived-v1)). Outside a hive project every tool answers `NoProject`.
+- **Database** at `~/.hive/hive.db`; `HIVE_DB` overrides it.
+- **Web server:** every `--mcp` process tries to serve the dashboard on `HIVE_PORT` (default 7473) and retries every 5 s; one wins, and if its session ends another takes over. Plain `hived` runs only the web server.
+- **Imports:** a project's `.hive/board.md` is imported once, while hived has no tasks for it; from then on hived is the board. `.hive/events.jsonl` is imported on every start, skipping events already stored, which catches what the hooks wrote while hived was down.

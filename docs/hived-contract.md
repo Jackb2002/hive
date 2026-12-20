@@ -14,7 +14,7 @@ The interfaces of [hived](components/hived.md) that v1's build tasks code agains
 | `hived/src/board.rs` | `.hive/board.md` parser and writer |
 | `hived/src/tools.rs` | `HiveTools`: the MCP tools' inputs, outputs and errors |
 | `hived/src/http.rs` | Routes, JSON shapes, and the `Store` trait the routes read through |
-| `hived/src/main.rs` | `hived` (HTTP on 127.0.0.1:7473) and `hived --mcp` (not wired yet) |
+| `hived/src/main.rs` | `hived` (web server only) and `hived --mcp` (MCP over stdio, plus the web server if the port is free) |
 
 ## Crates
 `tokio`, `axum`, `rusqlite` (with `bundled`), `serde`, `serde_json`, `anyhow`, `thiserror`. `rmcp` joins with the MCP task, `globset` with the overlap check.
@@ -71,7 +71,7 @@ One `hived --mcp` per session, bound to the project whose `hive.toml` is in its 
 `TaskView` = the task's fields plus `ready`, `claim {agent, level, branch, session, since}`, `stage_since`, `blocked_reason`. Every tool can also fail with `NoProject` or `Storage`. An error becomes an MCP tool error whose text is the message. Arguments that don't fit a tool's schema also come back as a tool error (not a JSON-RPC `invalid params` error), with text naming the field. Answers are JSON text; there's no structured output yet, because the output types have no schemas.
 
 ## HTTP
-Binds 127.0.0.1 only, port 7473 (`HIVE_PORT` overrides it once H5 wires it, matching the hooks). Errors are `{"error": "<message>"}`.
+Binds 127.0.0.1 only, port 7473; `HIVE_PORT` overrides it, matching the hooks. Errors are `{"error": "<message>"}`.
 
 | Route | Answer |
 |---|---|
