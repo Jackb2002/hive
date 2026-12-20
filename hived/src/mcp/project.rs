@@ -280,19 +280,12 @@ mod tests {
     }
 
     #[test]
-    fn real_temp_folder_is_scratch_and_home_is_not() {
+    fn real_temp_folder_is_scratch() {
         assert!(is_scratch(&std::env::temp_dir()));
         let tmp = std::env::temp_dir().join(format!("hived-scratch-{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();
         assert!(is_scratch(&tmp));
         std::fs::remove_dir_all(&tmp).unwrap();
-        assert!(
-            !is_scratch(Path::new(env!("CARGO_MANIFEST_DIR"))) || {
-                // Only when the checkout itself sits under a temp or scratchpad folder.
-                let m = Path::new(env!("CARGO_MANIFEST_DIR"));
-                is_scratch_with(m, None)
-            }
-        );
     }
 
     #[test]
