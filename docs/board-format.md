@@ -38,12 +38,12 @@ This page documents the board's fields and rules, and the Markdown that `hived e
 | `depends` | `none`, or task ids separated by commas (`T1, T2`). They must be on the board and may not make a cycle |
 | `owner` | `none`, or the branch of the task's open claim |
 | `role` | Optional: `product` · `architect` · `designer` · `developer` · `tester` · `reviewer` · `analyst` · `writer` ([roles](roles.md)). Left out means `developer`; an unknown role is an error |
-| `files` | glob patterns of files this task may touch. Tasks that could be ready at the same time must not overlap (see rules) |
-| `spec` | link to the doc section describing the work |
+| `files` | glob patterns of files this task may touch, separated by commas; a comma inside `{…}` belongs to the pattern (`src/{a,b}.rs`). Tasks that could be ready at the same time must not overlap (see rules) |
+| `spec` | link to the doc section describing the work, on one line |
 | `done-when` | checklist that can be checked objectively; the gates cover tests and lint on top. An item starting with `Manual check:` needs a person: see [manual items](#manual-items). Items are ticked only through `tick` |
 
 ## Board rules
-The project's rules (`get_rules`, `set_rules`; `## Rules` in the export): one-line rules every task must follow, written once instead of in each task's done-when. The planner sets them; the implementer and reviewer read them as part of every task. The intro is free text shown above them.
+The project's rules (`get_rules`, `set_rules`; `## Rules` in the export): one-line rules every task must follow, written once instead of in each task's done-when. The planner sets them; the implementer and reviewer read them as part of every task. The intro is free text shown above them; it can't contain a line that reads as a board heading (`# Board:`, `## Rules`, `## T<n>: …`).
 
 ## Manual items
 The gate can only check what tests and lint can. Anything else (a click, a hotkey in another app, a permission prompt) is a done-when item starting with `Manual check:`. A task with unticked manual items goes to `needs-you` after the gate passes, not to `review`; a person ticks them, then it moves on.

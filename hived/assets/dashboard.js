@@ -1590,7 +1590,19 @@ function renderDrawer() {
 const STARTING = ["planned", "backlog", "spec"];
 const REMOVABLE = new Set(["backlog", "spec", "planned", "blocked", "done"]);
 const linesOf = (text) => String(text || "").split("\n").map((x) => x.trim()).filter(Boolean);
-const listOf = (text) => String(text || "").split(",").map((x) => x.trim()).filter(Boolean);
+/** A comma list; commas inside {…} belong to a glob (`src/{a,b}.rs`), as hived reads it. */
+const listOf = (text) => {
+  const out = [];
+  let depth = 0, cur = "";
+  for (const c of String(text || "")) {
+    if (c === "{") depth++;
+    else if (c === "}") depth = Math.max(0, depth - 1);
+    else if (c === "," && depth === 0) { out.push(cur); cur = ""; continue; }
+    cur += c;
+  }
+  out.push(cur);
+  return out.map((x) => x.trim()).filter(Boolean);
+};
 const sameList = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 function boardDialog() {
@@ -1675,7 +1687,8 @@ function openTaskForm(t) {
     if (!sameList(body.files, t.files)) changed.files = body.files;
     if (!sameList(body.depends, t.depends)) changed.depends = body.depends;
     if (!sameList(body.done_when, t.done_when.map((c) => c.text))) changed.done_when = body.done_when;
-    if (body.role && body.role !== (t.role || "")) changed.role = body.role;
+    // Back to "Developer (default)" sends null, which clears the role.
+    if (role.value !== (t.role || "")) changed.role = role.value || null;
     if (!Object.keys(changed).length) { closeBoardDialog(); return; }
     dialogSend(d, msg, "PATCH", `${path}/${enc(t.id)}`, changed, () => `Saved ${t.id}`);
   };

@@ -270,24 +270,14 @@ impl Store for SqliteStore {
     }
 
     fn append_event(&self, event: &Event) -> anyhow::Result<i64> {
-        let data = event.validate()?;
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         // The hooks no longer read a board file to find their branch's task (T24): an event
-        // with a branch and no task gets the task whose open claim is on that branch.
+        // with a branch and no task gets the task whose open claim is on that branch. Filled
+        // before checking, so kinds that need a task can come with only a branch.
         let mut event = event.clone();
-        if event.task.is_none()
-            && let Some(branch) = &event.branch
-        {
-            event.task = tx
-                .query_row(
-                    "SELECT task FROM assignments WHERE project = ?1 AND branch = ?2
-                     AND ended_at IS NULL ORDER BY id DESC LIMIT 1",
-                    params![event.project, branch],
-                    |r| r.get(0),
-                )
-                .optional()?;
-        }
+        super::import::fill_branch_task(&tx, &mut event, None)?;
+        let data = event.validate()?;
         let event = &event;
         let id = insert_event(&tx, event)?;
         track_agents(&tx, event, &data)?;

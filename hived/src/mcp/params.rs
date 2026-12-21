@@ -275,8 +275,9 @@ pub struct EditTaskParams {
     pub done_when: Option<Vec<String>>,
     #[serde(default)]
     pub depends: Option<Vec<String>>,
-    #[serde(default)]
-    pub role: Option<Role>,
+    /// A role to set; `null` clears it (back to the default developer).
+    #[serde(default, deserialize_with = "crate::tools::double_option")]
+    pub role: Option<Option<Role>>,
 }
 
 impl From<EditTaskParams> for EditTaskInput {

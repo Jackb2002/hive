@@ -34,8 +34,14 @@ pub struct BoardImport {
     pub kept: Vec<String>,
     /// The file's rules and intro were taken (hived had none).
     pub rules: bool,
+    /// Tasks the file had that were removed in hived since (their number is at or below the
+    /// board's last id): left out, so a file that comes back can't bring them back.
+    pub skipped: Vec<String>,
     /// Where the file was renamed to; `None` if another process got there first.
     pub renamed_to: Option<PathBuf>,
+    /// The import committed but the rename failed: the file is still there, and the next
+    /// start imports nothing twice.
+    pub rename_error: Option<String>,
 }
 
 /// `T12` → 12.
@@ -182,12 +188,75 @@ fn check_depends(
     Ok(out)
 }
 
-fn trimmed(items: &[String]) -> Vec<String> {
-    items
-        .iter()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect()
+/// A spec link: one line, may be empty.
+fn spec(text: &str) -> ToolResult<String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Ok(String::new());
+    }
+    one_line(t, "the spec")
+}
+
+/// `files` patterns: trimmed, blank ones dropped, each one line with no comma outside `{…}`
+/// (the export writes them as a comma list: docs/board-format.md).
+fn files(items: &[String]) -> ToolResult<Vec<String>> {
+    let out = lines(items, "a files pattern")?;
+    if let Some(f) = out.iter().find(|f| board::list(f).len() != 1) {
+        return Err(ToolError::BadTask(format!(
+            "a files pattern can't have a comma outside braces: `{f}`"
+        )));
+    }
+    Ok(out)
+}
+
+/// The intro: trimmed; no line in it may read as a board heading (`# Board:`, `## Rules`,
+/// `## T<n>: …`), or the export would turn it into one.
+fn intro(text: &str) -> ToolResult<String> {
+    let t = text.trim();
+    for line in t.lines().map(str::trim_end) {
+        let heading = line.starts_with("# Board:")
+            || line.strip_prefix("## ").is_some_and(|h| {
+                let h = h.trim();
+                h == "Rules" || board::task_heading(h).is_some()
+            });
+        if heading {
+            return Err(ToolError::BadTask(format!(
+                "the intro can't have a board heading in it: `{line}`"
+            )));
+        }
+    }
+    Ok(t.to_string())
+}
+
+/// New done-when items, each keeping the tick of an old item with the same text (each old
+/// item lends its tick once). While the task is claimed its worker ticks by position, so every
+/// old item kept must stay where it was.
+fn new_done_when(old: &[CheckItem], items: &[String], claimed: bool) -> ToolResult<Vec<CheckItem>> {
+    let texts = lines(items, "a done-when item")?;
+    let mut used = vec![false; old.len()];
+    let mut out = Vec::with_capacity(texts.len());
+    for t in texts {
+        let found = (0..old.len()).find(|&i| !used[i] && old[i].text == t);
+        if let Some(i) = found {
+            used[i] = true;
+        }
+        let ticked = found.is_some_and(|i| old[i].done);
+        out.push(CheckItem::new(t, ticked));
+    }
+    if claimed {
+        for (i, o) in old.iter().enumerate() {
+            if out.get(i).is_some_and(|n| n.text == o.text) {
+                continue;
+            }
+            return Err(ToolError::BadTask(format!(
+                "the task is claimed and its worker ticks items by number: keep item {} \
+                 (`{}`) where it is, and add new items after the last",
+                i + 1,
+                o.text
+            )));
+        }
+    }
+    Ok(out)
 }
 
 impl SqliteStore {
@@ -206,6 +275,8 @@ impl SqliteStore {
             )));
         }
         let depends = check_depends(&rows, None, &input.depends)?;
+        let spec = spec(&input.spec)?;
+        let files = files(&input.files)?;
         let done_when: Vec<CheckItem> = lines(&input.done_when, "a done-when item")?
             .into_iter()
             .map(|t| CheckItem::new(t, false))
@@ -215,7 +286,11 @@ impl SqliteStore {
             .filter_map(|r| number(&r.task.id))
             .max()
             .unwrap_or(0);
-        let n = last_id(tx, project).map_err(storage)?.max(highest) + 1;
+        let n = last_id(tx, project)
+            .map_err(storage)?
+            .max(highest)
+            .checked_add(1)
+            .ok_or_else(|| ToolError::BadTask("the board has run out of task ids".into()))?;
         let id = format!("T{n}");
         let now = time::now();
         tx.execute(
@@ -228,8 +303,8 @@ impl SqliteStore {
                 title,
                 stage.as_str(),
                 serde_json::to_string(&depends).map_err(storage)?,
-                serde_json::to_string(&trimmed(&input.files)).map_err(storage)?,
-                input.spec.trim(),
+                serde_json::to_string(&files).map_err(storage)?,
+                spec,
                 serde_json::to_string(&done_when).map_err(storage)?,
                 now,
                 input.role.map(|r| r.as_str())
@@ -268,25 +343,42 @@ impl SqliteStore {
             new.title = title(t)?;
         }
         if let Some(s) = &input.spec {
-            new.spec = s.trim().to_string();
+            new.spec = spec(s)?;
         }
         if let Some(f) = &input.files {
-            new.files = trimmed(f);
+            new.files = files(f)?;
         }
         if let Some(d) = &input.depends {
             new.depends = check_depends(&rows, Some(&input.id), d)?;
         }
         if let Some(r) = input.role {
-            new.role = Some(r);
+            new.role = r;
         }
         if let Some(items) = &input.done_when {
-            new.done_when = lines(items, "a done-when item")?
-                .into_iter()
-                .map(|t| {
-                    let ticked = old.done_when.iter().any(|o| o.text == t && o.done);
-                    CheckItem::new(t, ticked)
-                })
-                .collect();
+            new.done_when = new_done_when(&old.done_when, items, old.owner.is_some())?;
+        }
+        // A task at work keeps the promise claim_task made: no other task at work shares its
+        // files (unless one depends on the other).
+        let at_work = old.owner.is_some() || IN_PROGRESS.contains(&old.stage);
+        if at_work && new.files != old.files {
+            let mut changed = rows.clone();
+            for r in &mut changed {
+                if r.task.id == input.id {
+                    r.task.files = new.files.clone();
+                    r.task.depends = new.depends.clone();
+                }
+            }
+            let row = changed
+                .iter()
+                .find(|r| r.task.id == input.id)
+                .expect("found above");
+            let with = overlapping(row, &changed);
+            if !with.is_empty() {
+                return Err(ToolError::FilesOverlap {
+                    id: input.id.clone(),
+                    with,
+                });
+            }
         }
         let mut fields = vec![];
         for (name, changed) in [
@@ -321,14 +413,13 @@ impl SqliteStore {
             ],
         )
         .map_err(storage)?;
-        let claims = open_claims(tx, project).map_err(storage)?;
         self.send(
             tx,
             self.event(
                 project,
                 EventKind::TaskEdited,
                 Some(&input.id),
-                claims.get(&input.id),
+                None,
                 json!({"fields": fields}),
             ),
         )?;
@@ -353,6 +444,17 @@ impl SqliteStore {
         };
         if let Some(branch) = &row.task.owner {
             return Err(cant(format!("it is claimed by {branch}")));
+        }
+        let asking: bool = tx
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM questions
+                   WHERE project = ?1 AND task = ?2 AND status = 'open')",
+                params![project, id],
+                |r| r.get(0),
+            )
+            .map_err(storage)?;
+        if asking {
+            return Err(cant("it has an open question; answer it first".into()));
         }
         if !REMOVABLE.contains(&row.task.stage) {
             return Err(cant(format!(
@@ -399,7 +501,7 @@ impl SqliteStore {
         let mut r = load_rules(tx, project).map_err(storage)?;
         r.rules = lines(&input.rules, "a rule")?;
         if let Some(intro) = input.intro {
-            r.intro = intro.trim().to_string();
+            r.intro = self::intro(&intro)?;
         }
         store_rules(tx, project, &r).map_err(storage)?;
         self.send(
@@ -449,15 +551,21 @@ impl SqliteStore {
                 }
             };
             let file = board::parse(&text).with_context(|| format!("{}", path.display()))?;
+            check_file_depends(&file.tasks)?;
             let existing = load_tasks(&tx, project)?;
-            let (kept, new): (Vec<Task>, Vec<Task>) = file
-                .tasks
-                .iter()
-                .cloned()
-                .partition(|t| existing.iter().any(|r| r.task.id == t.id));
+            let removed_up_to = last_id(&tx, project)?;
+            let mut new: Vec<Task> = vec![];
+            for t in &file.tasks {
+                if existing.iter().any(|r| r.task.id == t.id) {
+                    report.kept.push(t.id.clone());
+                } else if removed_up_to > 0 && number(&t.id).is_some_and(|n| n <= removed_up_to) {
+                    report.skipped.push(t.id.clone());
+                } else {
+                    new.push(t.clone());
+                }
+            }
             import_tasks(&tx, project, &new, &existing)?;
             report.added = new.into_iter().map(|t| t.id).collect();
-            report.kept = kept.into_iter().map(|t| t.id).collect();
             let rules = load_rules(&tx, project)?;
             if rules.rules.is_empty() && rules.intro.is_empty() {
                 let ex = board::extras(&text);
@@ -483,7 +591,10 @@ impl SqliteStore {
             )?;
             tx.commit()?;
         }
-        report.renamed_to = rename_imported(&path)?;
+        match rename_imported(&path) {
+            Ok(to) => report.renamed_to = to,
+            Err(e) => report.rename_error = Some(format!("{e:#}")),
+        }
         Ok(Some(report))
     }
 
@@ -516,6 +627,31 @@ impl SqliteStore {
         };
         Ok(board::render_keeping(&board, &extras))
     }
+}
+
+/// A board file's `depends` may not name the task itself or make a cycle.
+fn check_file_depends(tasks: &[Task]) -> anyhow::Result<()> {
+    let graph: HashMap<&str, &[String]> = tasks
+        .iter()
+        .map(|t| (t.id.as_str(), t.depends.as_slice()))
+        .collect();
+    for t in tasks {
+        anyhow::ensure!(!t.depends.contains(&t.id), "{} depends on itself", t.id);
+        let mut seen = HashSet::new();
+        let mut stack: Vec<&str> = t.depends.iter().map(String::as_str).collect();
+        while let Some(d) = stack.pop() {
+            anyhow::ensure!(d != t.id, "the depends make a cycle through {}", t.id);
+            if seen.insert(d) {
+                stack.extend(
+                    graph
+                        .get(d)
+                        .into_iter()
+                        .flat_map(|x| x.iter().map(String::as_str)),
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Renames an imported board file to the first free `board.md.imported`, `-2`, …

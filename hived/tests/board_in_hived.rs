@@ -181,13 +181,22 @@ fn edit_task_changes_only_what_is_given_and_keeps_ticks_by_text() {
         done: true,
     })
     .unwrap();
+    // Its worker ticks by number, so a claimed task's old items stay where they are.
+    let e = s
+        .edit_task(EditTaskInput {
+            id: "T2".into(),
+            done_when: Some(vec!["Manual check: looks right".into(), "builds".into()]),
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert!(matches!(e, ToolError::BadTask(_)), "{e}");
     let v = s
         .edit_task(EditTaskInput {
             id: "T2".into(),
             title: Some("App shell".into()),
             done_when: Some(vec![
-                "Manual check: looks right".into(),
                 "builds".into(),
+                "Manual check: looks right".into(),
                 "tests pass".into(),
             ]),
             ..Default::default()
@@ -204,8 +213,8 @@ fn edit_task_changes_only_what_is_given_and_keeps_ticks_by_text() {
     assert_eq!(
         ticks,
         [
-            ("Manual check: looks right", false),
             ("builds", true),
+            ("Manual check: looks right", false),
             ("tests pass", false)
         ]
     );
@@ -660,4 +669,129 @@ fn walk(dir: &Path) -> Vec<(PathBuf, u64)> {
     }
     out.sort();
     out
+}
+
+// --- review fixes ------------------------------------------------------------------------
+
+fn claim(s: &SqliteStore, id: &str, branch: &str) -> String {
+    s.claim_task(ClaimTaskInput {
+        id: id.into(),
+        agent: "implementer".into(),
+        level: Level::Senior,
+        branch: branch.into(),
+    })
+    .unwrap()
+    .claim
+    .unwrap()
+    .since
+}
+
+#[test]
+fn editing_a_claimed_tasks_files_into_another_ones_is_refused() {
+    let s = store();
+    add(&s, "Core", &[]);
+    add(&s, "App", &[]);
+    claim(&s, "T1", "t1-core");
+    claim(&s, "T2", "t2-app");
+    let e = s
+        .edit_task(EditTaskInput {
+            id: "T1".into(),
+            files: Some(vec!["app/main.rs".into()]),
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert!(matches!(e, ToolError::FilesOverlap { .. }), "{e}");
+    // A planned, unclaimed task may share files: claim_task checks then.
+    add(&s, "Docs", &[]);
+    s.edit_task(EditTaskInput {
+        id: "T3".into(),
+        files: Some(vec!["app/**".into()]),
+        ..Default::default()
+    })
+    .unwrap();
+}
+
+#[test]
+fn task_edited_is_not_credited_to_the_claims_agent() {
+    let s = store();
+    add(&s, "Core", &[]);
+    claim(&s, "T1", "t1-core");
+    s.edit_task(EditTaskInput {
+        id: "T1".into(),
+        title: Some("Core lib".into()),
+        ..Default::default()
+    })
+    .unwrap();
+    let e = s.project("kiln").unwrap().unwrap().events.pop().unwrap();
+    assert_eq!(e.kind, EventKind::TaskEdited);
+    assert_eq!(e.agent, None);
+}
+
+#[test]
+fn repeated_done_when_texts_lend_each_tick_once() {
+    let s = store();
+    s.add_task(AddTaskInput {
+        title: "Twice".into(),
+        done_when: vec!["same".into(), "same".into()],
+        ..Default::default()
+    })
+    .unwrap();
+    claim(&s, "T1", "t1");
+    s.tick(TickInput {
+        id: "T1".into(),
+        item: 1,
+        done: true,
+    })
+    .unwrap();
+    let v = s
+        .edit_task(EditTaskInput {
+            id: "T1".into(),
+            done_when: Some(vec!["same".into(), "same".into(), "new".into()]),
+            ..Default::default()
+        })
+        .unwrap();
+    let ticks: Vec<bool> = v.task.done_when.iter().map(|c| c.done).collect();
+    assert_eq!(ticks, [true, false, false]);
+}
+
+#[test]
+fn a_file_that_comes_back_reports_the_removed_tasks_it_skipped() {
+    let dir = TempDir::new("skipped");
+    let hive = dir.0.join(".hive");
+    std::fs::create_dir_all(&hive).unwrap();
+    let text = "# Board: kiln\n\n## T1: A\n- status: planned\n- depends: none\n- owner: none\n- files: none\n- spec: \n- done-when:\n";
+    std::fs::write(hive.join("board.md"), text).unwrap();
+    let s = store();
+    s.import_board_once("kiln", &dir.0).unwrap().unwrap();
+    s.remove_task(TaskIdInput { id: "T1".into() }).unwrap();
+    std::fs::write(hive.join("board.md"), text).unwrap();
+    let r = s.import_board_once("kiln", &dir.0).unwrap().unwrap();
+    assert_eq!(r.skipped, ["T1"]);
+    assert!(r.added.is_empty());
+    assert!(s.list_tasks(ListTasksInput::default()).unwrap().is_empty());
+    assert_eq!(r.renamed_to, Some(hive.join("board.md.imported-2")));
+}
+
+#[test]
+fn an_events_file_line_with_only_a_branch_gets_the_task_claimed_then() {
+    let dir = TempDir::new("events-file");
+    let s = store();
+    add(&s, "Core", &[]);
+    let since = claim(&s, "T1", "t1-core");
+    let line = json!({
+        "ts": since, "project": "kiln", "kind": "task.stage", "branch": "t1-core",
+        "data": {"from": "building", "to": "verifying"}
+    });
+    let before = json!({
+        "ts": "2000-01-01T00:00:00Z", "project": "kiln", "kind": "gate.run", "branch": "t1-core",
+        "data": {"result": "pass", "attempt": 1, "max": 3, "seconds": 1}
+    });
+    let file = dir.0.join("events.jsonl");
+    std::fs::write(&file, format!("{line}\n{before}\n")).unwrap();
+    let r = s.import_events_file(&file).unwrap();
+    assert_eq!(r.imported, 2, "{:?}", r.rejected);
+    let evs = events(&s);
+    let n = evs.len();
+    assert_eq!(evs[n - 2].1.as_deref(), Some("T1"), "claimed then");
+    assert_eq!(evs[n - 1].1, None, "before the claim: no task");
 }

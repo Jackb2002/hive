@@ -912,8 +912,9 @@ pub struct EditBody {
     pub done_when: Option<Vec<String>>,
     #[serde(default)]
     pub depends: Option<Vec<String>>,
-    #[serde(default)]
-    pub role: Option<crate::model::Role>,
+    /// `null` clears the role.
+    #[serde(default, deserialize_with = "crate::tools::double_option")]
+    pub role: Option<Option<crate::model::Role>>,
 }
 
 /// `GET /api/projects/{p}/rules`: the board's intro and rules.

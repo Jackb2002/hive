@@ -106,8 +106,18 @@ pub struct EditTaskInput {
     pub done_when: Option<Vec<String>>,
     #[serde(default)]
     pub depends: Option<Vec<String>>,
-    #[serde(default)]
-    pub role: Option<Role>,
+    /// `Some(None)` (JSON `null`) clears the role, back to the default developer.
+    #[serde(default, deserialize_with = "double_option")]
+    pub role: Option<Option<Role>>,
+}
+
+/// For a field where absent (`None`), `null` (`Some(None)`) and a value differ.
+pub fn double_option<'de, T, D>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
 }
 
 /// `set_rules` (T24).

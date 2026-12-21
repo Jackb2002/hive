@@ -59,6 +59,10 @@ impl SqliteStore {
                     continue;
                 }
             };
+            // As append_event: the hooks wrote a branch, not a task (T24). Take the claim that
+            // was open on that branch when the event happened.
+            let ts = event.ts.clone();
+            fill_branch_task(&tx, &mut event, Some(&ts))?;
             if let Err(e) = event.validate() {
                 report.rejected.push(format!("line {}: {e}", i + 1));
                 continue;
@@ -75,6 +79,38 @@ impl SqliteStore {
         tx.commit()?;
         Ok(report)
     }
+}
+
+/// Gives an event with a branch and no task the task claimed on that branch: the open claim,
+/// or with `at`, the claim open at that time. Leaves it alone when there's none.
+pub(super) fn fill_branch_task(
+    conn: &Connection,
+    event: &mut Event,
+    at: Option<&str>,
+) -> rusqlite::Result<()> {
+    let Some(branch) = event.branch.as_deref().filter(|_| event.task.is_none()) else {
+        return Ok(());
+    };
+    event.task = match at {
+        None => conn
+            .query_row(
+                "SELECT task FROM assignments WHERE project = ?1 AND branch = ?2
+                 AND ended_at IS NULL ORDER BY id DESC LIMIT 1",
+                params![event.project, branch],
+                |r| r.get(0),
+            )
+            .optional()?,
+        Some(ts) => conn
+            .query_row(
+                "SELECT task FROM assignments WHERE project = ?1 AND branch = ?2
+                 AND started_at <= ?3 AND (ended_at IS NULL OR ended_at > ?3)
+                 ORDER BY id DESC LIMIT 1",
+                params![event.project, branch, ts],
+                |r| r.get(0),
+            )
+            .optional()?,
+    };
+    Ok(())
 }
 
 /// Inserts or updates `tasks` as a board states them (see [`SqliteStore::import_board`]);

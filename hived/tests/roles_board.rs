@@ -158,11 +158,19 @@ fn role_comes_in_with_the_one_time_import_and_changes_with_edit_task() {
     );
     s.edit_task(hived::tools::EditTaskInput {
         id: "T2".into(),
-        role: Some(Role::Writer),
+        role: Some(Some(Role::Writer)),
         ..Default::default()
     })
     .unwrap();
     assert_eq!(roles(&s)[1].1, Some(Role::Writer));
+    // `null` clears it, back to the default developer.
+    s.edit_task(hived::tools::EditTaskInput {
+        id: "T1".into(),
+        role: Some(None),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(roles(&s)[0].1, None);
     // Stages are hived's; a role edit doesn't touch them.
     let views = s.list_tasks(ListTasksInput::default()).unwrap();
     assert!(views.iter().all(|v| v.task.stage == Stage::Planned));

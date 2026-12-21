@@ -164,14 +164,21 @@ fn import_board(store: &SqliteStore, project: &str, root: &Path, who: &str) {
         Ok(Some(BoardImport {
             added,
             kept,
+            skipped,
             rules,
             renamed_to,
+            rename_error,
         })) => {
             eprintln!(
-                "{who}: imported {} once: {} tasks added, {} already in hived and kept as they are{}",
+                "{who}: imported {} once: {} tasks added, {} already in hived and kept as they are{}{}",
                 file.display(),
                 added.len(),
                 kept.len(),
+                if skipped.is_empty() {
+                    String::new()
+                } else {
+                    format!(", {} removed in hived and left out", skipped.join(", "))
+                },
                 if rules { ", rules taken" } else { "" }
             );
             if let Some(to) = renamed_to {
@@ -179,6 +186,9 @@ fn import_board(store: &SqliteStore, project: &str, root: &Path, who: &str) {
                     "{who}: renamed it {}; hived holds the board now",
                     to.display()
                 );
+            }
+            if let Some(e) = rename_error {
+                eprintln!("{who}: couldn't rename it ({e}); the import is done and won't repeat");
             }
         }
         Err(e) => eprintln!("{who}: not importing {}: {e:#}", file.display()),
