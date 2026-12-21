@@ -507,7 +507,7 @@ impl HiveTools for SqliteStore {
                 ),
             )?;
             if let Some(row) = row
-                && !matches!(row.task.stage, Stage::NeedsYou | Stage::Done)
+                && !matches!(row.task.stage, Stage::Spec | Stage::NeedsYou | Stage::Done)
             {
                 let reason = format!("answer {id}");
                 self.set_stage(
@@ -577,9 +577,25 @@ impl HiveTools for SqliteStore {
     }
 }
 
+fn ready_step(views: &[TaskView], id: &str) -> String {
+    let title = views
+        .iter()
+        .find(|v| v.task.id == id)
+        .map(|v| v.task.title.as_str())
+        .unwrap_or("");
+    format!("Claim {id} ({title}): it is ready.")
+}
+
 /// One sentence: what a person (or the lead) should do next.
 fn next_step(views: &[TaskView], needs: &[crate::http::NeedsYouItem], ready: &[String]) -> String {
-    if let Some(n) = needs.first() {
+    // Work that can start now comes before plans waiting for approval.
+    let first = needs.first();
+    if first.is_some_and(|n| n.reason == NeedsYouReason::Decision)
+        && let Some(id) = ready.first()
+    {
+        return ready_step(views, id);
+    }
+    if let Some(n) = first {
         let what = match (&n.task, &n.question) {
             (Some(t), _) => t.clone(),
             (None, Some(q)) => q.clone(),
@@ -588,12 +604,7 @@ fn next_step(views: &[TaskView], needs: &[crate::http::NeedsYouItem], ready: &[S
         return format!("{what} needs you: {}.", n.detail);
     }
     if let Some(id) = ready.first() {
-        let title = views
-            .iter()
-            .find(|v| &v.task.id == id)
-            .map(|v| v.task.title.as_str())
-            .unwrap_or("");
-        return format!("Claim {id} ({title}): it is ready.");
+        return ready_step(views, id);
     }
     let busy: Vec<&str> = views
         .iter()

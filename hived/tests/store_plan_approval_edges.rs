@@ -191,7 +191,6 @@ fn spec_task_moved_to_blocked_leaves_the_list_and_returns_with_a_new_since() {
 }
 
 #[test]
-#[ignore = "pre-existing: ask() in store/tools_impl.rs moves a spec task to needs-you; follow-up task"]
 fn a_question_on_a_spec_task_keeps_its_plan_decision() {
     // Expected by T9: a spec task awaiting approval stays one decision item when a question
     // is asked about it. On this branch `ask` moves the task from spec to needs-you, so the
@@ -218,7 +217,6 @@ fn a_question_on_a_spec_task_keeps_its_plan_decision() {
 }
 
 #[test]
-#[ignore = "pre-existing: ask() in store/tools_impl.rs moves a spec task to needs-you; follow-up task"]
 fn a_question_on_a_spec_task_leaves_the_plan_approvable_after_answer() {
     // Probe: after the question is answered, can the plan still be approved (spec -> planned)?
     let f = Fixture::new(Some(YES), BOARD);
@@ -237,8 +235,8 @@ fn a_question_on_a_spec_task_leaves_the_plan_approvable_after_answer() {
     .unwrap();
     assert_eq!(
         stage_of(&s, "T1"),
-        Stage::NeedsYou,
-        "question moved T1 out of spec"
+        Stage::Spec,
+        "question left T1 in spec"
     );
     s.move_task(MoveTaskInput {
         id: "T1".into(),
@@ -246,6 +244,13 @@ fn a_question_on_a_spec_task_leaves_the_plan_approvable_after_answer() {
         reason: None,
     })
     .expect("approving the plan after the answer");
+}
+
+#[test]
+fn roundup_next_step_puts_ready_tasks_ahead_of_plans_awaiting_approval() {
+    let f = Fixture::new(Some(YES), BOARD);
+    let step = f.store().roundup().unwrap().next_step;
+    assert!(step.starts_with("Claim T3"), "got: {step}");
 }
 
 fn stage_of(s: &SqliteStore, id: &str) -> Stage {
