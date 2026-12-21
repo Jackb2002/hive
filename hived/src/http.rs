@@ -17,6 +17,7 @@ use crate::event::{Event, EventKind, NeedsYouReason};
 use crate::model::{Level, Question, Stage};
 use crate::settings::{self, Settings, SettingsError};
 use crate::tools::{AddTaskInput, BoardRules, EditTaskInput, SetRulesInput, TaskView, ToolError};
+use crate::upgrade::Server;
 use axum::extract::{FromRef, FromRequestParts, Path, Query, Request, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
@@ -437,11 +438,12 @@ pub struct Guard {
     pub port: Option<u16>,
 }
 
-/// The routes' state: the store and the guard.
+/// The routes' state: the store, the guard, and this process's build and hand-over switch (T19).
 #[derive(Clone)]
 pub struct AppState {
     pub store: SharedStore,
     pub guard: Arc<Guard>,
+    pub server: Arc<Server>,
 }
 
 impl FromRef<AppState> for SharedStore {
@@ -451,9 +453,19 @@ impl FromRef<AppState> for SharedStore {
 }
 
 pub fn router(store: SharedStore, guard: Guard) -> Router {
+    router_for(
+        store,
+        guard,
+        Arc::new(Server::new(crate::upgrade::this_build())),
+    )
+}
+
+/// [`router`] for a given [`Server`], whose hand-over stops the streams.
+pub fn router_for(store: SharedStore, guard: Guard, server: Arc<Server>) -> Router {
     let state = AppState {
         store,
         guard: Arc::new(guard),
+        server,
     };
     let project = "/api/projects/{p}";
     Router::new()
@@ -462,6 +474,8 @@ pub fn router(store: SharedStore, guard: Guard) -> Router {
         .route("/events", post(post_event))
         .route("/api/projects", get(list_projects))
         .route("/api/presets", get(list_presets))
+        .route("/api/build", get(get_build))
+        .route("/api/handover", post(handover))
         .route(project, get(get_project))
         .route(&format!("{project}/stream"), get(stream))
         .route(&format!("{project}/events"), get(list_events))
@@ -518,6 +532,42 @@ pub async fn serve_with(
         port: Some(port),
     };
     axum::serve(listener, router(store, guard)).await
+}
+
+/// How long a handed-over web server waits for open requests before it lets them go.
+const HANDOVER_DRAIN: Duration = Duration::from_secs(3);
+
+/// Serves the routes until `server` is handed over to a newer hived (T19): then it stops
+/// taking connections, frees the port, ends the live streams (the dashboard reconnects to the
+/// new one) and returns the build it handed to. `Ok(None)` only if the server stopped by itself.
+pub async fn serve_until_handover(
+    listener: TcpListener,
+    store: SharedStore,
+    token: String,
+    server: Arc<Server>,
+) -> std::io::Result<Option<crate::upgrade::Build>> {
+    let port = listener.local_addr()?.port();
+    let guard = Guard {
+        token,
+        port: Some(port),
+    };
+    let app = router_for(store, guard, server.clone());
+    let stopping = server.clone();
+    let serve = axum::serve(listener, app).with_graceful_shutdown(async move {
+        stopping.stopped().await;
+    });
+    let run = tokio::spawn(async move { serve.await });
+    tokio::select! {
+        r = run => {
+            r.map_err(std::io::Error::other)??;
+        }
+        _ = async {
+            server.stopped().await;
+            // Graceful shutdown has dropped the listener by now; give open answers a moment.
+            tokio::time::sleep(HANDOVER_DRAIN).await;
+        } => {}
+    }
+    Ok(server.handed_to())
 }
 
 /// The header write routes need.
@@ -753,6 +803,42 @@ pub async fn asset(Path(file): Path<String>) -> Response {
     asset_response(&file)
 }
 
+/// `GET /api/build`: this hived's [`Build`](crate::upgrade::Build): version, git commit, build
+/// time, schema and start time. The dashboard footer shows it; a newer hived reads it to decide
+/// whether to ask for the port (T19).
+pub async fn get_build(State(app): State<AppState>) -> Response {
+    Json(&app.server.build).into_response()
+}
+
+/// `POST /api/handover` (token): the body is the asking hived's build. If it is newer than this
+/// one, this web server stops (an `--mcp` process keeps its MCP session) and the answer is
+/// `{"handed_over": true, "from": <this build>}`; otherwise `409`, and nothing changes.
+pub async fn handover(_: Authorized, State(app): State<AppState>, body: String) -> Response {
+    let theirs: crate::upgrade::Build = match parse_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let mine = &app.server.build;
+    if !theirs.newer_than(mine) {
+        return error(
+            StatusCode::CONFLICT,
+            format!(
+                "this hived {} is as new as {} or newer; it keeps the port",
+                mine.describe(),
+                theirs.describe()
+            ),
+        );
+    }
+    eprintln!(
+        "hived: handing the web server to hived {} (pid {}); this one {} stops serving HTTP",
+        theirs.describe(),
+        theirs.pid,
+        mine.describe()
+    );
+    app.server.hand_over(theirs);
+    Json(json!({ "handed_over": true, "from": mine })).into_response()
+}
+
 /// `POST /events`: one event as JSON. 202 `{"id": n}`, or 400 `{"error"}` when invalid.
 /// A sent `id` is ignored: the store assigns it.
 pub async fn post_event(State(store): State<SharedStore>, body: String) -> Response {
@@ -811,6 +897,7 @@ pub struct StreamQuery {
 /// `: ping` comment line. 404 for an unknown project.
 pub async fn stream(
     State(store): State<SharedStore>,
+    State(app): State<AppState>,
     Path(p): Path<String>,
     Query(q): Query<StreamQuery>,
     headers: HeaderMap,
@@ -827,7 +914,7 @@ pub async fn stream(
     };
     let after = last_event_id.or(q.after).unwrap_or(newest);
     let (tx, rx) = mpsc::channel(64);
-    tokio::spawn(pump(store, p, after, tx));
+    tokio::spawn(pump(store, p, after, tx, app.server.subscribe()));
     Sse::new(ReceiverStream::new(rx))
         // axum writes a comment as `: <text>`, so this is `: ping` on the wire.
         .keep_alive(KeepAlive::new().interval(STREAM_PING).text("ping"))
@@ -836,13 +923,23 @@ pub async fn stream(
 
 type SseItem = Result<SseEvent, Infallible>;
 
-/// Polls the store and forwards new events until the client goes away.
-async fn pump(store: SharedStore, project: String, mut after: i64, tx: mpsc::Sender<SseItem>) {
+/// Polls the store and forwards new events until the client goes away, or this web server is
+/// handed over (the stream ends, so the client reconnects to the new one).
+async fn pump(
+    store: SharedStore,
+    project: String,
+    mut after: i64,
+    tx: mpsc::Sender<SseItem>,
+    mut handed: tokio::sync::watch::Receiver<Option<crate::upgrade::Build>>,
+) {
     let mut tick = tokio::time::interval(STREAM_POLL);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
-        tick.tick().await;
-        if tx.is_closed() {
+        tokio::select! {
+            _ = tick.tick() => {}
+            _ = handed.wait_for(Option::is_some) => return,
+        }
+        if tx.is_closed() || handed.borrow().is_some() {
             return;
         }
         // Drain: a full batch means there may be more right now.

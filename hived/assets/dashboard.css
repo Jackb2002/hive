@@ -475,3 +475,7 @@ body:has(.drag-ghost) { user-select: none; cursor: grabbing; }
 .bd-row .bd-field { flex: 1; }
 .bd-form .act-row .spacer { flex: 1; }
 .btn.danger { color: var(--bad); }
+
+/* The serving build (T19): version, commit and start time, quiet at the foot of the page. */
+.build-foot { padding: 12px 16px 16px; font-size: 11px; text-align: right; }
+.build-foot[hidden] { display: none; }

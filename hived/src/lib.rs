@@ -12,3 +12,4 @@ pub mod pause;
 pub mod settings;
 pub mod store;
 pub mod tools;
+pub mod upgrade;

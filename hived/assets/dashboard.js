@@ -2088,6 +2088,31 @@ setInterval(() => {
   else if (S.mode === "project" && S.state) whenIdle(renderTimes);
 }, 15000);
 
+// ---------- footer: the serving build (T19) ----------
+
+/** "hived 0.1.0 · abc1234 · started 14:20:07 (2h)": which hived serves this page. A newer build
+ *  takes the port over from an older one, so this changes after an upgrade; re-read now and then. */
+async function loadBuild() {
+  let foot = $("build");
+  if (!foot) {
+    foot = h("footer", { id: "build", class: "build-foot muted mono", "aria-label": "Serving build" });
+    document.body.append(foot);
+  }
+  try {
+    const b = await getJSON("/api/build");
+    const started = b.started ? `started ${new Date(b.started).toLocaleString([], { hour12: false })} (${since(b.started)})` : "";
+    put(foot,
+      h("span", { title: `schema ${b.schema}, pid ${b.pid}` }, `hived ${b.version}`),
+      " · ", h("span", { title: "git commit" }, b.commit),
+      started ? [" · ", h("span", { title: b.started }, started)] : null);
+    foot.hidden = false;
+  } catch (_) {
+    foot.hidden = true; // an older hived without /api/build, or ?demo
+  }
+}
+loadBuild();
+setInterval(loadBuild, 15000);
+
 // ?demo: fake the v2 routes in the page (demo.js) for trying the dashboard without them.
 if (new URLSearchParams(location.search).has("demo")) {
   const s = document.createElement("script");

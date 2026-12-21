@@ -42,3 +42,9 @@ hive needs hived: the board lives only in its database, and every skill reads an
 cargo install --path /Users/jackpersonal/Projects/hive-kiln/hive/hived
 ```
 Or set `HIVED` to a binary's path. Details: [hived](components/hived.md#starting-it).
+
+After rebuilding, roll the dashboard over to the new build without waiting for every session to end:
+```bash
+nohup hived upgrade >> ~/.hive/upgrade.log 2>&1 &
+```
+It runs the pending migrations on a copy of `~/.hive/hive.db` first and stops with the error if one fails, leaving everything as it was. Otherwise it migrates the database, asks the older hived serving port 7473 to hand over (that one keeps its MCP session) and serves the dashboard; the footer shows the serving build's version, commit and start time. A hived built before T19 can't hand over: the first time, the new build serves once the old one's session ends.
