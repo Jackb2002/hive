@@ -187,7 +187,7 @@ hive building itself. The organiser is the main `Organiser` session; children ru
 - status: needs-you
 - depends: none
 - owner: claude/t16-scratch-error-b1f051
-- files: hived/src/mcp/mod.rs, hived/src/tools.rs, hived/src/main.rs, hived/tests/scratch_error*.rs
+- files: hived/src/mcp/mod.rs, hived/src/tools.rs, hived/src/main.rs, hived/src/http.rs, hived/tests/scratch_error*.rs
 - spec: docs/events.md
 - done-when:
   - [ ] In a scratch project on the live database, hive's tools say "this is a scratch project, so hive is off; set HIVE_DB to use a test database", not "no hive.toml"
