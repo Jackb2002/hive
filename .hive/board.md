@@ -147,9 +147,9 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [x] The writer agent can run the commands its task's done-when names (Bash), still never changing behaviour
 
 ## T13: Drag cards between columns on the dashboard
-- status: needs-you
+- status: done
 - depends: T7, T10
-- owner: claude/t13-drag-cards-eccba8
+- owner: none
 - role: designer
 - files: hived/assets/dashboard.js, hived/assets/dashboard.css, hived/assets/demo.js, hived/src/**, hived/migrations/**, hived/tests/**, mod/hive-panel/**, skills/organise/**, docs/components/dashboard.md, docs/events.md
 - spec: docs/components/dashboard.md
