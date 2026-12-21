@@ -6,7 +6,7 @@ The role and its rules: `${CLAUDE_PLUGIN_ROOT}/docs/components/organiser.md`. Ch
 
 ## Every form starts here
 1. **hived or the files:** check once, as `${CLAUDE_PLUGIN_ROOT}/docs/components/skills.md#hived-or-the-files` says (one `list_tasks`). With hived, also call `roundup` for open questions.
-2. **Where this session is:** the organiser runs in the project's main checkout, on the default branch (`origin/HEAD`, else `main`, else `master`). The **project root** is the folder holding the project's `hive.toml` (the one hive's tools read), as an absolute path; it must be its repo's top level (`git -C <root> rev-parse --show-toplevel` gives it back), else say so and stop. This session's own folder may be elsewhere (a parent folder, a parent repo): run every git command below as `git -C <root> …`, and note the project's git common dir (`git -C <root> rev-parse --path-format=absolute --git-common-dir`) for the briefs. If `git rev-parse --absolute-git-dir` differs from `git rev-parse --path-format=absolute --git-common-dir` (a linked worktree; the plain forms differ in any subfolder) or the branch isn't the default, say so and stop: children branch from the default branch, and with hived the board mirror pauses while the main checkout is elsewhere. Never `git switch` the main checkout.
+2. **Where this session is:** the **project root** (`<root>`) is the folder holding the project's `hive.toml`: this session's folder or the nearest folder above it that holds one (the one hive's tools read). If none does, ask the person for the project's absolute path (one prompt: give the path, or stop). Resolve symlinks (`cd "<root>" && pwd -P`) and use that path everywhere. It must be its repo's top level (`git -C "<root>" rev-parse --show-toplevel` prints the same path), else say so and stop. This session's own folder or repo may be something else (a parent folder, a parent repo), so every git command in this skill runs as `git -C "<root>" …`, and every `.hive/…` path means `<root>/.hive/…`. Note the project's git common dir (`git -C "<root>" rev-parse --path-format=absolute --git-common-dir`) for the briefs. The project root must be the project's main checkout, on the default branch (`origin/HEAD`, else `main`, else `master`): if `git -C "<root>" rev-parse --absolute-git-dir` differs from `git -C "<root>" rev-parse --path-format=absolute --git-common-dir` (a linked worktree; the plain forms differ in any subfolder) or `git -C "<root>" branch --show-current` isn't the default, say so and stop: children branch from the default branch, and with hived the board mirror pauses while the main checkout is elsewhere. Never `git switch` the main checkout.
 3. **Settings** from `hive.toml`: `project.name`, `project.serial_files`, `[organiser] max_children` (2 if unset), `[organiser] archive_after_merge` (`yes` if unset), `[workflow] needs_you` (`every-merge` if unset), `[workflow] approve_plans` (`no` if unset).
 4. **App or terminal:** the app path is used when this session has the Claude desktop app's session tools (`mcp__ccd_session__start_session`, `mcp__ccd_session_mgmt__list_sessions`, `archive_session`, `set_session_title`; they may be deferred: load them with tool search `select:<names>`). Otherwise the terminal path: print what to run and let the person run it.
 5. **Names:** this session is `{Project} : Organiser`, each child `{Project} : T<n> <Title>`, where `{Project}` is `project.name` with a capital first letter and `<Title>` is the task title cut to a few words (`Kiln : T3 Hotkeys`). On the app path, if this session's title isn't `{Project} : Organiser`, rename it with `set_session_title("self", …)` once.
@@ -37,13 +37,13 @@ With no ids, use the set from the rules. With ids, check each against the rules 
 - Lower task ids first otherwise.
 
 **For each task:**
-1. Run `/hive:handover T<n>`: it writes the child brief to `.hive/briefs/T<n>.md` in this checkout. Don't commit briefs.
+1. Run `/hive:handover T<n>`: it writes the child brief to `<root>/.hive/briefs/T<n>.md`. Don't commit briefs.
 2. Start the child:
    - **App path:** `start_session` with `initiation: "user_asked"` (the person asked by running this form or saying yes above), `context: "fresh"`, `cwd` = the project root (always, even when it's this session's own folder: without it the app cuts the worktree from whatever repo this session's folder is in), `use_worktree: true`, `source_branch` = the default branch, `branch_name: "t<n>-<short-slug>"`, `title` = the child's name, `prompt` = the brief, `background` = two lines: what the project is, and that this is one task of several run by `{Project} : Organiser`, which merges. The app adds a prefix and suffix to the branch; the child claims with the branch it's actually on.
    - **Terminal path:** print, for the person to run:
      ```
-     git -C <root> worktree add ../<repo>-t<n> -b t<n>-<short-slug> <default-branch>
-     cd <root>/../<repo>-t<n> && claude -n "<child name>" "$(cat <main checkout>/.hive/briefs/T<n>.md)"
+     git -C "<root>" worktree add "../<repo>-t<n>" -b t<n>-<short-slug> <default-branch>
+     cd "<root>/../<repo>-t<n>" && claude -n "<child name>" "$(cat "<root>/.hive/briefs/T<n>.md")"
      ```
 3. **Board:** with hived, nothing: the child claims through `claim_task` when it runs `/hive:build T<n>`. Without hived, set the task's `status: building` and `owner:` to the branch in `.hive/board.md` here (on the app path, the branch from `start_session`'s result, else `t<n>-<short-slug>`), then commit the board alone (`board: T3 building`).
 
@@ -68,7 +68,7 @@ Then show the needs-you queue as in the bare form.
 2. Without hived, commit `.hive/board.md` if `/hive:merge` left it changed. With hived, if the mirror changed, commit it alone (`board: T3 done`).
 3. **For each task now `done`:** delete `.hive/briefs/T<n>.md`. If `archive_after_merge` is `yes`, ask the person once, naming every child session to archive. On yes:
    - **App path:** find each session by its exact title in `list_sessions` and `archive_session` it (with its `label`), reason `T<n> merged`. Archiving removes its worktree. Never clear or reuse a child session for another task.
-   - **Terminal path:** print `git worktree remove ../<repo>-t<n>` and `git branch -d <branch>` for each.
+   - **Terminal path:** print `git -C "<root>" worktree remove "../<repo>-t<n>"` and `git -C "<root>" branch -d <branch>` for each.
 4. Children still running were branched before this merge: `/hive:merge` rebases each when its turn comes, so don't message them about it.
 5. Show what became ready and offer the `start` form for it.
 
