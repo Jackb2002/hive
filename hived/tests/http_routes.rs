@@ -184,6 +184,7 @@ fn view(t: Task, since: u64) -> TaskView {
         blocked_reason: None,
         approved: false,
         needs_you_reason: None,
+        start_requested: None,
         task: t,
     }
 }

@@ -523,10 +523,22 @@ export function offlineView(ui: UI, lv: Live, snap: Snapshot, wide: boolean) {
   )
 }
 
-/** The band's row: "hive · 2 need you · T4 ready to merge". */
+/** Ids of planned tasks the person asked to start (T13) that nobody has claimed yet, oldest ask first (hived's `start_requested`). */
+export function startRequested(s: ProjectState): string[] {
+  return s.tasks
+    .filter(t => t.stage === 'planned' && t.start_requested)
+    .map((t, i) => ({ id: t.id, at: t.start_requested as string, i }))
+    .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.i - b.i))
+    .map(x => x.id)
+}
+
+/** The band's row: "hive · 2 need you · T4 ready to merge", plus "▶ T3 start requested" while one waits. */
 export function bandText(s: ProjectState): string {
   const n = s.needs_you.length
   const top = s.needs_you.find(x => x.reason === 'merge') ?? s.needs_you[0]
+  const starts = startRequested(s)
+  const start = starts.length === 0 ? '' : starts.length === 1 ? `▶ ${starts[0]} start requested` : `▶ start requested: ${starts.join(', ')}`
+  const need = n === 0 && start ? '' : `${n} need${n === 1 ? 's' : ''} you${top ? ` · ${itemLine(top, s)}` : ''}`
 
-  return `hive · ${n} need${n === 1 ? 's' : ''} you${top ? ` · ${itemLine(top, s)}` : ''}`
+  return ['hive', need, start].filter(Boolean).join(' · ')
 }

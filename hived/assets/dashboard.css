@@ -417,3 +417,39 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--focus); }
   .tabs { margin-left: 0; }
   .choices { grid-template-columns: 1fr; }
 }
+
+/* Drag between columns (T13). */
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+[data-drag] { cursor: grab; }
+[data-drag].drag-held { opacity: 0.4; cursor: grabbing; }
+[data-drag]:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+body:has(.drag-ghost) { user-select: none; cursor: grabbing; }
+.drag-ghost {
+  position: fixed; z-index: 50; pointer-events: none; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  background: var(--panel); border: 1px solid var(--focus); border-radius: 6px; padding: 6px 10px; font-weight: 600; opacity: 0.9;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25); transform: rotate(1deg);
+}
+.drag-ghost .id { font-family: var(--mono); font-size: 12px; color: var(--muted); margin-right: 4px; font-weight: 500; }
+.col.drag-lit { outline: 1px solid var(--focus); background: color-mix(in srgb, var(--focus) 8%, var(--panel-2)); }
+.col.drag-target { outline: 2px solid var(--focus); }
+.col.drag-dim.drag-target, .col.drag-refuse.drag-target { outline: 2px dashed var(--bad); }
+.col.drag-own.drag-target { outline: 2px dotted var(--muted); }
+.col.drag-lit.drag-target { outline-width: 2px; background: color-mix(in srgb, var(--focus) 16%, var(--panel-2)); }
+.col.drag-refuse { outline: 1px dashed var(--focus); }
+.col.drag-refuse.drag-target { outline-width: 2px; }
+.col.drag-dim { opacity: 0.4; cursor: not-allowed; }
+.drop-hint { color: var(--muted); font-size: 12px; padding: 2px 4px 6px; }
+.col.drag-refuse .drop-hint { visibility: hidden; }
+.col.drag-refuse.drag-target .drop-hint { visibility: visible; color: var(--bad); }
+.drag-q { background: var(--panel); border: 1px solid var(--focus); border-radius: 6px; padding: 6px; }
+.badge.starting { color: var(--needs); display: inline-flex; align-items: center; gap: 5px; white-space: normal; }
+.badge.starting .pulse { width: 6px; height: 6px; border-radius: 50%; background: currentColor; animation: starting-pulse 1.2s ease-in-out infinite; }
+@keyframes starting-pulse { 50% { opacity: 0.25; } }
+@media (prefers-reduced-motion: reduce) {
+  .drag-ghost { transform: none; }
+  .badge.starting .pulse { animation: none; }
+}
+.card, .need { position: relative; }
+.drag-grip { position: absolute; top: 4px; right: 6px; z-index: 1; padding: 2px 6px; color: var(--faint); cursor: grab; touch-action: none; user-select: none; }
+.card .act-msg, .need .act-msg { white-space: normal; margin: 0 10px 8px; }
+.drag-held { touch-action: none; }

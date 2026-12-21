@@ -47,6 +47,127 @@ Plain HTML and a small script served by hived; live updates from `/api/projects/
 ## Actions (v2)
 On needs-you items, cards and the task panel: tick a manual check, answer a question, approve a merge (with a note), send a task back to building, release a claim. Each sends the token from the page ([v2 contract](../v2-plan.md#safety-for-write-routes)); errors show hived's own text. A settings screen (`#/p/<project>/settings`) edits `hive.toml` with presets. `?demo` fakes the write routes in the page for trying the UI without a real project.
 
+## Drag between columns (T13)
+Drag a card to another column instead of hunting for its button. It is only a faster way to the actions that already exist: nothing moves without one short question, and hived stays the judge of what's allowed.
+
+### Which columns light up
+The dashboard holds a copy of `Stage::can_move_to` (same table as [hived-contract](../hived-contract.md#stage-moves); a test in the dashboard's script check compares the two). While a card is held, each column is one of:
+| State | When | Look | On drop |
+|---|---|---|---|
+| **Lit** | `from.can_move_to(col)` and not Done | accent border and tint (`--accent`), label "Drop to move" in the header | opens the question |
+| **Refuses** | Done, only when the card is in `review` or `needs-you` (so `can_move_to` says yes but merges aren't done here) | lit dashed, with the lock text "Merges go through the organiser" in the column | nothing is sent; the message stays on the card (see below) |
+| **Dimmed** | everything else, including the card's own column | 40% opacity, `cursor: not-allowed` | nothing; the card snaps back, one-line message "T3 can't go from building to planning" under the card |
+
+Per source:
+| From | Lit | Question (below) |
+|---|---|---|
+| backlog | spec | move |
+| spec | planned | move |
+| planned | building | start |
+| building | verifying, planned | move / release |
+| verifying | review, building, needs-you | move / send back / move |
+| review | building, needs-you, done* | send back / move / refused |
+| needs-you | building, review, done* | send back / move / refused |
+| done | none (every column dimmed) | |
+| any but done | blocked (if the board shows a Blocked column) | block |
+| blocked | none yet (the snapshot has no `blocked_from` and there is no unblock action on the page; the card isn't draggable) | |
+
+\* Done always shows as Refuses, never as Lit, even though hived would take `review → done` when the project asks for no merges: approving stays the "Approve" button. A drop on Done never sends anything.
+
+### The question
+One inline strip under the card, in the target column, reusing the action form used by "Send back" (`actForm`: same busy key pattern `drag:T3`, same `act-msg` line, same Enter to send and Escape to cancel). Text is the question; one decision; nothing is sent until Yes.
+| From → to | Question | Reason box | Buttons | Sends |
+|---|---|---|---|---|
+| any back to `building` (verifying, review, needs-you) | "Send T3 back to building? What needs fixing?" | yes, required (Yes stays off while empty) | **Send back** / Cancel | `POST …/tasks/T3/move {to:"building", reason}` |
+| backlog → spec, spec → planned | "Move T3 to Spec?" / "Move T3 to Planned?" | no | **Move** / Cancel | move `{to}` |
+| building → verifying | "Move T3 to verifying? The gate normally does this." | optional ("why?") | **Move** / Cancel | move `{to, reason}` |
+| verifying → review, verifying/review → needs-you | "Move T3 to Review?" / "Move T3 to Needs you? Why does it need a person?" | needs-you: required | **Move** / Cancel | move |
+| building → planned | "Release T3? Its session is told to stop; the work stays on its branch." | no | **Release** / Cancel | `POST …/release` (existing) |
+| any → blocked | "Block T3? What is it waiting on?" | required | **Block** / Cancel | move `{to:"blocked", reason}` |
+| blocked → its old stage | "Unblock T3 back to Building?" | no | **Unblock** / Cancel | the existing unblock action |
+| planned → building | "Start T3 now?" (see next) | no | **Start** / Cancel | move `{to:"building"}` |
+
+- **Yes:** button says "Sending…" (busy); on success a `✓` line ("T3 moved to Review") and the card slides to its new column with the next refresh. **Cancel / Escape / click away:** the strip closes and the card is exactly where it was; nothing is sent.
+- **hived says no** (409/400, or `can't move…`): its own text shows in red (`act-msg bad`, `role="alert"`) on the card, the strip stays open so the person can edit the reason or cancel. The card never moves on its own. A message stays until the next action on that card, the card changes, or 12 s after the pointer leaves it (no timer while it holds focus).
+- **Done refusal:** the drop shows "Merges go through the organiser. Approve the merge on the card." as a red message on the card, with no strip, and no shortcut: the Approve button is on the same card.
+
+### Planned → Building is "start", not a move
+A claim needs a branch and a session, so the dashboard can't move the task itself.
+**Chosen:** the dashboard posts the *same* move route (`to:"building"`) for a planned card. For that one pair hived's `act_move` does not append `task.stage`; it checks the task is startable and records **`start.requested`** `{task}` (agent `you`, by token) and answers `200 {requested:true}`. Why this over a new route: one route for every drop, so the page has no start-specific code path beyond the label; and the readiness rules (dependencies done, `files` free of running tasks, project not paused) live only in hived, which already knows them (`next_ready`, `NotReady`, `FilesOverlap`), so the page can't disagree with it. The card's `ready` flag is only a hint. Rejected: a `POST …/start` route (a second path to keep in step) and posting `task.claim` from the page (no branch, no session).
+
+hived's checks, in order, each a refusal whose text the card shows:
+| Check | Text |
+|---|---|
+| project paused (`paused` on GET /api/projects/{p}) | "Paused by <by> since <time>: nothing starts until it's resumed." (`Paused` has `since`, `by`; no free-text reason) |
+| a dependency isn't done | "T3 can't start: waiting for T1, T2." (ids of the undone ones) |
+| files overlap a task in building/verifying/review | "T3 can't start: it changes files T5 is using (src/app.rs)." |
+| already requested and not yet claimed | "Already asked to start T3." |
+| otherwise | recorded |
+
+- Hived's refusals are 409 `Conflict` (400 for a move it doesn't allow). Built in `hived/src/store/actions.rs` (`start_as_you`), answered `200 {requested:true, task}`.
+- **Before dropping** the page also helps with what it already has: if `!t.ready` the question text is replaced by the refusal ("Start T3? It isn't ready yet: waiting for T1") and **Start** is off; while `S.state.paused` the Building column is **Refuses** with the paused text. The page never tries to compute overlaps; it relies on hived's text on the drop.
+- **Question when ready:** "Start T3 now?" — **Start** asks the organiser to run `/hive:organise start T3`; Cancel leaves it.
+- **After Yes:** the card shows a chip `starting…` (pulsing dot) and stays in Planned; its drag handle is off. hived says so in the snapshot: `start_requested` (when) on the task, set from the database (not the recent events) while the latest of its `start.requested` (from you, never a hook's), `task.stage`, `task.claim` and `task.release` is that request. A claim, a release, any stage change (a board edit counts) or a newer ask clears it, so a task that leaves planned and comes back is asked afresh.
+- **If it never clears:** after 2 minutes the chip text becomes `still waiting for the organiser session` (using the T17 delivery line when `deliveries` has it), the card becomes draggable again and the person may ask again (hived refuses a second ask before the 2 minutes with "Already asked to start T3."). No "Withdraw" (YAGNI).
+
+### How the organiser gets it (T17)
+`start.requested` is one more T17 pending action, no new delivery route: `delivery_target` → the organiser; `delivery_text` → "The person asked to start T3: run `/hive:organise start T3`." Needs hived's migration adding `start.requested` next to `action.delivered`, a line in [events](events.md), and `/hive:organise` listing pending requests (so it runs without the panel too). In the desktop app the panel mod in the organiser session takes it and submits the prompt; it needs no change. A request that `start_requested` no longer shows (see above) is no longer pending. A `start.requested` posted over `POST /events` is always marked `data.unverified`, whoever it names.
+**Panel band** (mod/hive-panel), one line while one is pending: `▶ T3 start requested`. Several: `▶ start requested: T3, T5`. It goes with the claim.
+
+### Keyboard
+Cards are focusable (`tabindex=0`, `role="button"`, `aria-roledescription="draggable card"`, `aria-describedby` on a hint: "Press Space to pick up").
+| Key | Does |
+|---|---|
+| Space or Enter on a card | pick up: columns light and dim as for a mouse drag; focus stays on the card; the card is held (`aria-grabbed`-style state class) |
+| ← / → | move the target column across **all** columns, landing on refused ones too (so the person hears why rather than the cursor skipping); dimmed columns are announced "not allowed" and Enter on them does nothing |
+| Enter or Space | drop on the current target: opens the question, focus goes to its first field (reason box, else the main button) |
+| Escape | while held: put it down, nothing sent; in the question: Cancel. Focus returns to the card |
+| Tab | puts the card down (cancel) and moves on |
+Announcements in one visually hidden `aria-live="polite"` region: "Picked up T3. Columns you can drop it on: Verifying, Planned.", "Building. Allowed." / "Done. Not allowed: merges go through the organiser.", "Dropped T3 on Building. Question: Send T3 back to building?", "Cancelled. T3 stays in Review.", and the result text of the action (success, or hived's refusal, `role="alert"`).
+
+### Look and motion
+- The held card dims in place (placeholder keeps its height); a ghost follows the pointer (a copy at 90% opacity, `--shadow-lift`, tilt 1°), id and title on one line, clamped to 28 characters with an ellipsis (full title in the `title` attribute); in a narrow column it keeps its width.
+- Hover on a lit column: stronger tint and a 2px accent outline; hover on Refuses: the lock text turns visible. Dimmed columns never highlight.
+- Dropping on empty columns is allowed: the placeholder text "Drop here" shows in them while dragging.
+- `prefers-reduced-motion`: no ghost tilt, no pulse, no slide; the card simply appears in its column. The `starting…` dot is static.
+- Use `--accent`, `--bg-lane`, `--danger`, existing `.badge` and `.act-msg` classes; no new colours.
+- A needs-you lane card can be dragged too (it's the same card); dropping it on Building from the lane is the demo case.
+- Touch: the same pointer events, long-press (300 ms) starts a drag; the buttons stay available everywhere.
+
+### Busy, redraws and reconnects
+- A held card and an open question count as busy (T18): `S.ui.busy["drag"]` is set from pick-up until the drop closes or is cancelled, and `S.ui.open["drag:T3"]` for the strip, so `whenIdle` redraws wait and the board does not re-render under the pointer. Snapshots are still absorbed into state; they paint after the drag ends.
+- If the stream drops mid-drag (T10 `reconnecting…`, `isStale()`): the drag is cancelled, the card returns, and the banner says "Lost the connection; nothing was sent." An open question stays but **Yes** is disabled (as the Pause button is) until live, with the line "reconnecting…". If the card's stage changed meanwhile (another window moved it) the strip closes with "T3 moved to X while you were deciding; ask again."
+- While sending, a reconnect doesn't cancel the request; the result line shows when it lands.
+
+### Errors and edges
+| Case | Shows |
+|---|---|
+| no token on the page | the same text the other actions show; drag still lights columns, and the drop shows the error line |
+| hived unreachable / 5xx | "Couldn't reach hived: <text>. Nothing moved." in red; strip stays open, Yes works again |
+| long title | one line in ghost and question ("Send T3 back to building?" never includes the title) |
+| long reason | the box grows to 4 lines then scrolls; sent as typed |
+| empty column | "Drop here" placeholder while dragging |
+| needs-you lane and board both hold the card | one drag state; the strip appears where the drag started |
+| dropping on the card's own column | no-op, no message |
+
+### `?demo`
+Drag, the question and the keyboard all work on `?demo` (the same code; `demo.js` answers the routes).
+| Request | Demo answers |
+|---|---|
+| move to an allowed stage | moves the task (`task.stage` event) as now |
+| move `to:"done"` | 409 "Merges go through the organiser" |
+| move planned → building, ready | records a `start.requested` event, answers `{requested:true}`; the card shows `starting…`; after 4 s the demo posts `task.claim` + `task.stage` (building) and the chip clears |
+| move planned → building, not ready | 409 "T3 can't start: waiting for T1." (also overlap text when `files` overlap) |
+| demo paused | 409 paused text |
+| release | as now |
+Demo events carry no token, so they reach no session (T17).
+
+### Manual check (done-when 6)
+1. Open the dashboard at `/?demo`. Drag a needs-you card (in the lane or its column) over the board: Building and Review light up; Planned, Spec and the rest dim; Done shows the lock text.
+2. Drop it on Building. See "Send T… back to building? What needs fixing?". Type a reason, press **Send back**: the card is in Building.
+3. Drag another card to Done: nothing moves, and "Merges go through the organiser" shows on the card.
+4. Pick a card with Tab, Space, → to a column, Enter: the same question opens; Escape leaves the card where it was.
+
 ## Actions reach the session they're for (T17)
 An action on the dashboard or in the panel is the person's word, given once. hived records it as an event; it then has to reach the session that acts on it, at once, without the person repeating it in that session's chat.
 

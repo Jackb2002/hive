@@ -283,6 +283,14 @@ pub trait Store: Send + Sync + 'static {
         Err(read_only())
     }
 
+    /// Dropping a planned task on `building` (T13): a claim needs a branch and a session, so
+    /// this checks the task can start and records `start.requested` instead of moving it.
+    /// `None` when the move isn't that pair (the caller moves as usual).
+    fn act_start(&self, project: &str, id: &str, to: Stage) -> Result<Option<Value>, ActionError> {
+        let _ = (project, id, to);
+        Ok(None)
+    }
+
     /// `tick` as you.
     fn act_tick(
         &self,
@@ -883,7 +891,8 @@ pub struct SettingsBody {
     pub etag: String,
 }
 
-/// `POST /api/projects/{p}/tasks/{id}/move` `{to, reason?}`: `move_task` as you.
+/// `POST /api/projects/{p}/tasks/{id}/move` `{to, reason?}`: `move_task` as you. Planned →
+/// building records `start.requested` and answers `{requested: true, task}` (T13).
 pub async fn move_task(
     _: Authorized,
     State(store): State<SharedStore>,
@@ -894,7 +903,14 @@ pub async fn move_task(
         Ok(b) => b,
         Err(r) => return r,
     };
-    act(&store, move |s| s.act_move(&p, &id, b.to, b.reason)).await
+    act(&store, move |s| {
+        if let Some(requested) = s.act_start(&p, &id, b.to)? {
+            return Ok(requested);
+        }
+        let view = s.act_move(&p, &id, b.to, b.reason)?;
+        Ok(serde_json::to_value(view).map_err(anyhow::Error::from)?)
+    })
+    .await
 }
 
 /// `POST /api/projects/{p}/tasks/{id}/tick` `{item, done?}`: `tick` as you.

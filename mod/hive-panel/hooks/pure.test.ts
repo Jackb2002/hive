@@ -4,7 +4,7 @@ import { errorLine, pickPort, pickTokenFile } from './api'
 import { parseCommand } from './actions'
 import { itemLine, liveStatusLine, nextBackoff, parseSse } from './live'
 import { mainCheckout, matchProject } from './project'
-import { bandText } from './views'
+import { bandText, startRequested } from './views'
 import type { ProjectState, ProjectSummary } from '../types'
 
 const PROJECTS: ProjectSummary[] = [
@@ -116,4 +116,21 @@ test('status line and band text read from hived', () => {
   expect(liveStatusLine(STATE)).toBe('kiln · 1 building · 2 need you · 1 ready')
   expect(itemLine(STATE.needs_you[0], STATE)).toBe('T2 1 manual check')
   expect(bandText(STATE)).toBe('hive · 2 need you · T4 ready to merge')
+})
+
+test('the band lists planned tasks asked to start until hived clears the request (T13)', () => {
+  const planned = (id: string, at?: string) => ({ ...STATE.tasks[0], id, stage: 'planned', start_requested: at ?? null })
+  const base = { ...STATE, needs_you: [] }
+  const asked = { ...base, tasks: [planned('T3', '2026-12-21T10:00:00Z'), planned('T5')] }
+  expect(startRequested(asked)).toEqual(['T3'])
+  expect(bandText(asked)).toBe('hive · ▶ T3 start requested')
+  const two = { ...base, tasks: [planned('T3', '2026-12-21T10:00:00Z'), planned('T5', '2026-12-21T10:01:00Z')] }
+  expect(bandText(two)).toBe('hive · ▶ start requested: T3, T5')
+  // A request on a task that left planned is not listed (hived clears it too).
+  const moved = { ...two, tasks: [planned('T3', '2026-12-21T10:00:00Z'), { ...planned('T5', '2026-12-21T10:01:00Z'), stage: 'building' }] }
+  expect(startRequested(moved)).toEqual(['T3'])
+  // With people to look at, the start line follows theirs.
+  expect(bandText({ ...STATE, tasks: [...STATE.tasks, planned('T3', '2026-12-21T10:00:00Z')] })).toBe(
+    'hive · 2 need you · T4 ready to merge · ▶ T3 start requested',
+  )
 })

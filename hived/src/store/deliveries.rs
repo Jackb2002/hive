@@ -13,7 +13,8 @@ use rusqlite::TransactionBehavior;
 use serde_json::json;
 
 /// The event kinds that are actions to deliver when `you` made them.
-const ACTIONS: [EventKind; 5] = [
+const ACTIONS: [EventKind; 6] = [
+    EventKind::StartRequested,
     EventKind::MergeApproved,
     EventKind::TaskStage,
     EventKind::TaskTick,
@@ -29,7 +30,12 @@ pub const UNVERIFIED: &str = "unverified";
 /// Marks an event that came in from outside (a hook's `POST /events`, an events file) and
 /// claims to be the person's action or a delivery, so it's never taken for one.
 pub fn mark_unverified(e: &mut Event) {
-    if e.kind == EventKind::ActionDelivered || e.agent.as_deref() == Some(YOU) {
+    // hived writes its own start.requested straight to the table: one that comes in over
+    // POST /events or an events file is never the person's, whoever it names.
+    if e.kind == EventKind::ActionDelivered
+        || e.kind == EventKind::StartRequested
+        || e.agent.as_deref() == Some(YOU)
+    {
         if !e.data.is_object() {
             e.data = json!({});
         }
@@ -287,6 +293,20 @@ fn resolve(
                     q.id,
                     quoted(&q.text)
                 ),
+            )
+        }
+        (EventKind::StartRequested, _) => {
+            // Only while it is the open request: a claim, release or stage change since (or a
+            // newer ask) answers it.
+            if open_start_requests(conn, project)?
+                .get(&t)
+                .is_none_or(|(open, _)| *open != id)
+            {
+                return Ok(None);
+            }
+            (
+                organiser.clone(),
+                format!("The person asked to start {t}: run `/hive:organise start {t}`."),
             )
         }
         (EventKind::TaskRelease, _) => match claim_session(conn, project, &t, id)? {

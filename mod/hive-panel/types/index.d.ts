@@ -44,6 +44,8 @@ export type TaskView = {
   stage_since: string
   blocked_reason: string | null
   approved?: boolean
+  /** Planned and the person asked to start it (T13): when. Cleared by a claim or any stage change. */
+  start_requested?: string | null
 }
 
 export type HiveQuestion = {

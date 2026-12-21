@@ -297,14 +297,16 @@ async fn move_task_as_you() {
     )
     .await;
     assert_eq!((r.status, r.error()), (404, "no project nope".into()));
-    // Planned → building needs a claim.
+    // Planned → building needs a claim: the route asks the organiser to start it instead (T13).
     let r = post(
         s.addr,
         "/api/projects/kiln/tasks/T1/move",
         json!({"to": "building"}),
     )
     .await;
-    assert_eq!(r.status, 400, "{}", r.body);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["requested"], true);
+    assert_eq!(r.json()["task"]["stage"], "planned");
 }
 
 #[tokio::test]
