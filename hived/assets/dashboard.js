@@ -140,6 +140,8 @@ function errText(e) {
 
 function banner(msg) {
   const b = $("banner");
+  // While the stream reconnects the board is hidden: keep saying why rather than a blank page.
+  if (!msg && isStale()) msg = "reconnecting…";
   b.hidden = !msg;
   b.textContent = msg || "";
 }
@@ -306,11 +308,22 @@ function openStream() {
     signal: ctl.signal,
     headers: { accept: "text/event-stream" },
   }).then(async (res) => {
-    if (!res.ok || !res.body) throw new Error(`${res.status}`);
     if (S.es !== ctl) return;
+    if (res.status >= 400 && res.status < 500) {
+      // hived said no (no such project, say): retrying won't help, so show why and stop.
+      ended = true;
+      clearTimeout(quiet);
+      S.es = null;
+      showStale(false);
+      setLive("off");
+      let msg = `${res.status}`;
+      try { msg = (await res.json()).error || msg; } catch (_) { /* not JSON */ }
+      banner(`Live updates stopped: ${msg}`);
+      return;
+    }
+    if (!res.ok || !res.body) throw new Error(`${res.status}`);
     setLive("live");
     showStale(false);
-    S.retryMs = RETRY_MIN;
     // What changed between the refresh and the stream opening comes in by the stream, but a
     // reconnect after a failed refresh may still hold old state.
     scheduleRefresh();
@@ -321,9 +334,13 @@ function openStream() {
       const { value, done } = await reader.read();
       if (done || S.es !== ctl) break;
       alive();
-      buf = (buf + dec.decode(value, { stream: true })).replace(/\r\n?/g, "\n");
-      const blocks = buf.split("\n\n");
-      buf = blocks.pop();
+      // Backoff starts over only once the stream has brought something, not on headers alone.
+      S.retryMs = RETRY_MIN;
+      buf += dec.decode(value, { stream: true });
+      // A `\r` at the end may be half of a `\r\n` split across pieces: keep it for the next one.
+      const cut = buf.endsWith("\r") ? buf.length - 1 : buf.length;
+      const blocks = buf.slice(0, cut).replace(/\r\n?/g, "\n").split("\n\n");
+      buf = blocks.pop() + buf.slice(cut);
       const evs = [];
       for (const block of blocks) {
         const data = block.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).replace(/^ /, ""));
@@ -355,20 +372,24 @@ function reconnect(name) {
   }, wait);
 }
 
+function isStale() { return !!$("main")?.dataset.stale; }
+
 /** While reconnecting the board may be out of date: show "reconnecting…" in its place. */
 function showStale(on) {
   const main = $("main");
   if (!main) return;
+  const was = isStale();
   main.hidden = on;
+  if (on) main.dataset.stale = "1";
+  else delete main.dataset.stale;
   if (on) {
     $("drawer").hidden = true;
     $("scrim").hidden = true;
     banner("reconnecting…");
-  } else if (main.dataset.stale) {
+  } else if (was) {
+    banner(null);
     keepFocus(renderDrawer);
   }
-  if (on) main.dataset.stale = "1";
-  else delete main.dataset.stale;
 }
 
 function closeStream() {
@@ -1021,7 +1042,7 @@ function renderDrawer() {
   const scrim = $("scrim");
   const id = S.route.view === "project" ? S.route.task : null;
   const t = id && S.state ? tasksById().get(id) : null;
-  drawer.hidden = scrim.hidden = !id;
+  drawer.hidden = scrim.hidden = !id || isStale();
   if (!id) return;
   if (!t) {
     drawer.replaceChildren(h("button", { class: "close", type: "button", onclick: closeDrawer }, "Close"),

@@ -330,6 +330,7 @@ async function follow($: EngineInterface, project: string): Promise<boolean> {
     { timeoutMs: STREAM_MS, headers: { accept: 'text/event-stream' } },
     { signal: ctl.signal },
   )
+  feed.result.catch(() => undefined)
   const t0 = Date.now()
   let buffer = ''
   let gotEvent = false
@@ -337,13 +338,17 @@ async function follow($: EngineInterface, project: string): Promise<boolean> {
   // Any piece, a `: ping` included, proves the stream alive; QUIET_MS without one drops it.
   let heard = await $.clock.now()
   let quiet = false
+  // While a piece is being handled (a snapshot refresh can take seconds) the stream isn't read,
+  // so its pings wait unread: that time doesn't count as silence.
+  let busy = false
   const watch = new AbortController()
-  // Settles only when the stream has gone quiet; raced against each read, since a read that
-  // never comes back may not end on the abort alone.
+  // Settles only when the stream has gone quiet or was aborted (kick, stop); raced against each
+  // read, since a read that never comes back may not end on the abort alone.
   const silence = new Promise<never>((_, reject) => {
+    ctl.signal.addEventListener('abort', () => reject(new Error('stream aborted')))
     void (async () => {
       while (!watch.signal.aborted) {
-        const left = heard + QUIET_MS - (await $.clock.now())
+        const left = busy ? QUIET_MS : heard + QUIET_MS - (await $.clock.now())
         if (left <= 0) {
           quiet = true
           reject(new Error('stream quiet'))
@@ -361,25 +366,32 @@ async function follow($: EngineInterface, project: string): Promise<boolean> {
       const step = await Promise.race([pieces$.next(), silence])
       if (step.done || stopped) break
       const piece = step.value
-      heard = await $.clock.now()
-      pieces++
-      buffer += piece.text ?? ''
-      const { events, rest } = parseSse(buffer)
-      buffer = rest
-      if (events.length === 0) continue
-      gotEvent = true
-      const last = Math.max(...events.map(e => e.id))
-      if (last > 0) await setLive($, { lastEvent: last })
-      if (events.some(e => !QUIET.has(eventKind(e.data)))) await refreshSnapshot($, project)
+      busy = true
+      try {
+        pieces++
+        buffer += piece.text ?? ''
+        const { events, rest } = parseSse(buffer)
+        buffer = rest
+        if (events.length === 0) continue
+        gotEvent = true
+        const last = Math.max(...events.map(e => e.id))
+        if (last > 0) await setLive($, { lastEvent: last })
+        if (events.some(e => !QUIET.has(eventKind(e.data)))) await refreshSnapshot($, project)
+      } finally {
+        heard = await $.clock.now()
+        busy = false
+      }
     }
     const res = await Promise.race([feed.result, silence])
     if (!res.ok) return false
   } catch {
     // Quiet too long: say so, and reconnect at once from the last event.
-    if (quiet) {
+    if (quiet && !stopped) {
       await reconnecting($, project)
       return true
     }
+    // Kicked (new settings) or stopped: reconnect at once, no backoff.
+    if (ctl.signal.aborted) return true
     // Cut at the timeout or the size limit, or hived went away: reconnect.
     return gotEvent || Date.now() - t0 > 5000
   } finally {
