@@ -21,6 +21,8 @@ export const POLL_MS = 3000
 export const STREAM_MS = 600_000
 export const BACKOFF_MIN = 1000
 export const BACKOFF_MAX = 30_000
+/** hived pings a quiet stream every 5 s (T2): this long with nothing at all means it is dead. */
+export const QUIET_MS = 15_000
 
 /** Events that change nothing the pane shows: no snapshot refetch for these. */
 const QUIET = new Set(['tool.use'])
@@ -212,6 +214,17 @@ export async function refreshSnapshot($: EngineInterface, project: string, first
   return true
 }
 
+/**
+ * The stream went quiet: what the pane shows may be stale, so drop hived's state (the pane
+ * falls back to board.md under "reconnecting…") until the next snapshot comes in.
+ */
+async function reconnecting($: EngineInterface, project: string): Promise<void> {
+  const lo = await read($, live)
+  await readFiles($, lo.main || undefined)
+  await setLive($, { mode: 'starting', state: null, note: 'reconnecting…' })
+  $.ui.status(`${project} · reconnecting…`)
+}
+
 /** Reads the files and shows them, saying why. */
 async function offline($: EngineInterface, note: string): Promise<void> {
   const lo = await read($, live)
@@ -311,19 +324,44 @@ async function loop($: EngineInterface): Promise<void> {
  */
 async function follow($: EngineInterface, project: string): Promise<boolean> {
   const after = (await read($, live)).lastEvent
-  current = new AbortController()
+  const ctl = (current = new AbortController())
   const feed = $.http.stream(
     await streamUrl($, project, after),
     { timeoutMs: STREAM_MS, headers: { accept: 'text/event-stream' } },
-    { signal: current.signal },
+    { signal: ctl.signal },
   )
   const t0 = Date.now()
   let buffer = ''
   let gotEvent = false
   let pieces = 0
+  // Any piece, a `: ping` included, proves the stream alive; QUIET_MS without one drops it.
+  let heard = await $.clock.now()
+  let quiet = false
+  const watch = new AbortController()
+  // Settles only when the stream has gone quiet; raced against each read, since a read that
+  // never comes back may not end on the abort alone.
+  const silence = new Promise<never>((_, reject) => {
+    void (async () => {
+      while (!watch.signal.aborted) {
+        const left = heard + QUIET_MS - (await $.clock.now())
+        if (left <= 0) {
+          quiet = true
+          reject(new Error('stream quiet'))
+          ctl.abort()
+          return
+        }
+        await $.clock.sleep(left, { signal: watch.signal })
+      }
+    })().catch(() => undefined)
+  })
+  silence.catch(() => undefined)
+  const pieces$ = feed[Symbol.asyncIterator]()
   try {
-    for await (const piece of feed) {
-      if (stopped) break
+    for (;;) {
+      const step = await Promise.race([pieces$.next(), silence])
+      if (step.done || stopped) break
+      const piece = step.value
+      heard = await $.clock.now()
       pieces++
       buffer += piece.text ?? ''
       const { events, rest } = parseSse(buffer)
@@ -334,11 +372,20 @@ async function follow($: EngineInterface, project: string): Promise<boolean> {
       if (last > 0) await setLive($, { lastEvent: last })
       if (events.some(e => !QUIET.has(eventKind(e.data)))) await refreshSnapshot($, project)
     }
-    const res = await feed.result
+    const res = await Promise.race([feed.result, silence])
     if (!res.ok) return false
   } catch {
+    // Quiet too long: say so, and reconnect at once from the last event.
+    if (quiet) {
+      await reconnecting($, project)
+      return true
+    }
     // Cut at the timeout or the size limit, or hived went away: reconnect.
     return gotEvent || Date.now() - t0 > 5000
+  } finally {
+    watch.abort()
+    // Leaving early (stopped, or quiet) cancels the request, as leaving a for-await did.
+    void pieces$.return?.(undefined)?.catch(() => undefined)
   }
   // A stream that closed with nothing: count it working only if it lasted.
   return pieces > 0 || Date.now() - t0 > 5000
