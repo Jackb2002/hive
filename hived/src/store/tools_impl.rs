@@ -588,14 +588,22 @@ fn ready_step(views: &[TaskView], id: &str) -> String {
 
 /// One sentence: what a person (or the lead) should do next.
 fn next_step(views: &[TaskView], needs: &[crate::http::NeedsYouItem], ready: &[String]) -> String {
-    // Work that can start now comes before plans waiting for approval.
-    let first = needs.first();
-    if first.is_some_and(|n| n.reason == NeedsYouReason::Decision)
+    // Work that can start now comes before plans waiting for approval (tasks in `spec`).
+    let plan = |n: &&crate::http::NeedsYouItem| {
+        n.reason == NeedsYouReason::Decision
+            && n.task.as_deref().is_some_and(|t| {
+                views
+                    .iter()
+                    .any(|v| v.task.id == t && v.task.stage == Stage::Spec)
+            })
+    };
+    let first = needs.iter().find(|n| !plan(n));
+    if first.is_none()
         && let Some(id) = ready.first()
     {
         return ready_step(views, id);
     }
-    if let Some(n) = first {
+    if let Some(n) = first.or(needs.first()) {
         let what = match (&n.task, &n.question) {
             (Some(t), _) => t.clone(),
             (None, Some(q)) => q.clone(),

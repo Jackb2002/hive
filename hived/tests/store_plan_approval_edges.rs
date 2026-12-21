@@ -193,8 +193,7 @@ fn spec_task_moved_to_blocked_leaves_the_list_and_returns_with_a_new_since() {
 #[test]
 fn a_question_on_a_spec_task_keeps_its_plan_decision() {
     // Expected by T9: a spec task awaiting approval stays one decision item when a question
-    // is asked about it. On this branch `ask` moves the task from spec to needs-you, so the
-    // decision item disappears and only an answer item remains.
+    // is asked about it: `ask` leaves the task in spec (T15).
     let f = Fixture::new(Some(YES), BOARD);
     f.store()
         .ask(AskInput {
@@ -251,6 +250,21 @@ fn roundup_next_step_puts_ready_tasks_ahead_of_plans_awaiting_approval() {
     let f = Fixture::new(Some(YES), BOARD);
     let step = f.store().roundup().unwrap().next_step;
     assert!(step.starts_with("Claim T3"), "got: {step}");
+}
+
+#[test]
+fn roundup_next_step_still_puts_an_open_question_ahead_of_ready_tasks() {
+    let f = Fixture::new(Some(YES), BOARD);
+    let s = f.store();
+    s.ask(AskInput {
+        question: "is the plan too big?".into(),
+        task: Some("T1".into()),
+        about: None,
+        context: None,
+    })
+    .unwrap();
+    let step = s.roundup().unwrap().next_step;
+    assert!(step.contains("is the plan too big?"), "got: {step}");
 }
 
 fn stage_of(s: &SqliteStore, id: &str) -> Stage {
