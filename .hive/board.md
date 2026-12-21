@@ -113,9 +113,9 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [x] T3's saved tests (`t3-store_plan_approval.rs`, `t3-board_spec_stage.rs` in the shared notes folder) are added and pass
 
 ## T10: Reconnect when the live stream goes quiet
-- status: needs-you
+- status: done
 - depends: none
-- owner: claude/t10-stream-reconnect-ace159
+- owner: none
 - role: designer
 - files: hived/assets/dashboard.js, mod/hive-panel/hooks/live.ts, mod/hive-panel/tests/**
 - spec: docs/research/desktop-app.md
@@ -135,9 +135,9 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [x] Hooks never write into `.hive` when it's a file, read-only, or full; they exit 0 and lose the event quietly
 
 ## T12: Start children in the project's own folder; give the writer a shell
-- status: needs-you
+- status: done
 - depends: none
-- owner: claude/t12-children-in-project-2433ba
+- owner: none
 - role: architect
 - files: skills/organise/**, skills/handover/**, agents/writer.md, docs/components/handover.md
 - spec: docs/components/organiser.md
@@ -173,9 +173,9 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [ ] A test pauses a scratch project and sees the gate skip with exit 0
 
 ## T15: Questions about a spec task don't strand its plan
-- status: needs-you
+- status: done
 - depends: none
-- owner: claude/t15-spec-questions-059ee5
+- owner: none
 - files: hived/src/store/tools_impl.rs, hived/tests/store_plan_approval_edges.rs
 - spec: docs/components/stages.md
 - done-when:
@@ -184,9 +184,9 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [x] `roundup`'s `next_step` puts tasks ready to start ahead of plans waiting for approval
 
 ## T16: Scratch sessions get a clear "scratch project" error
-- status: needs-you
+- status: done
 - depends: none
-- owner: claude/t16-scratch-error-b1f051
+- owner: none
 - files: hived/src/mcp/mod.rs, hived/src/tools.rs, hived/src/main.rs, hived/src/http.rs, hived/tests/scratch_error*.rs, hived/tests/scratch_edges.rs
 - spec: docs/events.md
 - done-when:
