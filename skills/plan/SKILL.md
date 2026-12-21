@@ -13,3 +13,5 @@ description: Turn this project's spec into a hive task board (.hive/board.md) us
    - Read the stages again first (`list_tasks`, else the file). A task already moved to `planned` (on the dashboard, or by `/hive:organise`) is approved: leave it.
    - On the person's yes to step 5 (to all of them, or to the ones they name), move each to `planned`; no second question. With hived: `move_task(id, "planned", "plan approved")`. Without hived: set its `status: planned` in `.hive/board.md` and run `${CLAUDE_PLUGIN_ROOT}/scripts/event.sh` `task.stage '{"from":"spec","to":"planned","reason":"plan approved"}' <id>`.
    - The rest stay `spec`. Say which, and that the person can edit them in `.hive/board.md` and run `/hive:plan` again, approve them later in `/hive:organise`, or with Approve plan on their Spec cards on the dashboard.
+
+**Prompts that need the person:** follow `${CLAUDE_PLUGIN_ROOT}/docs/components/organiser.md#prompts-that-need-you`: one decision per prompt; the options in the prompt, one line each (for `ask`, as `- ` lines in `context`); never "read file X to decide"; yes/no or pick-one where possible; say what happens on each answer.

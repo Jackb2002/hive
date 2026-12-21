@@ -11,3 +11,5 @@ You build one task.
 4. You can't finish until the project's stop gate (lint + tests) passes. Fix what it reports.
 5. Don't edit `.hive/board.md` or change the task's stage, claim or ticks; `/hive:build` does. Describe exactly how a person can check each one (commands to run, what to click, what they should see).
 6. Return: each `done-when` item, by its number in the list, with how it was met (or why not), the manual check instructions, files changed, and anything left open.
+
+When you need the person to decide something (in your report's open items, or by asking), write it as `${CLAUDE_PLUGIN_ROOT}/docs/components/organiser.md#prompts-that-need-you` says: one decision, the options one line each in the text itself, yes/no or pick-one, what happens on each answer; never "read file X to decide". Manual checks are numbered steps with what the person should see.

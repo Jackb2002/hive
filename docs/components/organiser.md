@@ -59,6 +59,17 @@ A child counts from when its brief is written (`.hive/briefs/T<n>.md`), not from
 ## Gates across sessions
 The [gate](hooks.md) judges only its own session's work: each worktree has its own git dir (so the `hive-agents-running` marker and `.git/hive-hooks/` are per worktree), the retry counter is per session, and `git status` sees only that worktree's files. `/hive:merge` re-runs the checks on the default branch after each merge. To confirm in the first real run: no child's gate ever reports another child's files.
 
+## Prompts that need you
+Every prompt the person has to answer (an `ask`, a task moved to `needs-you`, a question in a session) follows one rule, so it can be answered on the spot, from the dashboard or panel, without opening anything:
+- **One decision per prompt.** Two decisions are two prompts.
+- **The options are in the prompt itself, one line each.** Never "read file X to decide": put what the person needs to decide in the prompt.
+- **Yes/no or pick-one** wherever possible; free text only when the answer really is open.
+- **Say what happens on each answer** ("Yes: merges T4 next. No: back to building with your reason").
+- **`ask` callers pass the short options in `context`**: one option per line starting with `- ` (for example `- Yes: merge T4 now`). Any other lines of `context` are the link or note, shown as "More". The dashboard and panel show each `- ` line as a button that answers with that text; the free-text box stays for anything else.
+- **Manual checks are numbered steps with what you should see**, written in full on the task and on one line ("1. Run X; you should see Y. 2. Do Z; you should see W."): hived reads each done-when item as one line, so the steps go inline, not on separate lines. The card shows the unticked check text itself, with Yes (ticks it) and a quiet "No, send back". The `needs-you` reason is plain, e.g. "check by hand: <item text>".
+- **Each card leads with the one action that answers it:** Approve for a merge, Yes / No for a manual check, the option buttons for a question. Send back is a small secondary link and its note is optional ("what's wrong? (optional)").
+- **Approved merges.** After Approve the card reads "Approved, waiting for the organiser to merge" with no other buttons.
+
 ## Not verified yet
 - The app path end to end: starting, finding and archiving real child sessions wasn't run while kiln was live; it follows the session tools' documented inputs.
 - With hived, the organiser was walked against the [contract](../hived-contract.md#mcp-tools), not run against a live hived.

@@ -20,3 +20,5 @@ Argument: where to start, a date (`2026-12-01`) or a UTC time (`2026-12-01T09:00
    - **Friction with hive:** the questions from step 2, one line each with its id.
    - **Proposed lessons:** three to five, each in the template of `${CLAUDE_PLUGIN_ROOT}/docs/lessons.md` (what happened, why, what should change in hive, naming the file). Base each on numbers above or a question; skip anything a single event explains. If the run went cleanly, say so and propose fewer.
 4. Reply with the file path, three lines on where the time went, and the proposed lessons' titles. The lessons are proposals for hive's `docs/lessons.md`: don't write them there. Offer to record any that need a decision as `/hive:ask` questions (`about: hive`).
+
+**Prompts that need the person:** follow `${CLAUDE_PLUGIN_ROOT}/docs/components/organiser.md#prompts-that-need-you`: one decision per prompt; the options in the prompt, one line each (for `ask`, as `- ` lines in `context`); never "read file X to decide"; yes/no or pick-one where possible; say what happens on each answer.

@@ -20,7 +20,7 @@ Stands alone: the child reads its task from the brief, not from its board copy, 
 | **The task** | Id and title, `spec` link, `depends` (all `done`), `files` globs, and the done-when list word for word |
 | **Rules** | The board's `## Rules` copied in; `serial_files`, and whether this task may touch them; the project's checks (`on_stop`), which gate every stop |
 | **How to work** | `/hive:build T<n>`, then `/hive:review`. With hived: claim, move and tick only through the tools (`claim_task` with your branch, `tick` for each item met, including manual ones once the person confirms), and never edit `.hive/board.md`, not even your copy. Without hived: don't edit `.hive/board.md` in this worktree; report stages and ticks instead |
-| **Stop and ask** | A file outside `files` is needed; the spec is missing what an item needs; a hived tool refuses (its text is the answer); the gate is used up. Say what and why in the report; don't work around it. Questions about hive itself: with hived `ask(question, about: "hive")` with no `task`; otherwise put them under friction |
+| **Stop and ask** | Each question follows the [prompt rule](organiser.md#prompts-that-need-you): one decision, the options in the text, what happens on each answer. A file outside `files` is needed; the spec is missing what an item needs; a hived tool refuses (its text is the answer); the gate is used up. Say what and why in the report; don't work around it. Questions about hive itself: with hived `ask(question, about: "hive")` with no `task`; otherwise put them under friction |
 | **Report** | The [report](#report) form, as your last message |
 
 ## Report

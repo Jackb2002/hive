@@ -2,7 +2,7 @@
 // Each takes the surface's elements and plain values; handlers come from register.tsx.
 import type { Elements } from 'claude-code'
 
-import type { HiveEvent, Live, NeedsYouItem, Pending, ProjectState, Snapshot, TaskView } from '../types'
+import type { HiveEvent, HiveQuestion, Live, NeedsYouItem, Pending, ProjectState, Snapshot, TaskView } from '../types'
 import type { Action } from './actions'
 import { actionKey } from './actions'
 import { lanes, readyIds, statusLine, STAGES } from './board'
@@ -38,6 +38,22 @@ export function roleLevel(t: TaskView): string {
   return [cap(t.role ?? 'developer'), cap(t.claim?.level ?? '')].filter(Boolean).join(' · ')
 }
 
+/**
+ * A question's `context`: lines starting "- " are the short options, one answer each; the
+ * rest is the link or note.
+ */
+export function parseContext(context: string | null | undefined): { options: string[]; rest: string } {
+  const options: string[] = []
+  const rest: string[] = []
+  for (const line of (context ?? '').split(/\r?\n/)) {
+    const m = /^\s*-\s+(\S.*?)\s*$/.exec(line)
+    if (m) options.push(m[1])
+    else if (line.trim()) rest.push(line.trim())
+  }
+
+  return { options, rest: rest.join('\n') }
+}
+
 function buttonLabel(label: string, key: string, pending: Pending): string {
   return pending.busy.includes(key) ? `${label}…` : label
 }
@@ -64,6 +80,9 @@ function needsItem(ui: UI, n: NeedsYouItem, s: ProjectState, pending: Pending, d
     const items = task.done_when
       .map((c, i) => ({ ...c, item: i + 1 }))
       .filter(c => c.manual && !c.done)
+    const backInput = `back:${task.id}`
+    const sendBack: Action = { kind: 'send-back', task: task.id }
+    const sbKey = actionKey(sendBack)
     return (
       <Box flexDirection="column">
         <Text bold wrap="truncate-end">{title}</Text>
@@ -73,22 +92,42 @@ function needsItem(ui: UI, n: NeedsYouItem, s: ProjectState, pending: Pending, d
           return (
             <Box flexDirection="column">
               <Box flexDirection="row" gap={1} justifyContent="space-between">
-                <Text wrap="truncate-end">{c.text.replace(/^Manual check:\s*/, '')}</Text>
-                <Button key={key} label={buttonLabel('Tick', key, pending)} onPress={() => hs.act(a)} />
+                <Box flexGrow={1} flexDirection="column">
+                  {c.text
+                    .replace(/^Manual check:\s*/, '')
+                    .split(/\r?\n/)
+                    .map(line => (
+                      <Text wrap="wrap">{line}</Text>
+                    ))}
+                </Box>
+                <Button key={key} label={buttonLabel('Yes', key, pending)} variant="primary" onPress={() => hs.act(a)} />
               </Box>
               {resultLine(ui, key, pending)}
             </Box>
           )
         })}
+        {items.length > 0 && (
+          <Box flexDirection="row" gap={1}>
+            <Button key={sbKey} plain label={buttonLabel('No, send back', sbKey, pending)} onPress={() => hs.act(sendBack)} />
+            <Box flexGrow={1}>
+              <Input
+                key={backInput}
+                placeholder="what's wrong? (optional)"
+                onInput={(v: string) => hs.draft(backInput, v)}
+                onSubmit={(v: string) => hs.draft(backInput, v)}
+              />
+            </Box>
+          </Box>
+        )}
+        {resultLine(ui, sbKey, pending)}
       </Box>
     )
   }
 
   if (n.reason === 'answer' && n.question) {
-    const q = s.open_questions.find(x => x.id === n.question)
+    const q = s.open_questions.find(x => x.id === n.question) as (HiveQuestion & { context?: string | null }) | undefined
     const input = `ans:${n.question}`
-    const text = drafts[input] ?? ''
-    const a: Action = { kind: 'answer', question: n.question, text }
+    const a: Action = { kind: 'answer', question: n.question }
     const key = actionKey(a)
     return (
       <Box flexDirection="column">
@@ -96,6 +135,14 @@ function needsItem(ui: UI, n: NeedsYouItem, s: ProjectState, pending: Pending, d
           {n.question} {q?.text ?? n.detail}
         </Text>
         {task && <Text dimColor wrap="truncate-end">blocks {title}</Text>}
+        {parseContext(q?.context).rest !== '' && <Text dimColor wrap="wrap">{parseContext(q?.context).rest}</Text>}
+        <Box flexDirection="row" gap={1} flexWrap="wrap">
+          {parseContext(q?.context).options.map((o, i, all) => {
+            const oa: Action = { kind: 'answer', question: n.question as string, text: o }
+            const k = `opt:${n.question}:${o}`
+            return <Button key={all.indexOf(o) === i ? k : `${k}#${i}`} label={o} onPress={() => hs.act(oa)} />
+          })}
+        </Box>
         <Box flexDirection="row" gap={1}>
           <Box flexGrow={1}>
             <Input
@@ -114,35 +161,59 @@ function needsItem(ui: UI, n: NeedsYouItem, s: ProjectState, pending: Pending, d
 
   if (n.reason === 'merge' && task) {
     const input = `note:${task.id}`
-    const text = (drafts[input] ?? '').trim()
-    const approve: Action = text ? { kind: 'approve', task: task.id, note: text } : { kind: 'approve', task: task.id }
-    const sendBack: Action = { kind: 'send-back', task: task.id, reason: text }
+    const backInput = `back:${task.id}`
+    // Neither carries its text: run() reads the input when the button is pressed.
+    const approve: Action = { kind: 'approve', task: task.id }
+    const sendBack: Action = { kind: 'send-back', task: task.id }
+    // While Approve is in flight or has worked, Send back would race it: hide it.
+    const approving = pending.busy.includes(actionKey(approve)) || !!pending.result[actionKey(approve)]?.ok
+    if (task.approved) {
+      return (
+        <Box flexDirection="column">
+          <Text bold wrap="truncate-end">{title}</Text>
+          <Text color="success" wrap="wrap">Approved, waiting for the organiser to merge</Text>
+          {resultLine(ui, actionKey(approve), pending)}
+          {resultLine(ui, actionKey(sendBack), pending)}
+        </Box>
+      )
+    }
     return (
       <Box flexDirection="column">
         <Box flexDirection="row" gap={1} justifyContent="space-between">
           <Text bold wrap="truncate-end">
-            {title} {task.approved ? '· approved, waiting for /hive:merge' : 'ready to merge'}
+            {title} ready to merge
           </Text>
-          <Box flexDirection="row" gap={1}>
-            <Button
-              key={actionKey(approve)}
-              label={buttonLabel('Approve', actionKey(approve), pending)}
-              variant="primary"
-              onPress={() => hs.act(approve)}
-            />
-            <Button
-              key={actionKey(sendBack)}
-              label={buttonLabel('Send back', actionKey(sendBack), pending)}
-              onPress={() => hs.act(sendBack)}
-            />
-          </Box>
+          <Button
+            key={actionKey(approve)}
+            label={buttonLabel('Approve', actionKey(approve), pending)}
+            variant="primary"
+            onPress={() => hs.act(approve)}
+          />
         </Box>
         <Input
           key={input}
-          placeholder="note for Approve, or the reason to send it back"
+          placeholder="note for Approve (optional)"
           onInput={(v: string) => hs.draft(input, v)}
           onSubmit={(v: string) => hs.draft(input, v)}
         />
+        {!approving && (
+        <Box flexDirection="row" gap={1}>
+          <Button
+            key={actionKey(sendBack)}
+            plain
+            label={buttonLabel('Send back', actionKey(sendBack), pending)}
+            onPress={() => hs.act(sendBack)}
+          />
+          <Box flexGrow={1}>
+            <Input
+              key={backInput}
+              placeholder="what's wrong? (optional)"
+              onInput={(v: string) => hs.draft(backInput, v)}
+              onSubmit={(v: string) => hs.draft(backInput, v)}
+            />
+          </Box>
+        </Box>
+        )}
         {resultLine(ui, actionKey(approve), pending)}
         {resultLine(ui, actionKey(sendBack), pending)}
       </Box>

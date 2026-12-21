@@ -19,3 +19,5 @@ The brief is the child session's whole start: it must stand alone. Form: `${CLAU
 4. Write `docs/handovers/<focus>.md`. Begin with one line saying which folder the new session should be opened on. Be specific: real paths, real commands, and where the new session must stop and ask.
 5. Link it from the master doc if it isn't already.
 6. Reply with the file path and a one-line summary. Don't paste the whole brief into the chat unless asked.
+
+**Prompts that need the person:** follow `${CLAUDE_PLUGIN_ROOT}/docs/components/organiser.md#prompts-that-need-you`: one decision per prompt; the options in the prompt, one line each (for `ask`, as `- ` lines in `context`); never "read file X to decide"; yes/no or pick-one where possible; say what happens on each answer.

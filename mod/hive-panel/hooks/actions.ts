@@ -16,9 +16,10 @@ const live = atom({ plugin: 'hive-panel', key: 'live' } as const, EMPTY_LIVE, { 
 
 export type Action =
   | { kind: 'tick'; task: string; item: number }
-  | { kind: 'answer'; question: string; text: string }
+  /** `text` left out: the answer box's draft, read when the button is pressed. */
+  | { kind: 'answer'; question: string; text?: string }
   | { kind: 'approve'; task: string; note?: string }
-  | { kind: 'send-back'; task: string; reason: string }
+  | { kind: 'send-back'; task: string; reason?: string }
   | { kind: 'release'; task: string }
 
 /** The key an action's busy flag and result line are kept under. */
@@ -39,11 +40,11 @@ export function send($: EngineInterface, project: string, a: Action): Promise<An
     case 'tick':
       return tick($, project, a.task, a.item)
     case 'answer':
-      return answer($, project, a.question, a.text)
+      return answer($, project, a.question, a.text ?? '')
     case 'approve':
       return approve($, project, a.task, a.note)
     case 'send-back':
-      return move($, project, a.task, 'building', a.reason)
+      return move($, project, a.task, 'building', a.reason || undefined)
     case 'release':
       return release($, project, a.task)
   }
@@ -68,16 +69,24 @@ export function doneLine(a: Action): string {
 /** Runs an action once at a time per key: busy while in flight, then its result line. */
 export async function run(
   $: EngineInterface,
-  a: Action,
+  a0: Action,
+  opts: { draft?: boolean } = {},
 ): Promise<{ ok: boolean; text: string }> {
-  const key = actionKey(a)
+  const key = actionKey(a0)
+  if (a0.kind === 'answer' && a0.text !== undefined && !a0.text.trim()) return { ok: false, text: 'Write an answer first' }
   const project = (await read($, live)).project
   if (!project) return { ok: false, text: 'hived has no project for this session' }
   if ((await read($, pending)).busy.includes(key)) return { ok: false, text: 'already sending' }
   await update($, pending, p => ({ ...p, busy: [...p.busy, key] }))
+  // Only the pane's own card buttons (opts.draft) read their input now, as late as possible: what was
+  // typed just before the press counts. The band and commands send only what they were given.
+  const a = opts.draft ? await withDraft($, a0) : a0
   let out: { ok: boolean; text: string }
   try {
-    const r = await send($, project, a)
+    const r =
+      a.kind === 'answer' && !(a.text ?? '').trim()
+        ? ({ ok: false, error: 'Write an answer first' } as const)
+        : await send($, project, a)
     out = r.ok ? { ok: true, text: doneLine(a) } : { ok: false, text: r.error }
   } catch (err) {
     out = { ok: false, text: String(err).slice(0, 200) }
@@ -88,15 +97,44 @@ export async function run(
   }))
   if (out.ok) {
     await refreshSnapshot($, project)
-    // An answered input starts empty again.
+    // The input starts empty again; so do the task's note and reason boxes, so a stale one is never re-sent.
+    const keys = [inputFor(a)]
+    if ('task' in a) keys.push(`note:${a.task}`, `back:${a.task}`)
     await update($, drafts, d => {
       const next = { ...d }
-      delete next[inputFor(a)]
+      for (const k of keys) delete next[k]
       return next
     })
+    const t = { ...typed }
+    for (const k of keys) delete t[k]
+    typed = t
   }
 
   return out
+}
+
+/**
+ * What was typed, kept synchronously beside the atom: a button pressed right after typing reads
+ * it even before the atom's update has landed.
+ */
+let typed: Record<string, string> = {}
+
+/** Records the text typed into an input. */
+export function setDraft($: EngineInterface, key: string, value: string): Promise<void> {
+  typed = { ...typed, [key]: value }
+  return update($, drafts, d => ({ ...d, [key]: value })).then(() => undefined)
+}
+
+/** Fills an action's missing text from its input's draft as it stands now (press time). */
+async function withDraft($: EngineInterface, a: Action): Promise<Action> {
+  const has = a.kind === 'answer' ? a.text !== undefined : a.kind === 'approve' ? a.note !== undefined : a.kind === 'send-back' ? a.reason !== undefined : true
+  if (has) return a
+  const k = inputFor(a)
+  const text = (typed[k] ?? (await read($, drafts))[k] ?? '').trim()
+  if (a.kind === 'answer') return { ...a, text }
+  if (a.kind === 'approve') return text ? { ...a, note: text } : a
+  if (a.kind === 'send-back') return { ...a, reason: text }
+  return a
 }
 
 /** The input whose text an action sends. */
@@ -105,8 +143,9 @@ export function inputFor(a: Action): string {
     case 'answer':
       return `ans:${a.question}`
     case 'approve':
-    case 'send-back':
       return `note:${a.task}`
+    case 'send-back':
+      return `back:${a.task}`
     default:
       return ''
   }

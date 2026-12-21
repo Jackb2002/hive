@@ -3,7 +3,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import { back, openTask, parseCommand, run, runSkill } from './actions'
+import { back, openTask, parseCommand, run, runSkill, setDraft } from './actions'
 import type { Action } from './actions'
 import { baseUrl, forgetToken } from './api'
 import { kickLive, startLive } from './live'
@@ -43,8 +43,8 @@ async function openIfBoard($: EngineInterface): Promise<void> {
 
 function handlers($: EngineInterface): Handlers {
   return {
-    act: (a: Action) => void run($, a).catch(() => undefined),
-    draft: (key, value) => void update($, drafts, d => ({ ...d, [key]: value })).catch(() => undefined),
+    act: (a: Action) => void run($, a, { draft: true }).catch(() => undefined),
+    draft: (key, value) => void setDraft($, key, value).catch(() => undefined),
     open: id => void openTask($, id).catch(() => undefined),
     back: () => void back($).catch(() => undefined),
     // The skills run as if the person typed them: the organiser's model does the work.
