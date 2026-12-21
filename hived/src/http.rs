@@ -151,9 +151,10 @@ impl From<ToolError> for ActionError {
     fn from(e: ToolError) -> Self {
         let text = e.to_string();
         match e {
-            ToolError::UnknownTask(_) | ToolError::UnknownQuestion(_) | ToolError::NoProject => {
-                ActionError::NotFound(text)
-            }
+            ToolError::UnknownTask(_)
+            | ToolError::UnknownQuestion(_)
+            | ToolError::NoProject
+            | ToolError::ScratchProject => ActionError::NotFound(text),
             ToolError::UnknownItem { .. }
             | ToolError::BadMove { .. }
             | ToolError::NotReady { .. }

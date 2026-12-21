@@ -11,7 +11,7 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-const NO_PROJECT: &str = "no hive project here";
+const SCRATCH: &str = "this is a scratch project, so hive is off";
 
 struct TempDir(PathBuf);
 
@@ -151,7 +151,7 @@ fn count(db: &Path, table: &str) -> i64 {
 
 fn assert_skipped(run: &Run) {
     assert!(run.err.contains("is a scratch project"), "{}", run.err);
-    assert!(run.answer.contains(NO_PROJECT), "{}", run.answer);
+    assert!(run.answer.contains(SCRATCH), "{}", run.answer);
 }
 
 /// HIVE_DB unset, HOME a temp folder: the scratch project is skipped and no `~/.hive` appears.

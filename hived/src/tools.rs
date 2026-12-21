@@ -139,6 +139,10 @@ pub enum ToolError {
     AlreadyAnswered(String),
     #[error("no hive project here: no hive.toml in the working directory or its parents")]
     NoProject,
+    /// The project is a scratch one (temp folder or scratchpad) and the live database would be
+    /// used, so hived serves no board for it (`mcp::project::is_scratch`).
+    #[error("this is a scratch project, so hive is off; set HIVE_DB to use a test database")]
+    ScratchProject,
     #[error("storage: {0}")]
     Storage(String),
 }

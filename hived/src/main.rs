@@ -83,7 +83,7 @@ async fn serve_mcp() -> Result<()> {
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|_| "~/.hive/hive.db".to_string())
         );
-        return mcp::serve_stdio(mcp::Unavailable::no_project()).await;
+        return mcp::serve_stdio(mcp::Unavailable::scratch_project()).await;
     }
     let path = db::default_path()?;
     let store = SqliteStore::open(&path)?

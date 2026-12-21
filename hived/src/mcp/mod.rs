@@ -165,8 +165,9 @@ pub async fn serve_stdio<T: HiveTools + Send + Sync + 'static>(tools: T) -> anyh
 }
 
 /// Stands in for the store when there is none to serve: every tool answers the same error.
-/// Used when the working directory has no `hive.toml` (every tool says [`ToolError::NoProject`]),
-/// so a session outside a hive project still gets a working server that explains itself.
+/// Used when the working directory has no `hive.toml` (every tool says [`ToolError::NoProject`])
+/// or is a scratch project on the live database ([`ToolError::ScratchProject`]), so the session
+/// still gets a working server that explains itself.
 pub struct Unavailable {
     error: fn() -> ToolError,
 }
@@ -175,6 +176,12 @@ impl Unavailable {
     pub fn no_project() -> Self {
         Unavailable {
             error: || ToolError::NoProject,
+        }
+    }
+
+    pub fn scratch_project() -> Self {
+        Unavailable {
+            error: || ToolError::ScratchProject,
         }
     }
 }
