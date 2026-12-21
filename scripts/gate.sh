@@ -79,6 +79,7 @@ cmd="$(hive_get on_stop)"
 max="$(hive_get max_stop_retries)"; [[ "$max" =~ ^[0-9]+$ ]] || max=3
 
 session="$(field session_id)"; agent="$(field agent_id)"
+session="${session:0:100}"; agent="${agent:0:100}"; session="${session//\//_}"; agent="${agent//\//_}"   # keep the counter file name sane
 counter="${TMPDIR:-/tmp}/hive-gate-${session:-unknown}${agent:+-$agent}"
 
 tries=$(( $(cat "$counter" 2>/dev/null || echo 0) + 1 ))

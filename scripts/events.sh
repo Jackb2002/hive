@@ -60,7 +60,7 @@ hive_post() {
   local port code
   if [ -z "${HIVE_PORT:-}" ]; then
     hive_is_scratch "$PROJECT_DIR" && return 1
-    port="${HIVE_DEFAULT_PORT:-7473}"
+    port="${HIVE_DEFAULT_PORT-7473}"   # set but empty: no default, so no POST (the event goes to the file)
   else
     port="$HIVE_PORT"
   fi
@@ -84,6 +84,7 @@ hive_event() {
     project="$(hive_project_name)"
     [ -n "$project" ] || exit 0
     session="$(printf '%s' "${input:-}" | jq -r '.session_id // empty | strings' 2>/dev/null)"
+    session="${session:0:200}"   # a huge session_id must not overflow jq's argument limit
     branch="$(git -C "$PROJECT_DIR" symbolic-ref --quiet --short HEAD 2>/dev/null)"
     task="${5:-$(hive_branch_task "$branch")}"
     line="$(jq -cn \

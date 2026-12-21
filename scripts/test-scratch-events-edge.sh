@@ -81,13 +81,13 @@ run_hook() {
 hook_check() {
   local label="$1" proj="$2" wantpost="$3" wantfile="$4" cwd="$5" script="$6" json="$7"; shift 7
   local f="$proj/.hive/events.jsonl" n0 n1 rc gotpost gotfile probs=""
-  rm -rf "$proj/.hive"
+  [ -n "${KEEP_HIVE:-}" ] || rm -rf "$proj/.hive"   # KEEP_HIVE=1: the test set up .hive itself
   n0="$(count_posts "$DUMMY_LOG")"
   run_hook "$cwd" "$script" "$json" "$@"; rc=$?
   n1="$(count_posts "$DUMMY_LOG")"
   if [ "$n1" -gt "$n0" ]; then gotpost=yes; else gotpost=no; fi
-  if [ -s "$f" ]; then gotfile=yes; else gotfile=no; fi
-  [ "$rc" = 0 ] || probs="$probs exit=$rc"
+  if [ -f "$f" ] && [ -s "$f" ]; then gotfile=yes; else gotfile=no; fi
+  [ "$rc" = "${GATE_RC:-0}" ] || probs="$probs exit=$rc"
   [ "$gotpost" = "$wantpost" ] || probs="$probs post=$gotpost(want $wantpost)"
   [ "$gotfile" = "$wantfile" ] || probs="$probs file=$gotfile(want $wantfile)"
   if [ "$gotfile" = yes ] && ! jq -c . "$f" >/dev/null 2>&1; then probs="$probs bad-json-in-file"; fi
@@ -205,18 +205,18 @@ hook_check_big
 
 # ==== D. OS errors ===========================================================
 D1="$(mk_proj "$work" proj-d1)"; printf 'keep\n' > "$D1/.hive"
-hook_check "D1 scratch, .hive is a regular file: exit 0, file untouched" "$D1" no no "$D1" lifecycle.sh "$START" CLAUDE_PROJECT_DIR="$D1"
+KEEP_HIVE=1 hook_check "D1 scratch, .hive is a regular file: exit 0, file untouched" "$D1" no no "$D1" lifecycle.sh "$START" CLAUDE_PROJECT_DIR="$D1"
 [ "$(cat "$D1/.hive" 2>/dev/null)" = keep ] && ok "D1b .hive file content unchanged" || bad "D1b .hive file was modified"
 
 D2="$(mk_proj "$work" proj-d2)"; mkdir "$D2/.hive"; chmod 555 "$D2/.hive"
-hook_check "D2 scratch, .hive read-only: exit 0, nothing written" "$D2" no no "$D2" lifecycle.sh "$START" CLAUDE_PROJECT_DIR="$D2"
+KEEP_HIVE=1 hook_check "D2 scratch, .hive read-only: exit 0, nothing written" "$D2" no no "$D2" lifecycle.sh "$START" CLAUDE_PROJECT_DIR="$D2"
 chmod 755 "$D2/.hive"
 
 D3="$(mk_proj "$work" proj-d3)"; mkdir -p "$D3/.hive/events.jsonl"
-hook_check "D3 scratch, events.jsonl is a directory: exit 0" "$D3" no no "$D3" lifecycle.sh "$START" CLAUDE_PROJECT_DIR="$D3"
+KEEP_HIVE=1 hook_check "D3 scratch, events.jsonl is a directory: exit 0" "$D3" no no "$D3" lifecycle.sh "$START" CLAUDE_PROJECT_DIR="$D3"
 
 D4="$(mk_proj "$work" proj-d4)"; mkdir -p "$D4/.hive"; ln -s /dev/full "$D4/.hive/events.jsonl"
-hook_check "D4 scratch, events.jsonl -> /dev/full (ENOSPC): exit 0" "$D4" no no "$D4" lifecycle.sh "$START" CLAUDE_PROJECT_DIR="$D4"
+KEEP_HIVE=1 hook_check "D4 scratch, events.jsonl -> /dev/full (ENOSPC): exit 0" "$D4" no no "$D4" lifecycle.sh "$START" CLAUDE_PROJECT_DIR="$D4"
 
 D5="$(mk_proj "$work" proj-d5)"; chmod 555 "$D5"
 hook_check "D5 scratch, project dir read-only: exit 0, no .hive created" "$D5" no no "$D5" lifecycle.sh "$START" CLAUDE_PROJECT_DIR="$D5"
@@ -255,7 +255,8 @@ G="$work/proj-gate"; mkdir -p "$G"; printf '[project]\nname = "t4-gate"\non_stop
 ( cd "$G" && git init -q && echo dirty > f.txt )
 GSID="t4edge-$$"
 STOP='{"hook_event_name":"Stop","session_id":"'"$GSID"'"}'
-hook_check "F1 scratch git project, failing on_stop: event in file, no POST" "$G" no yes "$G" gate.sh "$STOP" CLAUDE_PROJECT_DIR="$G"
+# A failing gate blocks the stop with exit 2 (that is its job), so exit 2 is expected here, not 0.
+GATE_RC=2 hook_check "F1 scratch git project, failing on_stop: event in file, no POST" "$G" no yes "$G" gate.sh "$STOP" CLAUDE_PROJECT_DIR="$G"
 grep -q '"kind":"gate.run"' "$G/.hive/events.jsonl" 2>/dev/null && ok "F1b gate.run recorded in file" || bad "F1b gate.run missing"
 rm -f "${TMPDIR:-/tmp}/hive-gate-$GSID"
 
@@ -263,7 +264,8 @@ SUB='{"hook_event_name":"SubagentStop","session_id":"'"$GSID"'","agent_type":"re
 hook_check "F2 scratch, SubagentStop (reviewer): agent.stop in file, no POST" "$G" no yes "$G" gate.sh "$SUB" CLAUDE_PROJECT_DIR="$G"
 
 GR="$(mk_proj "$home_root" proj-gate-real)"; ( cd "$GR" && git init -q && echo dirty > f.txt ); printf 'on_stop = "false"\nmax_stop_retries = 3\n' >> "$GR/hive.toml"
-hook_check "F3 real git project, failing on_stop: POST to dummy, no file" "$GR" yes no "$GR" gate.sh "$STOP" CLAUDE_PROJECT_DIR="$GR"
+# Same as F1: the failing gate exits 2 to block the stop.
+GATE_RC=2 hook_check "F3 real git project, failing on_stop: POST to dummy, no file" "$GR" yes no "$GR" gate.sh "$STOP" CLAUDE_PROJECT_DIR="$GR"
 rm -f "${TMPDIR:-/tmp}/hive-gate-$GSID"
 
 EV="$work/proj-event"; mkdir -p "$EV"; printf '[project]\nname = "t4-ev"\n' > "$EV/hive.toml"
