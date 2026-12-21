@@ -121,6 +121,25 @@ pub(super) fn import_tasks(
     let now = time::now();
     for t in tasks {
         let old = existing.iter().find(|r| r.task.id == t.id);
+        // A stage the board changed under hived's feet is a stage change like any other: it
+        // answers a pending start request, and the log shows it.
+        if let Some(o) = old.filter(|o| o.task.stage != t.stage) {
+            insert_event(
+                tx,
+                &Event {
+                    id: None,
+                    ts: now.clone(),
+                    project: project.to_string(),
+                    kind: crate::event::EventKind::TaskStage,
+                    task: Some(t.id.clone()),
+                    agent: None,
+                    level: None,
+                    session: None,
+                    branch: None,
+                    data: serde_json::json!({"from": o.task.stage, "to": t.stage}),
+                },
+            )?;
+        }
         let since = match old {
             Some(o) if o.task.stage == t.stage => o.stage_since.clone(),
             _ => now.clone(),

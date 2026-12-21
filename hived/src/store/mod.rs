@@ -298,6 +298,7 @@ pub(crate) fn task_views(conn: &Connection, project: &str) -> rusqlite::Result<V
         .into_iter()
         .filter_map(|q| q.task)
         .collect();
+    let mut requests = open_start_requests(conn, project)?;
     let mut views: Vec<TaskView> = rows
         .iter()
         .map(|r| TaskView {
@@ -308,6 +309,7 @@ pub(crate) fn task_views(conn: &Connection, project: &str) -> rusqlite::Result<V
             blocked_reason: r.blocked_reason.clone(),
             approved: r.task.stage == Stage::NeedsYou && approved.contains(&r.task.id),
             needs_you_reason: None,
+            start_requested: requests.remove(&r.task.id).map(|(_, ts)| ts),
         })
         .collect();
     for v in views.iter_mut().filter(|v| v.task.stage == Stage::NeedsYou) {
@@ -318,6 +320,28 @@ pub(crate) fn task_views(conn: &Connection, project: &str) -> rusqlite::Result<V
         });
     }
     Ok(views)
+}
+
+/// The planned tasks the person asked to start that nothing has answered yet: task → (event id,
+/// ts). Only hived's own `start.requested` from you count (not a hook's); a later
+/// `task.stage`, `task.claim` or `task.release` answers it, so leaving planned and coming
+/// back is a new state.
+pub(crate) fn open_start_requests(
+    conn: &Connection,
+    project: &str,
+) -> rusqlite::Result<HashMap<String, (i64, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT e.task, e.id, e.ts FROM events e JOIN tasks t ON t.project = e.project AND t.id = e.task
+         WHERE e.project = ?1 AND e.kind = 'start.requested' AND e.agent = 'you'
+           AND json_extract(e.data, '$.unverified') IS NULL AND t.stage = 'planned'
+           AND e.id = (SELECT MAX(x.id) FROM events x
+                        WHERE x.project = e.project AND x.task = e.task
+                          AND x.kind IN ('start.requested', 'task.stage', 'task.claim', 'task.release')
+                          AND (x.kind != 'start.requested'
+                               OR (x.agent = 'you' AND json_extract(x.data, '$.unverified') IS NULL)))",
+    )?;
+    stmt.query_map([project], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
+        .collect()
 }
 
 /// Tasks with a `merge.approved` newer than their latest `task.stage`: approved since they

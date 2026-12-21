@@ -16,7 +16,7 @@
     approved: new Set(),
     released: new Set(),
     answered: new Set(),
-    requested: new Set(), // start.requested, not yet claimed (T13)
+    requested: new Map(), // task -> ts; start.requested, not yet claimed (T13)
     started: new Set(), // claimed after a start request: shown claimed and building
     ticks: {}, // task -> {index: done}
     stage: {}, // task -> stage we know it's in, for checks
@@ -123,6 +123,7 @@ archive_after_merge = "yes"
       for (const [k, v] of Object.entries(O.ticks[t.id] || {})) if (t.done_when[k]) t.done_when[k].done = v;
       if (O.released.has(t.id) && t.stage === "planned") t.claim = null;
       t.approved = O.approved.has(t.id) && t.stage === "needs-you";
+      t.start_requested = O.requested.get(t.id) && t.stage === "planned" ? O.requested.get(t.id) : null;
       if (O.started.has(t.id) && t.stage === "building" && !t.claim) t.claim = { agent: "developer", level: "senior", branch: `wt/${t.id.toLowerCase()}`, session: null, since: now() };
       O.stage[t.id] = t.stage;
     });
@@ -237,7 +238,7 @@ archive_after_merge = "yes"
           const waiting = t.depends.filter((d) => st.tasks.find((x) => x.id === d)?.stage !== "done");
           if (waiting.length) return fail(409, `${id} can't start: waiting for ${waiting.join(", ")}.`);
           if (!t.ready) return fail(409, `${id} can't start: it changes files of a running task (${(t.files || []).join(", ") || "its files"}).`);
-          O.requested.add(id);
+          O.requested.set(id, now());
           await post(p, "start.requested", id, {});
           // The organiser's child claims it a few seconds later.
           setTimeout(async () => {

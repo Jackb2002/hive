@@ -388,7 +388,6 @@ async fn a_board_edit_that_starts_the_task_answers_the_request() {
 }
 
 #[tokio::test]
-#[ignore = "T13 bug: a request re-pends when its task leaves planned and comes back, since the already-asked check ignores the stage change"]
 async fn a_task_sent_back_to_spec_and_planned_again_needs_a_new_request() {
     // Leaving planned answers the request (spec says so). Coming back to planned is a new
     // state: the old request must not reappear as pending, and a new request must work.
@@ -600,7 +599,6 @@ async fn an_unverified_hook_start_requested_is_never_a_delivery() {
 }
 
 #[tokio::test]
-#[ignore = "T13 bug: POST /events marks start.requested unverified only when agent is you, so a hook from another agent is not flagged"]
 async fn a_hook_start_requested_from_another_agent_is_flagged_unverified() {
     let s = start("hook-agent").await;
     let body = json!({
@@ -624,7 +622,6 @@ async fn a_hook_start_requested_from_another_agent_is_flagged_unverified() {
 }
 
 #[tokio::test]
-#[ignore = "T13 bug: an unverified hook start.requested counts as asked and blocks the person's own request (409 Already asked)"]
 async fn a_hook_request_does_not_block_the_persons_own() {
     let s = start("hook-block").await;
     let body = json!({

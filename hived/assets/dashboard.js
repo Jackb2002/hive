@@ -38,8 +38,9 @@ const MAX_EVENTS = 1000;
 // Stage::can_move_to without the moves into blocked and out of done/blocked: a Rust test compares this
 // line with hived's table (hived/tests/start_requested.rs), so keep it on one line.
 const CAN_MOVE = {"backlog":["spec"],"spec":["planned"],"planned":["building"],"building":["planned","verifying"],"verifying":["building","review","needs-you"],"review":["building","needs-you","done"],"needs-you":["building","review","done"]};
-const MERGE_TEXT = "Merges go through the organiser. Approve the merge on the card.";
+const MERGE_TEXT = "Merges go through the organiser.";
 const START_WAIT_MS = 120000;
+const DQ_IDLE_MS = 60000;
 
 const S = {
   route: { view: "projects" },
@@ -186,8 +187,10 @@ const hands = { down: 0, moved: 0, typed: 0, since: 0, pending: new Set(), timer
 
 function handsBusy() {
   // A card held in a drag, or a drop question open, holds redraws like a press (T13).
-  if (S.drag || S.dq || S.ui.busy.drag) return true;
   const now = Date.now();
+  // An open question holds them while it's being used, not forever (a forgotten one lets updates through).
+  if (S.drag || S.ui.busy.drag) return true;
+  if (S.dq && now - Math.max(S.dq.at || 0, hands.typed, hands.moved) < DQ_IDLE_MS) return true;
   if (hands.down && now - hands.down < PRESS_CAP_MS) return true;
   if (now - hands.typed < TYPE_MS) return true;
   return now - hands.moved < HOLD_MS && !(hands.pending.size && now - hands.since > MOVE_CAP_MS);
@@ -242,6 +245,7 @@ function openTask(id) { location.hash = taskHref(S.name, id); }
 
 function resetProject(name) {
   closeStream();
+  clearDrag();
   S.name = name;
   S.state = null;
   S.events = [];
@@ -255,6 +259,7 @@ function resetProject(name) {
 
 async function onRoute() {
   S.route = parseRoute();
+  if (S.route.view !== "project" || S.route.name !== S.name) clearDrag();
   if (S.route.view === "projects") {
     closeStream();
     S.name = null;
@@ -446,6 +451,11 @@ function showStale(on) {
   renderPauseCtl();   // its button is off while the paused state may be out of date
   if (on) {
     if (S.drag) cancelDrag("Lost the connection; nothing was sent.");
+    if (S.dq) {
+      // Its state may be out of date by the time hived answers again: ask again then.
+      S.ui.msg[`drag:${S.dq.id}`] = { ok: false, text: "Lost the connection; nothing was sent. Drop it again." };
+      S.dq = null;
+    }
     $("drawer").hidden = true;
     $("scrim").hidden = true;
     banner("reconnecting…");
@@ -984,6 +994,7 @@ function renderNeeds() {
       const t = n.task ? byId.get(n.task) : null;
       const what = t ? `${t.id} ${t.title}` : n.task || n.question || "";
       return h("div", { class: "need", dataset: { reason: n.reason }, ...(t ? dragAttrs(t) : {}) },
+        t ? grip(t) : null,
         h("div", { class: "row" },
           h("span", { class: "reason" }, REASON_LABEL[n.reason] || n.reason),
           n.task
@@ -1019,7 +1030,7 @@ function cardMeta(t) {
     const st = startState(t);
     if (st) {
       const d = waitingFor(t.id).find((x) => x.kind === "start.requested");
-      const late = Date.now() - Date.parse(st.ts) > START_WAIT_MS;
+      const late = startLate(t);
       extra.push(h("span", { class: "badge starting", title: "Asked the organiser to start it" }, h("i", { class: "pulse" }),
         late ? (d ? waitingLine(d) : "still waiting for the organiser session") : "starting…"));
     } else if (t.ready) extra.push(h("span", { class: "badge ok" }, "ready"));
@@ -1102,6 +1113,7 @@ function renderBoard() {
       by[s].length || strip
         ? h("div", { class: "cards" }, strip, by[s].map((t) =>
           h("div", { class: "card", dataset: { stage: t.stage }, ...dragAttrs(t) },
+            grip(t),
             h("button", { class: "card-main", type: "button", onclick: () => openTask(t.id) },
               h("div", { class: "title" }, h("span", { class: "id" }, t.id), t.title),
               cardMeta(t)),
@@ -1116,25 +1128,28 @@ function renderBoard() {
 // A faster way to the actions that already exist: a drop asks one short question, then posts the
 // move route (hived says what's allowed). Planned -> building asks the organiser to start the task.
 
-/** The latest `start.requested` for a planned task that no claim or release has answered. */
+/** hived's open start request for a planned task: `{ts}`, or null (see TaskView.start_requested). */
 function startState(t) {
-  if (t.stage !== "planned") return null;
-  for (let i = S.events.length - 1; i >= 0; i--) {
-    const e = S.events[i];
-    if (e.task !== t.id) continue;
-    if (e.kind === "start.requested") return e;
-    if (e.kind === "task.claim" || e.kind === "task.release") return null;
-  }
-  return null;
+  return t.stage === "planned" && t.start_requested ? { ts: t.start_requested } : null;
+}
+/** Waiting past the 2-minute mark: the person may ask again. */
+function startLate(t) {
+  const st = startState(t);
+  return !!st && Date.now() - Date.parse(st.ts) > START_WAIT_MS;
 }
 
 const HINT_ID = "drag-hint";
 function dragAttrs(t) {
-  if (t.stage === "done" || t.stage === "blocked" || startState(t)) return {};
+  if (t.stage === "done" || t.stage === "blocked" || (startState(t) && !startLate(t))) return {};
   return {
     tabindex: "0", role: "button", "aria-roledescription": "draggable card", "aria-describedby": HINT_ID,
     "aria-label": `${t.id} ${t.title}`, "data-drag": t.id,
   };
+}
+
+/** A small handle for fingers: touch-action is off here only, so the rest of a card still scrolls the page. */
+function grip(t) {
+  return dragAttrs(t)["data-drag"] ? h("span", { class: "drag-grip", "aria-hidden": "true", title: "Drag" }, "⠿") : null;
 }
 
 function pausedText() {
@@ -1152,7 +1167,10 @@ function dropState(t, col) {
   if (col === "blocked") return { kind: "lit" };
   const ok = (CAN_MOVE[t.stage] || []).includes(col);
   if (!ok) return { kind: "dim", text: gap };
-  if (col === "done") return { kind: "refuse", text: MERGE_TEXT, lock: "Merges go through the organiser" };
+  if (col === "done") {
+    const approve = t.stage === "needs-you" && !t.approved && needFor(t.id)?.reason === "merge";
+    return { kind: "refuse", text: approve ? `${MERGE_TEXT} Approve the merge on the card.` : MERGE_TEXT, lock: "Merges go through the organiser" };
+  }
   if (col === "building" && t.stage === "planned" && S.state?.paused) {
     const text = pausedText();
     return { kind: "refuse", text, lock: text };
@@ -1175,9 +1193,10 @@ function applyDragClasses() {
   if (!t) return;
   for (const col of document.querySelectorAll("#board .col")) {
     const st = dropState(t, col.dataset.stage);
-    col.classList.remove("drag-lit", "drag-refuse", "drag-dim", "drag-target");
+    col.classList.remove("drag-lit", "drag-refuse", "drag-dim", "drag-target", "drag-own");
     col.classList.add(`drag-${st.kind}`);
-    if (d.target === col.dataset.stage && !st.own) col.classList.add("drag-target");
+    if (d.target === col.dataset.stage && (d.mode === "key" || (!st.own && st.kind !== "dim"))) col.classList.add("drag-target");
+    col.classList.toggle("drag-own", st.own === true);
     col.querySelector(":scope > .drop-hint")?.remove();
     const empty = !col.querySelector(".card");
     const label = st.kind === "lit" ? (empty ? "Drop here" : "Drop to move") : st.kind === "refuse" ? st.lock : (empty ? "Drop here" : "");
@@ -1190,17 +1209,17 @@ function applyDragClasses() {
 function clearDragMarks() {
   for (const el of document.querySelectorAll(".drag-held")) el.classList.remove("drag-held");
   for (const col of document.querySelectorAll("#board .col")) {
-    col.classList.remove("drag-lit", "drag-refuse", "drag-dim", "drag-target");
+    col.classList.remove("drag-lit", "drag-refuse", "drag-dim", "drag-target", "drag-own");
     col.removeAttribute("aria-description");
     col.querySelector(":scope > .drop-hint")?.remove();
   }
   document.querySelector(".drag-ghost")?.remove();
 }
 
-function beginDrag(id, mode, at) {
+function beginDrag(id, mode, at, where) {
   const t = tasksById().get(id);
   if (!t || S.drag || !dragAttrs(t)["data-drag"]) return false;
-  S.drag = { id, from: t.stage, mode, target: t.stage };
+  S.drag = { id, from: t.stage, mode, target: t.stage, where: where || "board" };
   S.ui.busy.drag = true;
   if (mode === "pointer") {
     const title = t.title.length > 28 ? `${t.title.slice(0, 27)}…` : t.title;
@@ -1233,7 +1252,21 @@ function cancelDrag(why) {
   if (why) banner(why);
   const t = tasksById().get(d.id);
   announce(`Cancelled. ${d.id} stays in ${STAGE_LABEL[t?.stage] || d.from}.`);
-  document.querySelector(`[data-drag="${CSS.escape(d.id)}"]`)?.focus({ preventScroll: true });
+  focusCard(d.id, d.where);
+}
+
+/** Puts focus back on the card that was picked up (the lane's copy or the board's). */
+function focusCard(id, where) {
+  setTimeout(() => {
+    const root = where === "need" ? $("needs") : $("board");
+    (root?.querySelector(`[data-drag="${CSS.escape(id)}"]`) || document.querySelector(`[data-drag="${CSS.escape(id)}"]`))?.focus({ preventScroll: true });
+  }, 0);
+}
+
+/** Drops whatever drag or question is open, with nothing sent (leaving the project, say). */
+function clearDrag() {
+  if (S.drag) finishDrag();
+  S.dq = null;
 }
 
 /** Puts the held card down on column `col`: a question for a lit column, a message otherwise. */
@@ -1252,7 +1285,7 @@ function dropOn(d, col) {
     return;
   }
   delete S.ui.msg[key];
-  S.dq = { id: t.id, from: t.stage, to: col };
+  S.dq = { id: t.id, from: t.stage, to: col, where: d.where, at: Date.now() };
   announce(`Dropped ${t.id} on ${STAGE_LABEL[col]}. Question: ${dragSpec(t, col).prompt}`);
   redraw();
   focusField(key);
@@ -1286,14 +1319,29 @@ function dragSpec(t, to) {
   return { prompt: `Move ${id} to ${label}?`, confirm: "Move", run: () => move() };
 }
 
+/** Closes the open question without sending, and puts focus back on the card. */
+function cancelQuestion() {
+  const q = S.dq;
+  if (!q) return;
+  S.dq = null;
+  delete S.ui.text[`drag:${q.id}`];
+  delete S.ui.msg[`drag:${q.id}`];
+  announce(`Cancelled. ${q.id} stays in ${STAGE_LABEL[q.from]}.`);
+  redraw();
+  focusCard(q.id, q.where);
+}
+
 /** The question strip in the target column. */
 function dragQuestion(t, to) {
   if (!t) return null;
   const key = `drag:${t.id}`;
   const sp = dragSpec(t, to);
   const stale = isStale();
-  return h("div", { class: "drag-q", dataset: { task: t.id } }, formAction(key, {
-    always: true, cancelable: true, onCancel: () => { S.dq = null; announce(`Cancelled. ${t.id} stays in ${STAGE_LABEL[t.stage]}.`); },
+  return h("div", {
+    class: "drag-q", dataset: { task: t.id },
+    onkeydown: (ev) => { if (ev.key === "Escape" && !S.ui.busy[key]) { ev.stopPropagation(); cancelQuestion(); } },
+  }, formAction(key, {
+    always: true, cancelable: true, onCancel: () => { const w = S.dq?.where; S.dq = null; announce(`Cancelled. ${t.id} stays in ${STAGE_LABEL[t.stage]}.`); focusCard(t.id, w); },
     prompt: stale ? `${sp.prompt} (reconnecting…)` : sp.prompt, confirm: sp.confirm, cls: sp.cls, field: sp.field,
     placeholder: sp.placeholder, required: sp.required, disabled: sp.disabled || stale,
     run: async (v) => {
@@ -1312,16 +1360,17 @@ document.addEventListener("pointerdown", (e) => {
   if (e.button !== 0 || e.ctrlKey || S.drag || S.mode !== "project") return;
   const src = e.target.closest?.("[data-drag]");
   if (!src || e.target.closest(NO_DRAG)) return;
-  Object.assign(dragPress, { id: src.dataset.drag, x: e.clientX, y: e.clientY, touch: e.pointerType === "touch" });
+  // A finger drags by the grip at once; elsewhere on a card it takes a 300 ms hold (a swipe there scrolls).
+  Object.assign(dragPress, { id: src.dataset.drag, x: e.clientX, y: e.clientY, touch: e.pointerType === "touch" && !e.target.closest(".drag-grip"), where: src.closest("#needs") ? "need" : "board" });
   clearTimeout(dragPress.timer);
-  if (dragPress.touch) dragPress.timer = setTimeout(() => { if (dragPress.id && beginDrag(dragPress.id, "pointer", dragPress)) dragPress.started = true; }, 300);
+  if (dragPress.touch) dragPress.timer = setTimeout(() => { if (dragPress.id && beginDrag(dragPress.id, "pointer", dragPress, dragPress.where)) dragPress.started = true; }, 300);
 }, true);
 
 document.addEventListener("pointermove", (e) => {
   if (!S.drag && dragPress.id) {
     const far = Math.hypot(e.clientX - dragPress.x, e.clientY - dragPress.y) > 5;
     if (dragPress.touch) { if (far) clearPress(); return; }
-    if (far && beginDrag(dragPress.id, "pointer", { x: e.clientX, y: e.clientY })) dragPress.started = true;
+    if (far && beginDrag(dragPress.id, "pointer", { x: e.clientX, y: e.clientY }, dragPress.where)) dragPress.started = true;
     else if (far) clearPress();
   }
   if (S.drag?.mode !== "pointer") return;
@@ -1377,7 +1426,7 @@ document.addEventListener("keydown", (e) => {
   }
   if ((e.key === " " || e.key === "Enter") && e.target?.dataset?.drag && !S.dq) {
     e.preventDefault();
-    beginDrag(e.target.dataset.drag, "key");
+    beginDrag(e.target.dataset.drag, "key", null, e.target.closest("#needs") ? "need" : "board");
   }
 }, true);
 

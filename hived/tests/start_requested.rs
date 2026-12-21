@@ -333,3 +333,61 @@ fn the_dashboards_move_table_is_hiveds() {
         assert_eq!(listed, want, "from {from}");
     }
 }
+
+async fn requested_of(s: &Server, id: &str) -> Value {
+    let (_, p) = send(s.addr, "GET", "/api/projects/kiln", "").await;
+    p["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == id)
+        .unwrap()["start_requested"]
+        .clone()
+}
+
+#[tokio::test]
+async fn the_project_shows_the_open_request_even_when_busy_pushes_it_out_of_the_recent_events() {
+    let s = start("window").await;
+    assert!(requested_of(&s, "T4").await.is_null());
+    to_building(&s, "T4").await;
+    assert!(requested_of(&s, "T4").await.is_string());
+    for i in 0..120 {
+        let body = json!({"ts": "2026-12-21T10:00:00Z", "project": "kiln", "kind": "tool.use",
+                          "task": "T4", "data": {"tool": format!("t{i}")}})
+        .to_string();
+        assert_eq!(send(s.addr, "POST", "/events", &body).await.0, 202);
+    }
+    let (_, p) = send(s.addr, "GET", "/api/projects/kiln", "").await;
+    assert!(
+        !p["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "start.requested"),
+        "the request is still in the recent events"
+    );
+    assert!(requested_of(&s, "T4").await.is_string());
+    claim(&s, "T4");
+    assert!(requested_of(&s, "T4").await.is_null());
+}
+
+#[tokio::test]
+async fn leaving_planned_answers_the_request() {
+    let s = start("left").await;
+    to_building(&s, "T4").await;
+    let (st, _) = send(
+        s.addr,
+        "POST",
+        "/api/projects/kiln/tasks/T4/move",
+        r#"{"to":"blocked","reason":"later"}"#,
+    )
+    .await;
+    assert_eq!(st, 200);
+    assert!(requested_of(&s, "T4").await.is_null());
+    assert!(
+        deliveries(&s)
+            .await
+            .iter()
+            .all(|d| d["kind"] != "start.requested")
+    );
+}

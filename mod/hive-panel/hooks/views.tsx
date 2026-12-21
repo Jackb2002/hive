@@ -523,18 +523,13 @@ export function offlineView(ui: UI, lv: Live, snap: Snapshot, wide: boolean) {
   )
 }
 
-/** Ids of planned tasks the person asked to start (T13) that nobody has claimed yet, in the order asked. */
+/** Ids of planned tasks the person asked to start (T13) that nobody has claimed yet, oldest ask first (hived's `start_requested`). */
 export function startRequested(s: ProjectState): string[] {
-  const latest = new Map<string, string>()
-  for (const e of s.events ?? []) {
-    if (e.task && (e.kind === 'start.requested' || e.kind === 'task.claim' || e.kind === 'task.release')) {
-      latest.set(e.task, e.kind)
-    }
-  }
-
-  return [...latest]
-    .filter(([id, kind]) => kind === 'start.requested' && s.tasks.some(t => t.id === id && t.stage === 'planned'))
-    .map(([id]) => id)
+  return s.tasks
+    .filter(t => t.stage === 'planned' && t.start_requested)
+    .map((t, i) => ({ id: t.id, at: t.start_requested as string, i }))
+    .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.i - b.i))
+    .map(x => x.id)
 }
 
 /** The band's row: "hive · 2 need you · T4 ready to merge", plus "▶ T3 start requested" while one waits. */

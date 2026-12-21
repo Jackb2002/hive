@@ -10,6 +10,9 @@ use crate::tools::{AnswerInput, HiveTools, MoveTaskInput, TaskIdInput, TickInput
 use rusqlite::TransactionBehavior;
 use serde_json::json;
 
+/// How long a start request stands before the person may ask again.
+const START_REASK_SECS: i64 = 120;
+
 impl SqliteStore {
     /// A store on the same connection, bound to `project`, whose events name `you` and no
     /// session. `404` when the project isn't registered.
@@ -98,39 +101,49 @@ impl SqliteStore {
             )));
         }
         let with = overlapping(row, &rows);
-        if let Some(other) = rows.iter().find(|o| with.contains(&o.task.id)) {
-            let files: Vec<&str> = other
-                .task
-                .files
+        if !with.is_empty() {
+            let each: Vec<String> = rows
                 .iter()
-                .filter(|f| {
-                    row.task
+                .filter(|o| with.contains(&o.task.id))
+                .map(|o| {
+                    let files: Vec<&str> = o
+                        .task
                         .files
                         .iter()
-                        .any(|g| overlap::patterns_overlap(f, g))
+                        .filter(|f| {
+                            row.task
+                                .files
+                                .iter()
+                                .any(|g| overlap::patterns_overlap(f, g))
+                        })
+                        .map(String::as_str)
+                        .collect();
+                    format!("{} is using ({})", o.task.id, files.join(", "))
                 })
-                .map(String::as_str)
                 .collect();
             return Err(ActionError::Conflict(format!(
-                "{id} can't start: it changes files {} is using ({}).",
-                with.join(", "),
-                files.join(", ")
+                "{id} can't start: it changes files {}.",
+                each.join(" and ")
             )));
         }
-        let asked: bool = tx
-            .query_row(
-                "SELECT COALESCE((SELECT kind FROM events
-                    WHERE project = ?1 AND task = ?2
-                      AND kind IN ('start.requested', 'task.claim', 'task.release')
-                    ORDER BY id DESC LIMIT 1) = 'start.requested', 0)",
-                params![project, id],
-                |r| r.get(0),
-            )
-            .map_err(anyhow::Error::from)?;
-        if asked {
-            return Err(ActionError::Conflict(format!(
-                "Already asked to start {id}."
-            )));
+        // An open request blocks another for two minutes; after that the person may ask again
+        // (the organiser may have declined it).
+        if let Some((_, ts)) = open_start_requests(&tx, project)
+            .map_err(anyhow::Error::from)?
+            .get(id)
+        {
+            let waited: i64 = tx
+                .query_row(
+                    "SELECT CAST(strftime('%s', 'now') AS INTEGER) - CAST(strftime('%s', ?1) AS INTEGER)",
+                    [ts],
+                    |r| r.get(0),
+                )
+                .map_err(anyhow::Error::from)?;
+            if waited < START_REASK_SECS {
+                return Err(ActionError::Conflict(format!(
+                    "Already asked to start {id}."
+                )));
+            }
         }
         let event = Event {
             id: None,

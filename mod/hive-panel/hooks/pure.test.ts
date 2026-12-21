@@ -118,22 +118,19 @@ test('status line and band text read from hived', () => {
   expect(bandText(STATE)).toBe('hive · 2 need you · T4 ready to merge')
 })
 
-test('the band lists planned tasks asked to start until they are claimed (T13)', () => {
-  const ev = (kind: string, task: string, id: number) => ({ id, ts: '2026-12-21T10:00:00Z', kind, task }) as never
-  const planned = (id: string) => ({ ...STATE.tasks[0], id, stage: 'planned' })
-  const base = { ...STATE, needs_you: [], tasks: [planned('T3'), planned('T5')] }
-  const asked = { ...base, events: [ev('start.requested', 'T3', 1)] }
+test('the band lists planned tasks asked to start until hived clears the request (T13)', () => {
+  const planned = (id: string, at?: string) => ({ ...STATE.tasks[0], id, stage: 'planned', start_requested: at ?? null })
+  const base = { ...STATE, needs_you: [] }
+  const asked = { ...base, tasks: [planned('T3', '2026-12-21T10:00:00Z'), planned('T5')] }
   expect(startRequested(asked)).toEqual(['T3'])
   expect(bandText(asked)).toBe('hive · ▶ T3 start requested')
-  const two = { ...base, events: [ev('start.requested', 'T3', 1), ev('start.requested', 'T5', 2)] }
+  const two = { ...base, tasks: [planned('T3', '2026-12-21T10:00:00Z'), planned('T5', '2026-12-21T10:01:00Z')] }
   expect(bandText(two)).toBe('hive · ▶ start requested: T3, T5')
-  // A claim after the request answers it; so does the task leaving planned.
-  const claimed = { ...two, events: [...two.events, ev('task.claim', 'T3', 3)] }
-  expect(startRequested(claimed)).toEqual(['T5'])
-  const moved = { ...two, tasks: [planned('T3'), { ...planned('T5'), stage: 'building' }] }
+  // A request on a task that left planned is not listed (hived clears it too).
+  const moved = { ...two, tasks: [planned('T3', '2026-12-21T10:00:00Z'), { ...planned('T5', '2026-12-21T10:01:00Z'), stage: 'building' }] }
   expect(startRequested(moved)).toEqual(['T3'])
   // With people to look at, the start line follows theirs.
-  expect(bandText({ ...STATE, events: [ev('start.requested', 'T3', 1)], tasks: [...STATE.tasks, planned('T3')] })).toBe(
+  expect(bandText({ ...STATE, tasks: [...STATE.tasks, planned('T3', '2026-12-21T10:00:00Z')] })).toBe(
     'hive · 2 need you · T4 ready to merge · ▶ T3 start requested',
   )
 })

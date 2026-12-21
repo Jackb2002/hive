@@ -30,7 +30,12 @@ pub const UNVERIFIED: &str = "unverified";
 /// Marks an event that came in from outside (a hook's `POST /events`, an events file) and
 /// claims to be the person's action or a delivery, so it's never taken for one.
 pub fn mark_unverified(e: &mut Event) {
-    if e.kind == EventKind::ActionDelivered || e.agent.as_deref() == Some(YOU) {
+    // hived writes its own start.requested straight to the table: one that comes in over
+    // POST /events or an events file is never the person's, whoever it names.
+    if e.kind == EventKind::ActionDelivered
+        || e.kind == EventKind::StartRequested
+        || e.agent.as_deref() == Some(YOU)
+    {
         if !e.data.is_object() {
             e.data = json!({});
         }
@@ -291,15 +296,12 @@ fn resolve(
             )
         }
         (EventKind::StartRequested, _) => {
-            // Only while the task still waits to be started: a claim since (or any move out of
-            // `planned`) answers it.
-            let claimed: bool = conn.query_row(
-                "SELECT EXISTS (SELECT 1 FROM events
-                   WHERE project = ?1 AND task = ?2 AND id > ?3 AND kind = 'task.claim')",
-                params![project, t, id],
-                |r| r.get(0),
-            )?;
-            if claimed || !view.is_some_and(|v| v.task.stage == Stage::Planned) {
+            // Only while it is the open request: a claim, release or stage change since (or a
+            // newer ask) answers it.
+            if open_start_requests(conn, project)?
+                .get(&t)
+                .is_none_or(|(open, _)| *open != id)
+            {
                 return Ok(None);
             }
             (

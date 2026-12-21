@@ -38,6 +38,7 @@ fn task(id: &str, stage: Stage) -> TaskView {
         blocked_reason: None,
         approved: false,
         needs_you_reason: None,
+        start_requested: None,
     }
 }
 

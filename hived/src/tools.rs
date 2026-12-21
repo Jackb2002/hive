@@ -98,6 +98,10 @@ pub struct TaskView {
     /// Why it is in `needs-you` (v2); `None` in any other stage.
     #[serde(default)]
     pub needs_you_reason: Option<crate::event::NeedsYouReason>,
+    /// `planned` and the person asked to start it (T13): when, until a claim, a release or any
+    /// stage change answers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_requested: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
