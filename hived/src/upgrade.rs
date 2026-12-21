@@ -23,7 +23,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
 /// Overrides the build time (Unix seconds), so tests can run an "older" and a "newer" hived
-/// from one binary. Not for everyday use.
+/// from one binary. Read only by debug builds: a release hived ignores it.
 pub const TEST_BUILT_ENV: &str = "HIVED_TEST_BUILT";
 
 /// How long one request to another hived may take.
@@ -75,10 +75,14 @@ impl Build {
 pub fn this_build() -> Build {
     static STARTED: OnceLock<String> = OnceLock::new();
     let started = STARTED.get_or_init(crate::store::time::now).clone();
-    let built = std::env::var(TEST_BUILT_ENV)
-        .ok()
-        .and_then(|v| v.trim().parse().ok())
-        .unwrap_or_else(|| env!("HIVED_BUILT").parse().unwrap_or(0));
+    let test_built = if cfg!(debug_assertions) {
+        std::env::var(TEST_BUILT_ENV)
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+    } else {
+        None
+    };
+    let built = test_built.unwrap_or_else(|| env!("HIVED_BUILT").parse().unwrap_or(0));
     Build {
         version: env!("CARGO_PKG_VERSION").to_string(),
         commit: env!("HIVED_GIT_COMMIT").to_string(),
@@ -94,6 +98,9 @@ pub fn this_build() -> Build {
 pub struct Server {
     pub build: Build,
     stop: watch::Sender<Option<Build>>,
+    /// Set by [`crate::http::serve_until_handover`]: something stops the web server when it is
+    /// handed over. Without it `POST /api/handover` answers `409`.
+    watched: std::sync::atomic::AtomicBool,
 }
 
 impl Server {
@@ -101,7 +108,18 @@ impl Server {
         Self {
             build,
             stop: watch::channel(None).0,
+            watched: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    pub fn set_watched(&self) {
+        self.watched
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether a hand-over would really free the port.
+    pub fn can_hand_over(&self) -> bool {
+        self.watched.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Stops the web server (the routes finish their answers, streams end) for `to`.
@@ -156,35 +174,58 @@ impl std::fmt::Display for NotTaken {
     }
 }
 
+/// Whether this process may ask another hived for the port. A debug build (`cargo build`,
+/// `cargo test`, `cargo run`) on the live database never asks: it would always count as newer
+/// than the installed release and take the live dashboard. Tests use their own `HIVE_DB`.
+pub fn may_ask() -> bool {
+    !cfg!(debug_assertions) || !crate::mcp::project::uses_live_db()
+}
+
 /// Binds `port`, or, when it is held by an older hived, asks that one to hand over and binds
-/// it once it has let go.
+/// it once it has let go. If another older hived binds the port in the gap, it asks that one
+/// too, until [`BIND_AFTER_HANDOVER`] runs out.
 pub async fn take_port(port: u16, token: &str, me: &Build) -> Result<TcpListener, NotTaken> {
-    if let Ok(l) = crate::http::bind(port).await {
-        return Ok(l);
-    }
-    match holder(port).await {
-        Holder::Hived(theirs) if !me.newer_than(&theirs) => return Err(NotTaken::NotOlder(theirs)),
-        Holder::Hived(_) => {}
-        Holder::Unknown(why) => {
+    let mut asked: Option<tokio::time::Instant> = None;
+    let mut unknown_tries = 0;
+    loop {
+        let bind_err = match crate::http::bind(port).await {
+            Ok(l) => return Ok(l),
+            Err(e) => e,
+        };
+        if let Some(at) = asked
+            && at.elapsed() >= BIND_AFTER_HANDOVER
+        {
             return Err(NotTaken::Refused(format!(
-                "port {port} is held by something that can't hand over ({why}); a hived from before T19 keeps it until its session ends"
+                "the old hived agreed to hand over, but port {port} is still taken: {bind_err}"
             )));
         }
-    }
-    ask_handover(port, token, me)
-        .await
-        .map_err(|e| NotTaken::Refused(format!("{e:#}")))?;
-    let deadline = tokio::time::Instant::now() + BIND_AFTER_HANDOVER;
-    loop {
-        match crate::http::bind(port).await {
-            Ok(l) => return Ok(l),
-            Err(e) if tokio::time::Instant::now() >= deadline => {
+        match holder(port).await {
+            Holder::Hived(theirs) if !me.newer_than(&theirs) => {
+                return Err(NotTaken::NotOlder(theirs));
+            }
+            Holder::Hived(_) if !may_ask() => {
                 return Err(NotTaken::Refused(format!(
-                    "the old hived agreed to hand over, but port {port} is still taken: {e}"
+                    "port {port} is held by an older hived, but a debug build on the live database never asks for it"
                 )));
             }
-            Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+            Holder::Hived(_) => match ask_handover(port, token, me).await {
+                Ok(()) => {
+                    asked.get_or_insert_with(tokio::time::Instant::now);
+                }
+                // Once one agreed, a failed ask is the old one shutting down: keep trying.
+                Err(e) if asked.is_none() => return Err(NotTaken::Refused(format!("{e:#}"))),
+                Err(_) => {}
+            },
+            // Nothing answered: the holder may have just let go (or is only probing the port).
+            Holder::Unknown(_) if asked.is_some() => {}
+            Holder::Unknown(_) if unknown_tries < 3 => unknown_tries += 1,
+            Holder::Unknown(why) => {
+                return Err(NotTaken::Refused(format!(
+                    "port {port} is held by something that can't hand over ({why}); a hived from before T19 keeps it until its session ends"
+                )));
+            }
         }
+        tokio::time::sleep(Duration::from_millis(150)).await;
     }
 }
 
@@ -285,6 +326,12 @@ pub fn check_migrations_on_copy(path: &Path) -> Result<CopyCheck> {
         );
     }
     let copy = copy_path(path);
+    if copy.exists() {
+        bail!(
+            "{} is already there (left by an earlier check?); remove it and try again",
+            copy.display()
+        );
+    }
     let _cleanup = RemoveOnDrop(copy.clone());
     live.execute("VACUUM INTO ?1", [copy.to_string_lossy()])
         .with_context(|| format!("copying {} to {}", path.display(), copy.display()))?;

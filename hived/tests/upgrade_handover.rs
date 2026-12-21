@@ -315,7 +315,12 @@ fn a_newer_hived_takes_the_port_and_the_older_mcp_session_goes_on() {
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => break,
-            Err(_) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            Err(e) => panic!("reading the old hived's stream: {e}"),
         }
         assert!(
             Instant::now() < deadline,
@@ -328,8 +333,9 @@ fn a_newer_hived_takes_the_port_and_the_older_mcp_session_goes_on() {
     assert_ne!(r["isError"], json!(true), "{r}");
     assert!(old.child.try_wait().unwrap().is_none());
 
-    // ...and doesn't grab the port back while the newer one runs (it retries every 5 s).
-    std::thread::sleep(Duration::from_secs(7));
+    // ...and doesn't grab the port back while the newer one runs: longer than its three tries
+    // of 5 s that a free port would need.
+    std::thread::sleep(Duration::from_secs(16));
     assert_eq!(s.serving(), Some(NEW), "{}", s.logs());
 
     // When the newer one goes, the older one serves again.

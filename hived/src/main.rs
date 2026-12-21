@@ -89,7 +89,13 @@ async fn serve_web(upgrade: bool) -> Result<()> {
                         "refusing to upgrade: {e:#}. Nothing changed; the hived serving port {port} stays"
                     )
                 })?;
-        if checked.from == checked.to {
+        if !path.is_file() {
+            eprintln!(
+                "{who}: no database at {} yet; it will be made at schema {}",
+                path.display(),
+                checked.to
+            );
+        } else if checked.from == checked.to {
             eprintln!(
                 "{who}: {} is at schema {}; no migrations pending",
                 path.display(),
@@ -104,19 +110,47 @@ async fn serve_web(upgrade: bool) -> Result<()> {
             );
         }
     }
-    let store = SqliteStore::open(&path)?;
-    import_all_boards(&store);
-    let token = http::token_path().and_then(|p| http::load_or_create_token(&p))?;
-    let listener = match upgrade::take_port(port, &token, &me).await {
-        Ok(l) => l,
-        Err(NotTaken::NotOlder(b)) if upgrade && b.schema == me.schema && b.built == me.built => {
+    // Before touching the database: a build as new or newer already serving keeps the port.
+    if let upgrade::Holder::Hived(b) = upgrade::holder(port).await
+        && !me.newer_than(&b)
+    {
+        if upgrade && same_build(&b, &me) {
             eprintln!(
                 "{who}: port {port} is already served by this build {}; nothing to do",
                 b.describe()
             );
             return Ok(());
         }
-        Err(e) => bail!("{who}: can't serve 127.0.0.1:{port}: {e}"),
+        bail!(
+            "{who}: can't serve 127.0.0.1:{port}: {}",
+            NotTaken::NotOlder(b)
+        );
+    }
+    let store = SqliteStore::open(&path)?;
+    import_all_boards(&store);
+    let token = http::token_path().and_then(|p| http::load_or_create_token(&p))?;
+    let mut said_waiting = false;
+    let listener = loop {
+        match upgrade::take_port(port, &token, &me).await {
+            Ok(l) => break l,
+            Err(NotTaken::NotOlder(b)) if upgrade && same_build(&b, &me) => {
+                eprintln!(
+                    "{who}: port {port} is already served by this build {}; nothing to do",
+                    b.describe()
+                );
+                return Ok(());
+            }
+            // The database is migrated now, so `upgrade` waits for a holder that can't hand
+            // over (a hived from before T19) to let go, rather than leave nothing new serving.
+            Err(NotTaken::Refused(why)) if upgrade => {
+                if !said_waiting {
+                    eprintln!("{who}: {why}; trying again every {}s", RETRY_WEB.as_secs());
+                    said_waiting = true;
+                }
+                tokio::time::sleep(RETRY_WEB).await;
+            }
+            Err(e) => bail!("{who}: can't serve 127.0.0.1:{port}: {e}"),
+        }
     };
     eprintln!(
         "{who}: {} on http://{}, build {}",
@@ -132,6 +166,11 @@ async fn serve_web(upgrade: bool) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// The same build: schema, build time and commit all match.
+fn same_build(a: &Build, b: &Build) -> bool {
+    a.schema == b.schema && a.built == b.built && a.commit == b.commit
 }
 
 /// stdout carries MCP, so everything for people goes to stderr.

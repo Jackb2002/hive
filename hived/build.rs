@@ -31,18 +31,22 @@ fn main() {
             println!("cargo:rerun-if-changed={path}");
         }
     }
+    // Only a loose ref file that exists: watching a missing one (packed by `git gc`) would rerun
+    // this on every build, and every build would count as newer.
     if let Some(r) = git(&["symbolic-ref", "-q", "HEAD"])
         && let Some(path) = git(&["rev-parse", "--git-path", &r])
+        && std::path::Path::new(&path).exists()
     {
         println!("cargo:rerun-if-changed={path}");
     }
 
     let commit = match git(&["rev-parse", "--short=10", "HEAD"]) {
         Some(c) => {
+            // Untracked files count: a new, unadded source file makes the build dirty.
             let clean = Command::new("git")
-                .args(["diff", "--quiet", "HEAD", "--", "."])
-                .status()
-                .is_ok_and(|s| s.success());
+                .args(["status", "--porcelain", "--", "."])
+                .output()
+                .is_ok_and(|o| o.status.success() && o.stdout.is_empty());
             if clean { c } else { format!("{c}-dirty") }
         }
         None => "unknown".to_string(),

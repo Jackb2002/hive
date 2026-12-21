@@ -551,21 +551,25 @@ pub async fn serve_until_handover(
         token,
         port: Some(port),
     };
+    server.set_watched();
     let app = router_for(store, guard, server.clone());
     let stopping = server.clone();
     let serve = axum::serve(listener, app).with_graceful_shutdown(async move {
         stopping.stopped().await;
     });
-    let run = tokio::spawn(async move { serve.await });
+    let mut run = tokio::spawn(async move { serve.await });
     tokio::select! {
-        r = run => {
+        r = &mut run => {
             r.map_err(std::io::Error::other)??;
         }
         _ = async {
             server.stopped().await;
             // Graceful shutdown has dropped the listener by now; give open answers a moment.
             tokio::time::sleep(HANDOVER_DRAIN).await;
-        } => {}
+        } => {
+            // Connections still open after the drain are cut, with the old store.
+            run.abort();
+        }
     }
     Ok(server.handed_to())
 }
@@ -819,6 +823,12 @@ pub async fn handover(_: Authorized, State(app): State<AppState>, body: String) 
         Err(r) => return r,
     };
     let mine = &app.server.build;
+    if !app.server.can_hand_over() {
+        return error(
+            StatusCode::CONFLICT,
+            "this web server can't hand over (nothing would free its port)",
+        );
+    }
     if !theirs.newer_than(mine) {
         return error(
             StatusCode::CONFLICT,
