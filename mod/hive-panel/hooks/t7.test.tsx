@@ -33,7 +33,7 @@ type Opts = {
   context?: string | null
   t2Text?: string
   t4Approved?: boolean
-  approveMode?: 'ok' | 'conflict'
+  approveMode?: 'ok' | 'conflict' | 'stale'
 }
 
 function state(o: Opts, t4Approved: boolean) {
@@ -105,7 +105,7 @@ function world(on: On, o: Opts = {}) {
       if (token !== 'tok1') return reply(401, { error: 'wrong X-Hive-Token' })
       if (url.endsWith('/T4/approve')) {
         if (o.approveMode === 'conflict') return reply(409, { error: 'T4 is already approved' })
-        t4Approved = true
+        if (o.approveMode !== 'stale') t4Approved = true
         return reply(200, task('T4', 'needs-you', [], true))
       }
       return reply(200, task('T2', 'needs-you', []))
@@ -504,5 +504,53 @@ test('a conflict on Approve leaves the card in place and sends no move', async (
   await elapse(w)
   expect(await ui.find({ key: 'send-back:T4' })).toBeTruthy()
   expect(moves(w)).toEqual([])
+  await ui.unmount()
+})
+
+test('a note typed in the pane is not sent by /hive-approve T4 without a note', async ($, on) => {
+  const w = world(on, { approveMode: 'ok' })
+  await start($, w)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.input({ key: 'note:T4', text: 'private draft', kind: 'change' })
+  await $.command.run({ command: 'hive-approve', args: 'T4' })
+  await elapse(w, 100)
+  expect(w.posts().map(c => [c.url, c.body])).toEqual([['/api/projects/kiln/tasks/T4/approve', {}]])
+  await ui.unmount()
+})
+
+test('/hive-approve T4 with a note sends that note', async ($, on) => {
+  const w = world(on, { approveMode: 'ok' })
+  await start($, w)
+  await $.command.run({ command: 'hive-approve', args: 'T4 looks good' })
+  await elapse(w, 100)
+  expect(w.posts().map(c => c.body)).toEqual([{ note: 'looks good' }])
+})
+
+test('Send back is hidden once Approve has succeeded, even while the card still shows unapproved', async ($, on) => {
+  const w = world(on, { approveMode: 'stale' })
+  await start($, w)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ key: 'send-back:T4' })).toBeTruthy()
+  await ui.press({ key: 'approve:T4' })
+  await elapse(w, 100)
+  expect(w.posts().map(c => c.url)).toEqual(['/api/projects/kiln/tasks/T4/approve'])
+  expect(await ui.find({ key: 'send-back:T4' })).toBeUndefined()
+  expect(await ui.find({ key: 'back:T4' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('after a successful Approve the note and reason boxes are cleared, so a stale note is not re-sent', async ($, on) => {
+  const w = world(on, { approveMode: 'stale' })
+  await start($, w)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.input({ key: 'back:T4', text: 'old reason', kind: 'change' })
+  await ui.input({ key: 'note:T4', text: 'old note', kind: 'change' })
+  await ui.press({ key: 'approve:T4' })
+  await elapse(w, 100)
+  expect(w.posts().map(c => c.body)).toEqual([{ note: 'old note' }])
+  // The pane's own Approve pressed again reads its (now empty) box.
+  await ui.press({ key: 'approve:T4' })
+  await elapse(w, 100)
+  expect(w.posts().map(c => c.body)).toEqual([{ note: 'old note' }, {}])
   await ui.unmount()
 })

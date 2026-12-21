@@ -43,7 +43,7 @@ async function openIfBoard($: EngineInterface): Promise<void> {
 
 function handlers($: EngineInterface): Handlers {
   return {
-    act: (a: Action) => void run($, a).catch(() => undefined),
+    act: (a: Action) => void run($, a, { draft: true }).catch(() => undefined),
     draft: (key, value) => void setDraft($, key, value).catch(() => undefined),
     open: id => void openTask($, id).catch(() => undefined),
     back: () => void back($).catch(() => undefined),

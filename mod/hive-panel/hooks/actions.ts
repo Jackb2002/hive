@@ -70,6 +70,7 @@ export function doneLine(a: Action): string {
 export async function run(
   $: EngineInterface,
   a0: Action,
+  opts: { draft?: boolean } = {},
 ): Promise<{ ok: boolean; text: string }> {
   const key = actionKey(a0)
   if (a0.kind === 'answer' && a0.text !== undefined && !a0.text.trim()) return { ok: false, text: 'Write an answer first' }
@@ -77,8 +78,9 @@ export async function run(
   if (!project) return { ok: false, text: 'hived has no project for this session' }
   if ((await read($, pending)).busy.includes(key)) return { ok: false, text: 'already sending' }
   await update($, pending, p => ({ ...p, busy: [...p.busy, key] }))
-  // The note or reason is read now, as late as possible: what was typed just before the press counts.
-  const a = await withDraft($, a0)
+  // Only the pane's own card buttons (opts.draft) read their input now, as late as possible: what was
+  // typed just before the press counts. The band and commands send only what they were given.
+  const a = opts.draft ? await withDraft($, a0) : a0
   let out: { ok: boolean; text: string }
   try {
     const r =
@@ -95,14 +97,16 @@ export async function run(
   }))
   if (out.ok) {
     await refreshSnapshot($, project)
-    // An answered input starts empty again.
+    // The input starts empty again; so do the task's note and reason boxes, so a stale one is never re-sent.
+    const keys = [inputFor(a)]
+    if ('task' in a) keys.push(`note:${a.task}`, `back:${a.task}`)
     await update($, drafts, d => {
       const next = { ...d }
-      delete next[inputFor(a)]
+      for (const k of keys) delete next[k]
       return next
     })
     const t = { ...typed }
-    delete t[inputFor(a)]
+    for (const k of keys) delete t[k]
     typed = t
   }
 

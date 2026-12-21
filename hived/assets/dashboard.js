@@ -48,7 +48,7 @@ const S = {
   refreshTimer: null,
   filter: { task: "", agent: "", kind: "" },
   // Actions in flight, inline forms open, typed text and results, by key ("need:T5:approve").
-  ui: { open: {}, text: {}, busy: {}, msg: {} },
+  ui: { open: {}, text: {}, busy: {}, msg: {}, approved: {} },
   timeline: null,   // {task, events, loading, error}: GET .../events?task= for the open task
   settings: null,   // the settings screen; see loadSettings
   approvePlans: false, // [workflow] approve_plans = "yes" and some task is in spec: offer Approve plan
@@ -184,7 +184,7 @@ function resetProject(name) {
   S.events = [];
   S.lastId = 0;
   S.filter = { task: "", agent: "", kind: "" };
-  S.ui = { open: {}, text: {}, busy: {}, msg: {} };
+  S.ui = { open: {}, text: {}, busy: {}, msg: {}, approved: {} };
   S.timeline = null;
   S.approvePlans = false;
 }
@@ -397,6 +397,9 @@ async function act(key, done, method, url, body) {
   try {
     await send(method, url, body);
     S.ui.msg[key] = { ok: true, text: done };
+    // Remember a successful approve until the task leaves needs-you (Send back stays hidden meanwhile).
+    const am = /^(?:need|drawer):(T\d+):approve$/.exec(key);
+    if (am) S.ui.approved[am[1]] = true;
     delete S.ui.open[key];
     delete S.ui.text[key];
     scheduleRefresh();
@@ -518,6 +521,9 @@ function sendBackAction(where, t, opts = {}) {
   if (!BACK_FROM.has(t.stage)) return null;
   // Once the merge is approved there is nothing to send back: the organiser merges it next.
   if (t.stage === "needs-you" && t.approved) return null;
+  // Approved here and the task still waits in needs-you: keep it hidden until the stage changes.
+  if (t.stage !== "needs-you") delete S.ui.approved[t.id];
+  else if (S.ui.approved[t.id]) return null;
   // Hide it while an approve for this task is in flight or has just worked (the card is about to change).
   for (const w of ["need", "drawer"]) {
     const ak = `${w}:${t.id}:approve`;

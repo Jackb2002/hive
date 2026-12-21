@@ -165,6 +165,8 @@ function needsItem(ui: UI, n: NeedsYouItem, s: ProjectState, pending: Pending, d
     // Neither carries its text: run() reads the input when the button is pressed.
     const approve: Action = { kind: 'approve', task: task.id }
     const sendBack: Action = { kind: 'send-back', task: task.id }
+    // While Approve is in flight or has worked, Send back would race it: hide it.
+    const approving = pending.busy.includes(actionKey(approve)) || !!pending.result[actionKey(approve)]?.ok
     if (task.approved) {
       return (
         <Box flexDirection="column">
@@ -194,6 +196,7 @@ function needsItem(ui: UI, n: NeedsYouItem, s: ProjectState, pending: Pending, d
           onInput={(v: string) => hs.draft(input, v)}
           onSubmit={(v: string) => hs.draft(input, v)}
         />
+        {!approving && (
         <Box flexDirection="row" gap={1}>
           <Button
             key={actionKey(sendBack)}
@@ -210,6 +213,7 @@ function needsItem(ui: UI, n: NeedsYouItem, s: ProjectState, pending: Pending, d
             />
           </Box>
         </Box>
+        )}
         {resultLine(ui, actionKey(approve), pending)}
         {resultLine(ui, actionKey(sendBack), pending)}
       </Box>
