@@ -32,7 +32,7 @@
 | `claim_task(id, agent, level, branch)` | Atomic: fails if already claimed, not ready, or its files overlap a task in progress. Moves it to `building`; sends `task.claim` |
 | `move_task(id, to, reason?)` | Changes stage, checking the move is [allowed](../hived-contract.md#stage-moves) |
 | `release_task(id)` | Gives up a claim; the task goes back to `planned` |
-| `ask(question, task?)` / `answer(id, text)` | Questions; an open question puts its task in `needs-you` |
+| `ask(question, task?)` / `answer(id, text)` | Questions; an open question puts its task in `needs-you`, unless it is in `spec`, `needs-you` or `done` |
 | `roundup()` | Status counts, ready tasks, open questions, next step ([roundup](roundup.md)) |
 
 ## HTTP (dashboard and hooks)

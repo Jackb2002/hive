@@ -23,7 +23,7 @@ The level sets the model and what an agent is trusted to do.
 | `product` | Lead | Direction, scope, what done means | Read, Grep, Glob, Write, Edit | Writes code or picks libraries |
 | `designer` | Senior | UI design, mock-ups, checks built UI against the design | Read, Grep, Glob, Write, Edit, Bash, browser tools | Writes production code |
 | `analyst` | Junior | Benchmarks and measurements | Read, Grep, Glob, Bash | Edits the repo or decides direction |
-| `writer` | Junior | Docs, READMEs, release notes | Read, Grep, Glob, Write, Edit | Changes behaviour |
+| `writer` | Junior | Docs, READMEs, release notes | Read, Grep, Glob, Write, Edit, Bash (to run what its done-when names) | Changes behaviour |
 
 Each agent plays one [role](../roles.md); `planner` is the Architect and `implementer` the Developer. A task's `role:` picks the agent, and `[roles] <role>` in `hive.toml` sets its level.
 

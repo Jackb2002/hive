@@ -42,7 +42,7 @@
 A child counts from when its brief is written (`.hive/briefs/T<n>.md`), not from its claim, so two starts in a row can't overrun `max_children` or overlap before the first child has claimed.
 
 ## In the app, or in a terminal
-- **Claude desktop app:** when the organiser session has the app's session tools, it starts each child with `start_session` (fresh context, its own worktree from the default branch, branch `t<n>-<slug>` plus the app's prefix and suffix, titled with the child's name, the brief as its prompt), finds children with `list_sessions` by title, renames itself `{Project} : Organiser`, and archives merged children with `archive_session`. A child's report reaches the organiser by itself when the child ends its turn.
+- **Claude desktop app:** when the organiser session has the app's session tools, it starts each child with `start_session` (fresh context, `cwd` set to the project root so the worktree is cut from the project's own repo even when the organiser runs elsewhere, its own worktree from the default branch, branch `t<n>-<slug>` plus the app's prefix and suffix, titled with the child's name, the brief as its prompt), finds children with `list_sessions` by title, renames itself `{Project} : Organiser`, and archives merged children with `archive_session`. A child's report reaches the organiser by itself when the child ends its turn.
 - **Anywhere else:** the organiser prints the commands (`git worktree add … -b t<n>-<slug> <default>`, then `claude -n "<name>" "$(cat .hive/briefs/T<n>.md)"` in that folder) and, after a merge, the `git worktree remove` and `git branch -d` to run. You paste each child's report into `/hive:organise report`.
 
 ## Sessions

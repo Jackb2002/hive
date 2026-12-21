@@ -67,7 +67,7 @@ One `hived --mcp` per session, bound to the project whose `hive.toml` is in its 
 | `claim_task(id, agent, level, branch)` | `TaskView` (now `building`) | `UnknownTask`, `AlreadyClaimed`, `NotReady`, `FilesOverlap` | `task.claim`, `task.stage` |
 | `move_task(id, to, reason?)` | `TaskView` | `UnknownTask`, `BadMove` | `task.stage` (+ `needs-you`) |
 | `release_task(id)` | `TaskView` (back to `planned`) | `UnknownTask`, `NotClaimed` | `task.release`, `task.stage` |
-| `ask(question, task?, about?, context?)` | `Question`; its task goes to `needs-you` | `UnknownTask` | `question.open` |
+| `ask(question, task?, about?, context?)` | `Question`; its task goes to `needs-you`, unless it is in `spec`, `needs-you` or `done` | `UnknownTask` | `question.open` |
 | `answer(id, text)` | `Question` | `UnknownQuestion`, `AlreadyAnswered` | `question.answered` |
 | `tick(id, item, done?)` | `TaskView` | `UnknownTask`, `UnknownItem` | `task.tick` |
 | `roundup()` | `Roundup {counts, ready, open_questions, next_step}` | | |

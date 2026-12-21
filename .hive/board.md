@@ -177,7 +177,7 @@ hive building itself. The organiser is the main `Organiser` session; children ru
 - depends: none
 - owner: none
 - files: hived/src/store/tools_impl.rs, hived/tests/store_plan_approval_edges.rs
-- spec: docs/components/stages.md
+- spec: docs/stages.md
 - done-when:
   - [x] `ask()` with a `task` in `spec` records the question but leaves the task in `spec`, so it can still move to `planned`
   - [x] The two `#[ignore]`d tests in `hived/tests/store_plan_approval_edges.rs` are un-ignored and pass
@@ -207,9 +207,9 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [x] A test does each action against a scratch hived and sees it delivered once
 
 ## T18: Dashboard card polish
-- status: planned
+- status: building
 - depends: T17
-- owner: none
+- owner: claude/t18-card-polish-79ba18
 - role: designer
 - files: hived/assets/dashboard.js, hived/assets/*.css
 - spec: docs/components/dashboard.md
