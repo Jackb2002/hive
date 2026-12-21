@@ -2,10 +2,11 @@
 // Each takes the surface's elements and plain values; handlers come from register.tsx.
 import type { Elements } from 'claude-code'
 
-import type { HiveEvent, HiveQuestion, Live, NeedsYouItem, Pending, ProjectState, Snapshot, TaskView } from '../types'
+import type { Delivery, HiveEvent, HiveQuestion, Live, NeedsYouItem, Pending, ProjectState, Snapshot, TaskView } from '../types'
 import type { Action } from './actions'
 import { actionKey } from './actions'
 import { lanes, readyIds, statusLine, STAGES } from './board'
+import { waitingLine } from './deliver'
 import { itemLine, liveStatusLine } from './live'
 
 export type UI = Elements['desktop']
@@ -171,7 +172,11 @@ function needsItem(ui: UI, n: NeedsYouItem, s: ProjectState, pending: Pending, d
       return (
         <Box flexDirection="column">
           <Text bold wrap="truncate-end">{title}</Text>
-          <Text color="success" wrap="wrap">Approved, waiting for the organiser to merge</Text>
+          <Text color="success" wrap="wrap">
+            {waitingFor(s, task.id).some(d => d.kind === 'merge.approved')
+              ? 'Approved, waiting for the organiser session to pick it up'
+              : 'Approved, waiting for the organiser to merge'}
+          </Text>
           {resultLine(ui, actionKey(approve), pending)}
           {resultLine(ui, actionKey(sendBack), pending)}
         </Box>
@@ -242,6 +247,11 @@ function needsBox(ui: UI, s: ProjectState, pending: Pending, drafts: Record<stri
   )
 }
 
+/** A task's actions still waiting for a session (T17). */
+function waitingFor(s: ProjectState, id: string): Delivery[] {
+  return (s.deliveries ?? []).filter(d => d.task === id)
+}
+
 /** The board from hived: one column per stage in route order, empty stages left out. */
 function columns(ui: UI, s: ProjectState, wide: boolean, now: number, hs: Handlers) {
   const { Box, Text, Button } = ui
@@ -270,6 +280,11 @@ function columns(ui: UI, s: ProjectState, wide: boolean, now: number, hs: Handle
                   <Text dimColor wrap="truncate-end">
                     {roleLevel(t)}
                   </Text>
+                  {waitingFor(s, t.id).map(d => (
+                    <Text color="warning" wrap="wrap">
+                      {waitingLine(d)}
+                    </Text>
+                  ))}
                   <Text dimColor wrap="truncate-end">
                     {[
                       t.ready ? 'ready' : '',
@@ -389,6 +404,11 @@ export function taskView(ui: UI, s: ProjectState, id: string, events: HiveEvent[
           .join(' · ')}
       </Text>
       {t.blocked_reason && <Text color="warning">blocked: {t.blocked_reason}</Text>}
+      {waitingFor(s, t.id).map(d => (
+        <Text color="warning" wrap="wrap">
+          {waitingLine(d)}
+        </Text>
+      ))}
       <Box flexDirection="column" borderStyle="round" paddingX={1}>
         <Text bold>Done when</Text>
         {t.done_when.length === 0 && <Text dimColor>nothing listed</Text>}

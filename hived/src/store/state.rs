@@ -4,7 +4,8 @@ use super::tools_impl::load_questions;
 use super::*;
 use crate::event::{AgentData, EventData, EventKind, NeedsYouReason};
 use crate::http::{
-    ActionError, AgentView, EventFilter, NeedsYouItem, ProjectState, ProjectSummary, Store,
+    ActionError, AgentView, Delivery, EventFilter, NeedsYouItem, ProjectState, ProjectSummary,
+    Store,
 };
 use crate::model::Question;
 use std::collections::BTreeMap;
@@ -369,5 +370,22 @@ impl Store for SqliteStore {
 
     fn act_answer(&self, project: &str, id: &str, text: String) -> Result<Question, ActionError> {
         self.answer_as_you(project, id, text)
+    }
+
+    fn deliveries(&self, project: &str) -> anyhow::Result<Option<Vec<Delivery>>> {
+        self.pending_deliveries(project)
+    }
+
+    fn act_deliver(
+        &self,
+        project: &str,
+        event: i64,
+        session: String,
+    ) -> Result<Delivery, ActionError> {
+        self.deliver(project, event, session)
+    }
+
+    fn act_give_back(&self, project: &str, event: i64, session: String) -> Result<(), ActionError> {
+        self.give_back(project, event, session)
     }
 }

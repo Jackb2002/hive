@@ -5,7 +5,8 @@ import type { EngineInterface } from 'claude-code'
 
 import type { Live, NeedsYouItem, ProjectState, Snapshot } from '../types'
 import { EMPTY_FILES, EMPTY_LIVE, NO_CONNECT, NO_SEEN } from './values'
-import { getProject, getProjects, streamUrl } from './api'
+import { getDeliveries, getProject, getProjects, streamUrl } from './api'
+import { deliverMine } from './deliver'
 import { boardProject, openQuestions, parseBoard, statusLine } from './board'
 import { findProject } from './project'
 
@@ -192,16 +193,21 @@ export async function refreshSnapshot($: EngineInterface, project: string, first
     ...((s as unknown as { events?: { id?: number }[] }).events ?? []).map(e => e.id ?? 0),
   )
   // The snapshot's own event list isn't shown: drop it to keep the stored value small.
+  const d = await getDeliveries($, project)
+  const deliveries = d.ok ? d.value : []
   const state: ProjectState = {
     name: s.name,
     root: s.root,
     tasks: s.tasks,
     needs_you: s.needs_you,
     open_questions: s.open_questions,
+    deliveries,
   }
   await setLive($, { state, project, lastEvent })
   $.ui.status(liveStatusLine(state))
   await raiseNew($, state, first)
+  // Actions the person took that are meant for this session: take them and hand them in.
+  await deliverMine($, project, deliveries, (await read($, live)).organiser)
 
   return true
 }

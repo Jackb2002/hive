@@ -4,6 +4,7 @@ import { atom, read } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
 
 import type {
+  Delivery,
   HiveEvent,
   HiveQuestion,
   ProjectState,
@@ -169,6 +170,21 @@ export function approve($: EngineInterface, p: string, id: string, note?: string
 
 export function answer($: EngineInterface, p: string, id: string, text: string): Promise<Answer<HiveQuestion>> {
   return call($, 'POST', `${proj(p)}/questions/${enc(id)}/answer`, { text })
+}
+
+/** The actions waiting for a session (T17); a 404 from an older hived reads as none. */
+export function getDeliveries($: EngineInterface, p: string): Promise<Answer<Delivery[]>> {
+  return call($, 'GET', `${proj(p)}/deliveries`)
+}
+
+/** This session takes action `event`: hived records it once and refuses a second take (409). */
+export function deliver($: EngineInterface, p: string, event: number, session: string): Promise<Answer<Delivery>> {
+  return call($, 'POST', `${proj(p)}/deliveries/${event}`, { session })
+}
+
+/** This session couldn't hand action `event` in: give it back so it's pending again. */
+export function giveBack($: EngineInterface, p: string, event: number, session: string): Promise<Answer<{ returned: number }>> {
+  return call($, 'POST', `${proj(p)}/deliveries/${event}/return`, { session })
 }
 
 /** The stream URL for a project, after an event id (0: only new ones). */

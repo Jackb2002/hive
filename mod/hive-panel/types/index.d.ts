@@ -86,6 +86,20 @@ export type ProjectState = {
   tasks: TaskView[]
   needs_you: NeedsYouItem[]
   open_questions: HiveQuestion[]
+  /** Actions waiting for a session to take them (T17); absent from an older hived. */
+  deliveries?: Delivery[]
+}
+
+/** An action the person took that a session hasn't taken yet (hived's `Delivery`, T17). */
+export type Delivery = {
+  event: number
+  kind: string
+  task?: string | null
+  question?: string | null
+  to: { session?: string | null; organiser: boolean }
+  text: string
+  since: string
+  gone: boolean
 }
 
 /** Where the pane's data comes from right now. */

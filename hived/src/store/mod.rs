@@ -10,6 +10,9 @@
 //! imports name their project.
 
 mod actions;
+mod deliveries;
+#[cfg(test)]
+mod deliveries_edges;
 mod import;
 pub mod overlap;
 mod state;
@@ -17,6 +20,7 @@ mod sync;
 pub mod time;
 mod tools_impl;
 
+pub use deliveries::mark_unverified;
 pub use import::EventImport;
 pub use sync::SyncReport;
 

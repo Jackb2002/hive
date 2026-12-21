@@ -187,6 +187,7 @@ function resetProject(name) {
   S.ui = { open: {}, text: {}, busy: {}, msg: {}, approved: {} };
   S.timeline = null;
   S.approvePlans = false;
+  S.deliveries = [];
 }
 
 async function onRoute() {
@@ -243,7 +244,11 @@ async function refresh() {
     // while some task is in spec.
     const approve = st.tasks.some((t) => t.stage === "spec") && (await approvePlans(name));
     if (stale()) return;
+    // Actions still waiting for a session to take them (T17); an older hived has no route.
+    const deliveries = await getJSON(`/api/projects/${enc(name)}/deliveries`).catch(() => []);
+    if (stale()) return;
     S.state = st;
+    S.deliveries = Array.isArray(deliveries) ? deliveries : [];
     S.approvePlans = approve;
     mergeEvents(st.events, false);
     banner(null);
@@ -498,8 +503,15 @@ function focusField(key) {
 }
 
 const APPROVED_LINE = "Approved, waiting for the organiser to merge";
+
+/** The approved line; until the organiser session has taken the approval, it says so (T17). */
+function approvedLine(t) {
+  return waitingFor(t.id).some((d) => d.kind === "merge.approved")
+    ? "Approved, waiting for the organiser session to pick it up"
+    : APPROVED_LINE;
+}
 function approveAction(where, t) {
-  if (t.approved) return h("span", { class: "approved-note", style: "color: var(--ok); white-space: normal" }, APPROVED_LINE);
+  if (t.approved) return h("span", { class: "approved-note", style: "color: var(--ok); white-space: normal" }, approvedLine(t));
   const key = `${where}:${t.id}:approve`;
   return formAction(key, {
     label: "Approve merge", cls: "go", field: "input", placeholder: "Note for the merge (optional)", confirm: "Approve",
@@ -814,7 +826,24 @@ function cardMeta(t) {
     const done = checks.filter((c) => c.done).length;
     extra.push(h("span", { title: "done-when items ticked" }, `☑ ${done}/${checks.length}`));
   }
-  return [bits, line2, extra].filter((l) => l.length).map((l) => h("div", { class: "meta" }, l));
+  const lines = [bits, line2, extra].filter((l) => l.length).map((l) => h("div", { class: "meta" }, l));
+  for (const d of waitingFor(t.id)) {
+    lines.push(h("div", { class: "meta waiting", style: "color: var(--needs); white-space: normal" }, waitingLine(d)));
+  }
+  return lines;
+}
+
+/** A task's actions not yet taken by the session they're for (T17). */
+function waitingFor(id) {
+  return (S.deliveries || []).filter((d) => d.task === id);
+}
+
+/** One line for a card while its action waits (same words as the panel's deliver.ts). */
+function waitingLine(d) {
+  const whose = d.task ? `${d.task}'s session` : "the session that asked";
+  if (d.gone) return `${whose} has ended: this waits until it's back`;
+  if (!d.to || !d.to.session) return "waiting for the organiser session to pick this up";
+  return `waiting for ${whose} to pick this up`;
 }
 
 /** The one thing worth doing from the board, if any: approve a merge or a plan, or release a claim. */
@@ -927,7 +956,7 @@ function renderDrawer() {
   const facts = [
     ["Stage", h("span", { class: "stage-pill", dataset: { stage: t.stage } }, STAGE_LABEL[t.stage]), ` · ${since(t.stage_since)}`],
     need && ["Needs you", h("span", { class: "reason" }, REASON_LABEL[need.reason] || need.reason), ` ${need.detail}`],
-    t.approved && ["Merge", h("span", { style: "color: var(--ok); white-space: normal" }, APPROVED_LINE)],
+    t.approved && ["Merge", h("span", { style: "color: var(--ok); white-space: normal" }, approvedLine(t))],
     t.blocked_reason && ["Blocked", t.blocked_reason],
     t.role && ["Role", roleChip(t.role)],
     t.claim && ["Agent", h("span", { class: `level ${t.claim.level}` }, cap(t.claim.level)), ` ${t.claim.agent}${ag?.model ? ` · ${ag.model}` : ""} · claimed ${since(t.claim.since)}`],
