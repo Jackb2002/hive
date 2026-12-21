@@ -45,10 +45,12 @@ pub enum EventKind {
     ProjectPaused,
     #[serde(rename = "project.resumed")]
     ProjectResumed,
+    #[serde(rename = "start.requested")]
+    StartRequested,
 }
 
 impl EventKind {
-    pub const ALL: [EventKind; 19] = [
+    pub const ALL: [EventKind; 20] = [
         EventKind::SessionStart,
         EventKind::SessionEnd,
         EventKind::AgentStart,
@@ -68,6 +70,7 @@ impl EventKind {
         EventKind::ActionDelivered,
         EventKind::ProjectPaused,
         EventKind::ProjectResumed,
+        EventKind::StartRequested,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -91,6 +94,7 @@ impl EventKind {
             EventKind::ActionDelivered => "action.delivered",
             EventKind::ProjectPaused => "project.paused",
             EventKind::ProjectResumed => "project.resumed",
+            EventKind::StartRequested => "start.requested",
         }
     }
 }
@@ -301,7 +305,7 @@ impl Event {
         // gate.run has a task only when the branch owns one; a main-session gate has none.
         if matches!(
             self.kind,
-            TaskClaim | TaskRelease | TaskStage | TaskTick | MergeApproved
+            TaskClaim | TaskRelease | TaskStage | TaskTick | MergeApproved | StartRequested
         ) && self.task.is_none()
         {
             return Err(EventError::NoTask { kind });
@@ -327,7 +331,7 @@ impl Event {
                 MergeApproved => EventData::Approval(serde_json::from_value(d)?),
                 SettingsChanged => EventData::Settings(serde_json::from_value(d)?),
                 ActionDelivered => EventData::Delivered(serde_json::from_value(d)?),
-                ProjectPaused | ProjectResumed => EventData::None,
+                ProjectPaused | ProjectResumed | StartRequested => EventData::None,
             })
         };
         decode(data).map_err(|source| EventError::BadData { kind, source })

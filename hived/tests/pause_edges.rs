@@ -558,7 +558,7 @@ fn migration_0006_keeps_ids_the_counter_indexes_and_delivery_floor() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 6);
+    assert_eq!(version, db::MIGRATIONS.len() as i64);
     let after_rows: Vec<(i64, String, String)> = conn
         .prepare("SELECT id, kind, data FROM events ORDER BY id")
         .unwrap()

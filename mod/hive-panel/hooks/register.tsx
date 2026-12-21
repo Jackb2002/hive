@@ -8,7 +8,7 @@ import type { Action } from './actions'
 import { baseUrl, forgetToken } from './api'
 import { kickLive, startLive } from './live'
 import { BOARD_VIEW, EMPTY_FILES, EMPTY_LIVE, NO_CONNECT, NO_DRAFTS, NO_PENDING } from './values'
-import { bandText, boardView, offlineView, taskView } from './views'
+import { bandText, boardView, offlineView, startRequested, taskView } from './views'
 import type { Handlers, UI } from './views'
 
 const live = atom({ plugin: 'hive-panel', key: 'live' } as const, EMPTY_LIVE, { shape: 'live-1' })
@@ -158,7 +158,7 @@ export const register: Register = on => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const lv = await read($, live)
     const s = lv.state
-    if (!lv.organiser || !s || s.needs_you.length === 0 || lv.mode === 'offline' || e.props.hasSurvey) {
+    if (!lv.organiser || !s || (s.needs_you.length === 0 && startRequested(s).length === 0) || lv.mode === 'offline' || e.props.hasSurvey) {
       return next(e)
     }
     const { Box, Text, Button } = $.ui.resolve(e) as UI

@@ -16,6 +16,8 @@
     approved: new Set(),
     released: new Set(),
     answered: new Set(),
+    requested: new Set(), // start.requested, not yet claimed (T13)
+    started: new Set(), // claimed after a start request: shown claimed and building
     ticks: {}, // task -> {index: done}
     stage: {}, // task -> stage we know it's in, for checks
     older: {}, // task -> synthetic older events (the "full" timeline)
@@ -121,6 +123,7 @@ archive_after_merge = "yes"
       for (const [k, v] of Object.entries(O.ticks[t.id] || {})) if (t.done_when[k]) t.done_when[k].done = v;
       if (O.released.has(t.id) && t.stage === "planned") t.claim = null;
       t.approved = O.approved.has(t.id) && t.stage === "needs-you";
+      if (O.started.has(t.id) && t.stage === "building" && !t.claim) t.claim = { agent: "developer", level: "senior", branch: `wt/${t.id.toLowerCase()}`, session: null, since: now() };
       O.stage[t.id] = t.stage;
     });
     st.agents = st.agents.filter((a) => !(O.released.has(a.task) && O.stage[a.task] === "planned"));
@@ -228,6 +231,23 @@ archive_after_merge = "yes"
     if (!t) return fail(404, `no task ${id} in this project`);
     switch (m[2]) {
       case "move": {
+        if (body.to === "done") return fail(409, "Merges go through the organiser");
+        if (t.stage === "planned" && body.to === "building") {
+          if (O.requested.has(id)) return fail(409, `Already asked to start ${id}.`);
+          const waiting = t.depends.filter((d) => st.tasks.find((x) => x.id === d)?.stage !== "done");
+          if (waiting.length) return fail(409, `${id} can't start: waiting for ${waiting.join(", ")}.`);
+          if (!t.ready) return fail(409, `${id} can't start: it changes files of a running task (${(t.files || []).join(", ") || "its files"}).`);
+          O.requested.add(id);
+          await post(p, "start.requested", id, {});
+          // The organiser's child claims it a few seconds later.
+          setTimeout(async () => {
+            O.requested.delete(id);
+            O.started.add(id);
+            await post(p, "task.claim", id, {});
+            await post(p, "task.stage", id, { from: "planned", to: "building" });
+          }, 4000);
+          return json(200, { requested: true, task: t });
+        }
         if (!(CAN[t.stage] || []).includes(body.to) && body.to !== "blocked") return fail(400, `can't move ${id} from ${t.stage} to ${body.to}`);
         await post(p, "task.stage", id, { from: t.stage, to: body.to, reason: body.reason || undefined });
         O.approved.delete(id);

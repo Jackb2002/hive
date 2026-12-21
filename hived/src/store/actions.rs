@@ -40,6 +40,116 @@ impl SqliteStore {
         Ok(self.acting_for(project)?.move_task(input)?)
     }
 
+    /// A planned task dropped on `building` (T13): checks it can start (not paused, its
+    /// dependencies done, its files free of running tasks, not asked for already) and records
+    /// `start.requested` from you; the task doesn't move. `None` for any other move.
+    pub(crate) fn start_as_you(
+        &self,
+        project: &str,
+        id: &str,
+        to: Stage,
+    ) -> Result<Option<serde_json::Value>, ActionError> {
+        if to != Stage::Building {
+            return Ok(None);
+        }
+        // The pause marker runs git, so it's read before the lock is taken.
+        let root: Option<String> = self
+            .lock()
+            .query_row(
+                "SELECT root FROM projects WHERE name = ?1",
+                [project],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(anyhow::Error::from)?;
+        let paused = root.and_then(|r| crate::pause::read(std::path::Path::new(&r)));
+        let mut conn = self.lock();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(anyhow::Error::from)?;
+        if !project_exists(&tx, project).map_err(anyhow::Error::from)? {
+            return Err(ActionError::no_project(project));
+        }
+        let rows = load_tasks(&tx, project).map_err(anyhow::Error::from)?;
+        let Some(row) = rows.iter().find(|r| r.task.id == id) else {
+            return Err(ActionError::NotFound(format!(
+                "no task {id} in this project"
+            )));
+        };
+        if row.task.stage != Stage::Planned {
+            return Ok(None);
+        }
+        if let Some(p) = paused {
+            let since = if p.since.is_empty() {
+                String::new()
+            } else {
+                format!(" since {}", p.since)
+            };
+            return Err(ActionError::Conflict(format!(
+                "Paused by {}{since}: nothing starts until it's resumed.",
+                p.by
+            )));
+        }
+        let waiting = waiting_on(row, &rows);
+        if !waiting.is_empty() {
+            return Err(ActionError::Conflict(format!(
+                "{id} can't start: waiting for {}.",
+                waiting.join(", ")
+            )));
+        }
+        let with = overlapping(row, &rows);
+        if let Some(other) = rows.iter().find(|o| with.contains(&o.task.id)) {
+            let files: Vec<&str> = other
+                .task
+                .files
+                .iter()
+                .filter(|f| {
+                    row.task
+                        .files
+                        .iter()
+                        .any(|g| overlap::patterns_overlap(f, g))
+                })
+                .map(String::as_str)
+                .collect();
+            return Err(ActionError::Conflict(format!(
+                "{id} can't start: it changes files {} is using ({}).",
+                with.join(", "),
+                files.join(", ")
+            )));
+        }
+        let asked: bool = tx
+            .query_row(
+                "SELECT COALESCE((SELECT kind FROM events
+                    WHERE project = ?1 AND task = ?2
+                      AND kind IN ('start.requested', 'task.claim', 'task.release')
+                    ORDER BY id DESC LIMIT 1) = 'start.requested', 0)",
+                params![project, id],
+                |r| r.get(0),
+            )
+            .map_err(anyhow::Error::from)?;
+        if asked {
+            return Err(ActionError::Conflict(format!(
+                "Already asked to start {id}."
+            )));
+        }
+        let event = Event {
+            id: None,
+            ts: time::now(),
+            project: project.to_string(),
+            kind: EventKind::StartRequested,
+            task: Some(id.to_string()),
+            agent: Some(YOU.to_string()),
+            level: None,
+            session: None,
+            branch: None,
+            data: json!({}),
+        };
+        insert_event(&tx, &event).map_err(anyhow::Error::from)?;
+        let view = task_view(&tx, project, id).map_err(anyhow::Error::from)?;
+        tx.commit().map_err(anyhow::Error::from)?;
+        Ok(Some(json!({ "requested": true, "task": view })))
+    }
+
     pub(crate) fn tick_as_you(
         &self,
         project: &str,

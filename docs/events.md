@@ -29,6 +29,7 @@ Every change in a project is an event: one JSON object per line. The dashboard i
 | `settings.changed` | hived (v2) | `{keys}` |
 | `action.delivered` | hived (v2) | `{event, returned?}`: a session took the dashboard action `event` (or gave it back, `returned: true`); `session` names it |
 | `project.paused` / `project.resumed` | hived, `/hive:pause`, `/hive:resume` | `{by}`: the [pause switch](components/hooks.md#pause) was turned on or off |
+| `start.requested` | hived (T13) | `{}`: you dropped a ready `planned` card on Building; the organiser is asked to run `/hive:organise start`. Pending (a T17 action for the organiser) until the task is claimed |
 | `task.tick` | hived (v1.1) | `{item, text, done}`: a done-when item ticked or unticked |
 | `gate.run` | Gate hook | `{result: "pass"\|"fail", attempt, max, seconds}`: `attempt` counts from 1; a fail with `attempt` > `max` is the one where the gate gives up |
 | `review.finding` | `/hive:review` | `{severity, file, summary}` |

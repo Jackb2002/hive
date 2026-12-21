@@ -323,6 +323,15 @@ impl Store for SqliteStore {
         self.move_as_you(project, id, to, reason)
     }
 
+    fn act_start(
+        &self,
+        project: &str,
+        id: &str,
+        to: Stage,
+    ) -> Result<Option<serde_json::Value>, ActionError> {
+        self.start_as_you(project, id, to)
+    }
+
     fn act_tick(
         &self,
         project: &str,

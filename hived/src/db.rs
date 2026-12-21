@@ -19,6 +19,8 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0005_action_delivered.sql"),
     // T14: `project.paused` and `project.resumed` events.
     include_str!("../migrations/0006_project_paused.sql"),
+    // T13: the `start.requested` event kind.
+    include_str!("../migrations/0007_start_requested.sql"),
 ];
 
 /// `~/.hive/hive.db`, or `$HIVE_DB` when set (tests, experiments).

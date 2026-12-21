@@ -13,7 +13,8 @@ use rusqlite::TransactionBehavior;
 use serde_json::json;
 
 /// The event kinds that are actions to deliver when `you` made them.
-const ACTIONS: [EventKind; 5] = [
+const ACTIONS: [EventKind; 6] = [
+    EventKind::StartRequested,
     EventKind::MergeApproved,
     EventKind::TaskStage,
     EventKind::TaskTick,
@@ -287,6 +288,23 @@ fn resolve(
                     q.id,
                     quoted(&q.text)
                 ),
+            )
+        }
+        (EventKind::StartRequested, _) => {
+            // Only while the task still waits to be started: a claim since (or any move out of
+            // `planned`) answers it.
+            let claimed: bool = conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM events
+                   WHERE project = ?1 AND task = ?2 AND id > ?3 AND kind = 'task.claim')",
+                params![project, t, id],
+                |r| r.get(0),
+            )?;
+            if claimed || !view.is_some_and(|v| v.task.stage == Stage::Planned) {
+                return Ok(None);
+            }
+            (
+                organiser.clone(),
+                format!("The person asked to start {t}: run `/hive:organise start {t}`."),
             )
         }
         (EventKind::TaskRelease, _) => match claim_session(conn, project, &t, id)? {

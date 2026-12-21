@@ -35,6 +35,11 @@ const ROLE_LABEL = Object.fromEntries(ROLES.map(([k, label]) => [k, label]));
 // Stages a task can be sent back to building from (Stage::can_move_to).
 const BACK_FROM = new Set(["verifying", "review", "needs-you"]);
 const MAX_EVENTS = 1000;
+// Stage::can_move_to without the moves into blocked and out of done/blocked: a Rust test compares this
+// line with hived's table (hived/tests/start_requested.rs), so keep it on one line.
+const CAN_MOVE = {"backlog":["spec"],"spec":["planned"],"planned":["building"],"building":["planned","verifying"],"verifying":["building","review","needs-you"],"review":["building","needs-you","done"],"needs-you":["building","review","done"]};
+const MERGE_TEXT = "Merges go through the organiser. Approve the merge on the card.";
+const START_WAIT_MS = 120000;
 
 const S = {
   route: { view: "projects" },
@@ -51,6 +56,8 @@ const S = {
   ui: { open: {}, text: {}, busy: {}, msg: {}, approved: {} },
   timeline: null,   // {task, events, loading, error}: GET .../events?task= for the open task
   settings: null,   // the settings screen; see loadSettings
+  drag: null,       // the card held in a drag: {id, from, target, mode}
+  dq: null,         // the open drop question: {id, from, to}
   approvePlans: false, // [workflow] approve_plans = "yes" and some task is in spec: offer Approve plan
 };
 
@@ -178,6 +185,8 @@ const PRESS_CAP_MS = 10000;
 const hands = { down: 0, moved: 0, typed: 0, since: 0, pending: new Set(), timer: null };
 
 function handsBusy() {
+  // A card held in a drag, or a drop question open, holds redraws like a press (T13).
+  if (S.drag || S.dq || S.ui.busy.drag) return true;
   const now = Date.now();
   if (hands.down && now - hands.down < PRESS_CAP_MS) return true;
   if (now - hands.typed < TYPE_MS) return true;
@@ -436,6 +445,7 @@ function showStale(on) {
   else delete main.dataset.stale;
   renderPauseCtl();   // its button is off while the paused state may be out of date
   if (on) {
+    if (S.drag) cancelDrag("Lost the connection; nothing was sent.");
     $("drawer").hidden = true;
     $("scrim").hidden = true;
     banner("reconnecting…");
@@ -523,6 +533,7 @@ function summary(e) {
     case "agent.stop": return `${d.role} stopped`;
     case "session.start": return `session started${d.source ? ` (${d.source})` : ""}${d.model ? ` · ${d.model}` : ""}`;
     case "session.end": return `session ended${d.reason ? ` (${d.reason})` : ""}`;
+    case "start.requested": return "asked the organiser to start it";
     case "tool.use": return d.tool || "tool";
     default: return "";
   }
@@ -629,14 +640,14 @@ function formAction(key, o) {
     }
     o.run(v);
   };
-  const cancel = () => { delete S.ui.open[key]; delete S.ui.text[key]; delete S.ui.msg[key]; redraw(); };
+  const cancel = () => { delete S.ui.open[key]; delete S.ui.text[key]; delete S.ui.msg[key]; if (o.onCancel) o.onCancel(); redraw(); };
   const fieldAttrs = {
     class: "act-field", "data-fk": `${key}:text`, placeholder: o.placeholder, "aria-label": o.placeholder || o.label,
     value: text, disabled: busy,
     oninput: (ev) => { S.ui.text[key] = ev.target.value; },
     onchange: (ev) => { S.ui.text[key] = ev.target.value; },
     onkeydown: (ev) => {
-      if (ev.key === "Escape" && !o.always) { ev.stopPropagation(); cancel(); }
+      if (ev.key === "Escape" && (!o.always || o.cancelable)) { ev.stopPropagation(); cancel(); }
       if (ev.key === "Enter" && (o.field !== "textarea" || ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); submit(); }
     },
     onclick: (ev) => ev.stopPropagation(),
@@ -646,9 +657,9 @@ function formAction(key, o) {
     o.field === "textarea" ? h("textarea", { ...fieldAttrs, rows: 2 })
       : o.field ? h("input", { ...fieldAttrs, type: "text" }) : null,
     h("div", { class: "act-row" },
-      h("button", { class: `btn primary ${o.cls || ""}`, type: "button", disabled: busy, "data-fk": `${key}:go`, onclick: submit },
+      h("button", { class: `btn primary ${o.cls || ""}`, type: "button", disabled: busy || o.disabled, "data-fk": `${key}:go`, onclick: submit },
         busy ? (o.busyLabel || "Sending…") : o.confirm),
-      o.always ? null : h("button", { class: "btn quiet", type: "button", disabled: busy, onclick: cancel }, "Cancel"),
+      o.always && !o.cancelable ? null : h("button", { class: "btn quiet", type: "button", disabled: busy, onclick: cancel }, "Cancel"),
       o.field === "textarea" && !busy ? h("span", { class: "hint" }, "⌘↵ to send") : null),
     actMsg(key));
 }
@@ -972,7 +983,7 @@ function renderNeeds() {
     h("div", { class: "needs-items" }, items.map((n) => {
       const t = n.task ? byId.get(n.task) : null;
       const what = t ? `${t.id} ${t.title}` : n.task || n.question || "";
-      return h("div", { class: "need", dataset: { reason: n.reason } },
+      return h("div", { class: "need", dataset: { reason: n.reason }, ...(t ? dragAttrs(t) : {}) },
         h("div", { class: "row" },
           h("span", { class: "reason" }, REASON_LABEL[n.reason] || n.reason),
           n.task
@@ -980,7 +991,8 @@ function renderNeeds() {
             : h("span", { class: "what" }, what),
           h("span", { class: "age", title: n.since }, ago(n.since))),
         needDetail(n, t) ? h("div", { class: "detail" }, needDetail(n, t)) : null,
-        needActions(n, t));
+        needActions(n, t),
+        t && S.dq?.id !== t.id ? actMsg(`drag:${t.id}`) : null);
     })),
   );
 }
@@ -1004,7 +1016,13 @@ function cardMeta(t) {
 
   const extra = [];
   if (t.stage === "planned") {
-    if (t.ready) extra.push(h("span", { class: "badge ok" }, "ready"));
+    const st = startState(t);
+    if (st) {
+      const d = waitingFor(t.id).find((x) => x.kind === "start.requested");
+      const late = Date.now() - Date.parse(st.ts) > START_WAIT_MS;
+      extra.push(h("span", { class: "badge starting", title: "Asked the organiser to start it" }, h("i", { class: "pulse" }),
+        late ? (d ? waitingLine(d) : "still waiting for the organiser session") : "starting…"));
+    } else if (t.ready) extra.push(h("span", { class: "badge ok" }, "ready"));
     else {
       const byId = tasksById();
       const waiting = t.depends.filter((d) => byId.get(d)?.stage !== "done");
@@ -1034,7 +1052,7 @@ function cardMeta(t) {
     extra.push(h("span", { title: "done-when items ticked" }, `☑ ${done}/${checks.length}`));
   }
   const lines = [bits, line2, extra].filter((l) => l.length).map((l) => h("div", { class: "meta" }, l));
-  for (const d of waitingFor(t.id)) {
+  for (const d of waitingFor(t.id).filter((x) => x.kind !== "start.requested")) {
     lines.push(h("div", { class: "meta waiting", style: "color: var(--needs); white-space: normal" }, waitingLine(d)));
   }
   return lines;
@@ -1069,18 +1087,299 @@ function renderBoard() {
   const by = Object.fromEntries(STAGES.map((s) => [s, []]));
   for (const t of tasks) (by[t.stage] || (by[t.stage] = [])).push(t);
   const cols = STAGES.filter((s) => ALWAYS.has(s) || by[s].length);
-  board.replaceChildren(...cols.map((s) =>
-    h("div", { class: `col${by[s].length ? "" : " is-empty"}`, dataset: { stage: s } },
+  // A question open on a card that moved meanwhile (another window) is closed, not sent (T13).
+  if (S.dq) {
+    const cur = tasksById().get(S.dq.id);
+    if (!cur || cur.stage !== S.dq.from) {
+      if (cur) S.ui.msg[`drag:${S.dq.id}`] = { ok: false, text: `${cur.id} moved to ${STAGE_LABEL[cur.stage] || cur.stage} while you were deciding; ask again.` };
+      S.dq = null;
+    }
+  }
+  board.replaceChildren(...cols.map((s) => {
+    const strip = S.dq && S.dq.to === s ? dragQuestion(tasksById().get(S.dq.id), s) : null;
+    return h("div", { class: `col${by[s].length || strip ? "" : " is-empty"}`, dataset: { stage: s } },
       h("div", { class: "col-head" }, h("span", { class: "dot" }), STAGE_LABEL[s], h("span", { class: "n" }, String(by[s].length))),
-      by[s].length
-        ? h("div", { class: "cards" }, by[s].map((t) =>
-          h("div", { class: "card", dataset: { stage: t.stage } },
+      by[s].length || strip
+        ? h("div", { class: "cards" }, strip, by[s].map((t) =>
+          h("div", { class: "card", dataset: { stage: t.stage }, ...dragAttrs(t) },
             h("button", { class: "card-main", type: "button", onclick: () => openTask(t.id) },
               h("div", { class: "title" }, h("span", { class: "id" }, t.id), t.title),
               cardMeta(t)),
-            cardActions(t))))
-        : h("div", { class: "col-empty" }, "—"))));
+            cardActions(t),
+            S.dq?.id === t.id ? null : actMsg(`drag:${t.id}`))))
+        : h("div", { class: "col-empty" }, "—"));
+  }));
+  if (S.drag) applyDragClasses();
 }
+
+// ---------- drag between columns (T13, docs/components/dashboard.md#drag-between-columns-t13) ----------
+// A faster way to the actions that already exist: a drop asks one short question, then posts the
+// move route (hived says what's allowed). Planned -> building asks the organiser to start the task.
+
+/** The latest `start.requested` for a planned task that no claim or release has answered. */
+function startState(t) {
+  if (t.stage !== "planned") return null;
+  for (let i = S.events.length - 1; i >= 0; i--) {
+    const e = S.events[i];
+    if (e.task !== t.id) continue;
+    if (e.kind === "start.requested") return e;
+    if (e.kind === "task.claim" || e.kind === "task.release") return null;
+  }
+  return null;
+}
+
+const HINT_ID = "drag-hint";
+function dragAttrs(t) {
+  if (t.stage === "done" || t.stage === "blocked" || startState(t)) return {};
+  return {
+    tabindex: "0", role: "button", "aria-roledescription": "draggable card", "aria-describedby": HINT_ID,
+    "aria-label": `${t.id} ${t.title}`, "data-drag": t.id,
+  };
+}
+
+function pausedText() {
+  const p = S.state?.paused;
+  if (!p) return "";
+  const since = p.since ? ` since ${p.since.replace("T", " ").replace(/:\d\dZ$/, "")}` : "";
+  return `Paused by ${p.by}${since}: nothing starts until it's resumed.`;
+}
+
+/** How column `col` treats the held card: lit, refuse (with its text) or dim. */
+function dropState(t, col) {
+  if (col === t.stage) return { kind: "dim", own: true };
+  const gap = `${t.id} can't go from ${t.stage} to ${col}`;
+  if (t.stage === "done" || t.stage === "blocked") return { kind: "dim", text: gap };
+  if (col === "blocked") return { kind: "lit" };
+  const ok = (CAN_MOVE[t.stage] || []).includes(col);
+  if (!ok) return { kind: "dim", text: gap };
+  if (col === "done") return { kind: "refuse", text: MERGE_TEXT, lock: "Merges go through the organiser" };
+  if (col === "building" && t.stage === "planned" && S.state?.paused) {
+    const text = pausedText();
+    return { kind: "refuse", text, lock: text };
+  }
+  return { kind: "lit" };
+}
+
+function announce(text) {
+  let el = $("drag-live");
+  if (!el) {
+    el = h("div", { id: "drag-live", class: "sr-only", "aria-live": "polite" });
+    document.body.append(el, h("div", { id: HINT_ID, class: "sr-only" }, "Press Space to pick up"));
+  }
+  el.textContent = text;
+}
+
+function applyDragClasses() {
+  const d = S.drag;
+  const t = d && tasksById().get(d.id);
+  if (!t) return;
+  for (const col of document.querySelectorAll("#board .col")) {
+    const st = dropState(t, col.dataset.stage);
+    col.classList.remove("drag-lit", "drag-refuse", "drag-dim", "drag-target");
+    col.classList.add(`drag-${st.kind}`);
+    if (d.target === col.dataset.stage && !st.own) col.classList.add("drag-target");
+    col.querySelector(":scope > .drop-hint")?.remove();
+    const empty = !col.querySelector(".card");
+    const label = st.kind === "lit" ? (empty ? "Drop here" : "Drop to move") : st.kind === "refuse" ? st.lock : (empty ? "Drop here" : "");
+    if (label && st.kind !== "dim") col.querySelector(".col-head").after(h("div", { class: "drop-hint" }, label));
+    col.setAttribute("aria-description", st.kind === "lit" ? "Allowed" : st.kind === "refuse" ? `Not allowed: ${st.lock}` : "Not allowed");
+  }
+  for (const el of document.querySelectorAll(`[data-drag="${CSS.escape(d.id)}"]`)) el.classList.add("drag-held");
+}
+
+function clearDragMarks() {
+  for (const el of document.querySelectorAll(".drag-held")) el.classList.remove("drag-held");
+  for (const col of document.querySelectorAll("#board .col")) {
+    col.classList.remove("drag-lit", "drag-refuse", "drag-dim", "drag-target");
+    col.removeAttribute("aria-description");
+    col.querySelector(":scope > .drop-hint")?.remove();
+  }
+  document.querySelector(".drag-ghost")?.remove();
+}
+
+function beginDrag(id, mode, at) {
+  const t = tasksById().get(id);
+  if (!t || S.drag || !dragAttrs(t)["data-drag"]) return false;
+  S.drag = { id, from: t.stage, mode, target: t.stage };
+  S.ui.busy.drag = true;
+  if (mode === "pointer") {
+    const title = t.title.length > 28 ? `${t.title.slice(0, 27)}…` : t.title;
+    const g = h("div", { class: "drag-ghost", title: t.title }, h("span", { class: "id" }, t.id), title);
+    document.body.append(g);
+    moveGhost(at);
+  }
+  applyDragClasses();
+  const ok = Object.entries(CAN_MOVE).find(([k]) => k === t.stage)?.[1] || [];
+  announce(`Picked up ${t.id}. Columns you can drop it on: ${ok.filter((c) => c !== "done").map((c) => STAGE_LABEL[c]).join(", ") || "none"}.`);
+  return true;
+}
+
+function moveGhost(at) {
+  const g = document.querySelector(".drag-ghost");
+  if (g && at) { g.style.left = `${at.x + 12}px`; g.style.top = `${at.y + 12}px`; }
+}
+
+function finishDrag() {
+  const d = S.drag;
+  S.drag = null;
+  delete S.ui.busy.drag;
+  clearDragMarks();
+  return d;
+}
+
+function cancelDrag(why) {
+  const d = finishDrag();
+  if (!d) return;
+  if (why) banner(why);
+  const t = tasksById().get(d.id);
+  announce(`Cancelled. ${d.id} stays in ${STAGE_LABEL[t?.stage] || d.from}.`);
+  document.querySelector(`[data-drag="${CSS.escape(d.id)}"]`)?.focus({ preventScroll: true });
+}
+
+/** Puts the held card down on column `col`: a question for a lit column, a message otherwise. */
+function dropOn(d, col) {
+  const t = tasksById().get(d.id);
+  if (!t || !col) return;
+  const st = dropState(t, col);
+  const key = `drag:${t.id}`;
+  if (st.own) { announce(`Cancelled. ${t.id} stays in ${STAGE_LABEL[t.stage]}.`); return; }
+  if (st.kind !== "lit") {
+    S.ui.msg[key] = { ok: false, text: st.text };
+    announce(`${STAGE_LABEL[col]}. Not allowed: ${st.lock || st.text}`);
+    clearTimeout(S.dragMsgTimer);
+    S.dragMsgTimer = setTimeout(() => { if (S.ui.msg[key]?.text === st.text) { delete S.ui.msg[key]; whenIdle(redraw); } }, 12000);
+    redraw();
+    return;
+  }
+  delete S.ui.msg[key];
+  S.dq = { id: t.id, from: t.stage, to: col };
+  announce(`Dropped ${t.id} on ${STAGE_LABEL[col]}. Question: ${dragSpec(t, col).prompt}`);
+  redraw();
+  focusField(key);
+}
+
+/** The question, its fields and what it sends, for moving `t` to `to`. */
+function dragSpec(t, to) {
+  const id = t.id;
+  const key = `drag:${id}`;
+  const label = STAGE_LABEL[to] || to;
+  const move = (reason) => act(key, `${id} moved to ${label}`, "POST", taskPath(id, "move"), reason ? { to, reason } : { to });
+  const text = { field: "input", placeholder: "why?" };
+  if (to === "blocked") {
+    return { prompt: `Block ${id}? What is it waiting on?`, confirm: "Block", field: "input", placeholder: "waiting on…", required: "Say what it is waiting on.", run: move };
+  }
+  if (t.stage === "planned" && to === "building") {
+    const waiting = t.depends.filter((x) => tasksById().get(x)?.stage !== "done");
+    if (!t.ready && waiting.length) return { prompt: `Start ${id}? It isn't ready yet: waiting for ${waiting.join(", ")}`, confirm: "Start", disabled: true, run: () => {} };
+    return { prompt: `Start ${id} now?`, confirm: "Start", run: () => act(key, `Asked the organiser to start ${id}`, "POST", taskPath(id, "move"), { to: "building" }) };
+  }
+  if (to === "building") {
+    return { prompt: `Send ${id} back to building? What needs fixing?`, confirm: "Send back", field: "input", placeholder: "what needs fixing?", required: "Say what needs fixing.", run: move };
+  }
+  if (t.stage === "building" && to === "planned") {
+    if (!t.claim) return { prompt: `Move ${id} to Planned?`, confirm: "Move", run: () => move() };
+    return { prompt: `Release ${id}? Its session is told to stop; the work stays on its branch.`, confirm: "Release", cls: "warn",
+      run: () => act(key, `${id} released`, "POST", taskPath(id, "release")) };
+  }
+  if (to === "needs-you") return { prompt: `Move ${id} to Needs you? Why does it need a person?`, confirm: "Move", ...text, required: "Say why it needs a person.", run: move };
+  if (t.stage === "building" && to === "verifying") return { prompt: `Move ${id} to verifying? The gate normally does this.`, confirm: "Move", ...text, run: move };
+  return { prompt: `Move ${id} to ${label}?`, confirm: "Move", run: () => move() };
+}
+
+/** The question strip in the target column. */
+function dragQuestion(t, to) {
+  if (!t) return null;
+  const key = `drag:${t.id}`;
+  const sp = dragSpec(t, to);
+  const stale = isStale();
+  return h("div", { class: "drag-q", dataset: { task: t.id } }, formAction(key, {
+    always: true, cancelable: true, onCancel: () => { S.dq = null; announce(`Cancelled. ${t.id} stays in ${STAGE_LABEL[t.stage]}.`); },
+    prompt: stale ? `${sp.prompt} (reconnecting…)` : sp.prompt, confirm: sp.confirm, cls: sp.cls, field: sp.field,
+    placeholder: sp.placeholder, required: sp.required, disabled: sp.disabled || stale,
+    run: async (v) => {
+      await sp.run(v);
+      if (S.ui.msg[key]?.ok) { S.dq = null; redraw(); }
+    },
+  }));
+}
+
+// Pointer drags: press on a card, move 5 px (touch: hold 300 ms first), drop on a column.
+const dragPress = { id: null, x: 0, y: 0, touch: false, timer: null };
+function clearPress() { clearTimeout(dragPress.timer); dragPress.id = null; }
+const NO_DRAG = "input, textarea, select, a, .act-form, .card-actions, .acts, .act, .checks, .act-msg, .drag-q";
+
+document.addEventListener("pointerdown", (e) => {
+  if (e.button !== 0 || e.ctrlKey || S.drag || S.mode !== "project") return;
+  const src = e.target.closest?.("[data-drag]");
+  if (!src || e.target.closest(NO_DRAG)) return;
+  Object.assign(dragPress, { id: src.dataset.drag, x: e.clientX, y: e.clientY, touch: e.pointerType === "touch" });
+  clearTimeout(dragPress.timer);
+  if (dragPress.touch) dragPress.timer = setTimeout(() => { if (dragPress.id && beginDrag(dragPress.id, "pointer", dragPress)) dragPress.started = true; }, 300);
+}, true);
+
+document.addEventListener("pointermove", (e) => {
+  if (!S.drag && dragPress.id) {
+    const far = Math.hypot(e.clientX - dragPress.x, e.clientY - dragPress.y) > 5;
+    if (dragPress.touch) { if (far) clearPress(); return; }
+    if (far && beginDrag(dragPress.id, "pointer", { x: e.clientX, y: e.clientY })) dragPress.started = true;
+    else if (far) clearPress();
+  }
+  if (S.drag?.mode !== "pointer") return;
+  moveGhost({ x: e.clientX, y: e.clientY });
+  const col = document.elementFromPoint(e.clientX, e.clientY)?.closest?.("#board .col");
+  const target = col ? col.dataset.stage : null;
+  if (target !== S.drag.target) { S.drag.target = target; applyDragClasses(); }
+  if (e.pointerType === "touch") e.preventDefault();
+}, { capture: true, passive: false });
+
+for (const k of ["pointerup", "pointercancel"]) {
+  document.addEventListener(k, (e) => {
+    const started = dragPress.started;
+    clearPress();
+    dragPress.started = false;
+    if (!S.drag || S.drag.mode !== "pointer") return;
+    if (started) {
+      // The press that ended the drag must not also open the card.
+      const stop = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
+      document.addEventListener("click", stop, { capture: true, once: true });
+      setTimeout(() => document.removeEventListener("click", stop, true), 0);
+    }
+    const target = e.type === "pointerup" ? S.drag.target : null;
+    const d = finishDrag();
+    if (target) dropOn(d, target); else if (d) announce(`Cancelled. ${d.id} stays where it was.`);
+  }, true);
+}
+
+// Keyboard: Space or Enter on a card picks it up; arrows choose a column; Enter drops; Escape puts it down.
+document.addEventListener("keydown", (e) => {
+  const d = S.drag;
+  if (d?.mode === "key") {
+    const cols = [...document.querySelectorAll("#board .col")];
+    let i = Math.max(0, cols.findIndex((c) => c.dataset.stage === d.target));
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      e.preventDefault();
+      i = Math.min(cols.length - 1, Math.max(0, i + (e.key === "ArrowRight" ? 1 : -1)));
+      d.target = cols[i].dataset.stage;
+      applyDragClasses();
+      const t = tasksById().get(d.id);
+      const st = dropState(t, d.target);
+      announce(st.own ? `${STAGE_LABEL[d.target]}. This is where ${d.id} is.` : st.kind === "lit" ? `${STAGE_LABEL[d.target]}. Allowed.` : st.kind === "refuse" ? `${STAGE_LABEL[d.target]}. Not allowed: ${st.lock.toLowerCase()}` : `${STAGE_LABEL[d.target]}. Not allowed.`);
+    } else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      const target = d.target;
+      finishDrag();
+      dropOn(d, target);
+    } else if (e.key === "Escape" || e.key === "Tab") {
+      if (e.key === "Escape") e.preventDefault();
+      cancelDrag();
+    }
+    return;
+  }
+  if ((e.key === " " || e.key === "Enter") && e.target?.dataset?.drag && !S.dq) {
+    e.preventDefault();
+    beginDrag(e.target.dataset.drag, "key");
+  }
+}, true);
 
 function renderAgents() {
   const el = $("agents");
