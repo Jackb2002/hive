@@ -11,3 +11,6 @@ max_stop_retries = 3
 
 [organiser]
 max_children = 7
+
+[workflow]
+needs_you = "manual-checks"

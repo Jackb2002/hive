@@ -207,7 +207,7 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [x] A test does each action against a scratch hived and sees it delivered once
 
 ## T18: Dashboard card polish
-- status: review
+- status: needs-you
 - depends: T17
 - owner: claude/t18-card-polish-79ba18
 - role: designer
