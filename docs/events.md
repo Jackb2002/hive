@@ -27,6 +27,8 @@ Every change in a project is an event: one JSON object per line. The dashboard i
 | `task.stage` | hived, skills | `{from, to, reason?}` |
 | `merge.approved` | hived (v2) | `{note?}`: you approved the task's merge |
 | `settings.changed` | hived (v2) | `{keys}` |
+| `action.delivered` | hived (v2) | `{event, returned?}`: a session took the dashboard action `event` (or gave it back, `returned: true`); `session` names it |
+| `project.paused` / `project.resumed` | hived, `/hive:pause`, `/hive:resume` | `{by}`: the [pause switch](components/hooks.md#pause) was turned on or off |
 | `task.tick` | hived (v1.1) | `{item, text, done}`: a done-when item ticked or unticked |
 | `gate.run` | Gate hook | `{result: "pass"\|"fail", attempt, max, seconds}`: `attempt` counts from 1; a fail with `attempt` > `max` is the one where the gate gives up |
 | `review.finding` | `/hive:review` | `{severity, file, summary}` |
