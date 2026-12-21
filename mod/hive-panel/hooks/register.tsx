@@ -7,12 +7,11 @@ import { back, openTask, parseCommand, run, runSkill, setDraft } from './actions
 import type { Action } from './actions'
 import { baseUrl, forgetToken } from './api'
 import { kickLive, startLive } from './live'
-import { BOARD_VIEW, EMPTY_FILES, EMPTY_LIVE, NO_CONNECT, NO_DRAFTS, NO_PENDING } from './values'
+import { BOARD_VIEW, EMPTY_LIVE, NO_CONNECT, NO_DRAFTS, NO_PENDING } from './values'
 import { bandText, boardView, offlineView, startRequested, taskView } from './views'
 import type { Handlers, UI } from './views'
 
 const live = atom({ plugin: 'hive-panel', key: 'live' } as const, EMPTY_LIVE, { shape: 'live-1' })
-const snapshot = atom({ plugin: 'hive-panel', key: 'snapshot' } as const, EMPTY_FILES, { shape: 'snapshot-1' })
 const view = atom({ plugin: 'hive-panel', key: 'view' } as const, BOARD_VIEW, { shape: 'view-1' })
 const pending = atom({ plugin: 'hive-panel', key: 'pending' } as const, NO_PENDING, { shape: 'pending-1' })
 const drafts = atom({ plugin: 'hive-panel', key: 'drafts' } as const, NO_DRAFTS, { shape: 'drafts-1' })
@@ -35,10 +34,9 @@ async function openPane($: EngineInterface): Promise<boolean> {
   return (await $.ui.open({ id: PANE, title: TITLE })).isPlaced
 }
 
-/** Opens the pane by itself where there is something to show. */
+/** Opens the pane by itself where there is something to show: hived's board for this project. */
 async function openIfBoard($: EngineInterface): Promise<void> {
-  const lv = await read($, live)
-  if (lv.state || (await read($, snapshot)).hasBoard) await openPane($)
+  if ((await read($, live)).state) await openPane($)
 }
 
 function handlers($: EngineInterface): Handlers {
@@ -144,7 +142,7 @@ export const register: Register = on => {
     const wide = (e.props.bodyColumns ?? 40) >= 90
     const h = handlers($)
     if (!lv.state || lv.mode === 'offline' || lv.mode === 'no-project') {
-      return offlineView(ui, lv, await read($, snapshot), wide)
+      return offlineView(ui, lv)
     }
     const now = await $.clock.now()
     const v = await read($, view)

@@ -1,17 +1,15 @@
-// One detached loop per session: hived's snapshot, then its event stream; polling and the
-// board.md files when the stream or hived is down. Design: hive/docs/components/panel-mod.md.
+// One detached loop per session: hived's snapshot, then its event stream; polling when the
+// stream is down, and a plain "hived not running" state (no board) when hived is. Design: hive/docs/components/panel-mod.md.
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
 
-import type { Live, NeedsYouItem, ProjectState, Snapshot } from '../types'
-import { EMPTY_FILES, EMPTY_LIVE, NO_CONNECT, NO_SEEN } from './values'
+import type { Live, NeedsYouItem, ProjectState } from '../types'
+import { EMPTY_LIVE, NO_CONNECT, NO_SEEN } from './values'
 import { getDeliveries, getProject, getProjects, streamUrl } from './api'
 import { deliverMine } from './deliver'
-import { boardProject, openQuestions, parseBoard, statusLine } from './board'
 import { findProject } from './project'
 
 const live = atom({ plugin: 'hive-panel', key: 'live' } as const, EMPTY_LIVE, { shape: 'live-1' })
-const snapshot = atom({ plugin: 'hive-panel', key: 'snapshot' } as const, EMPTY_FILES, { shape: 'snapshot-1' })
 const connect = atom({ plugin: 'hive-panel', key: 'connect' } as const, NO_CONNECT, { shape: 'connect-2' })
 
 /** Needs-you keys already toasted, so each is raised once. */
@@ -110,35 +108,6 @@ export function itemLine(n: NeedsYouItem, s: ProjectState): string {
 
 // ---- The loop ----
 
-async function readText($: EngineInterface, path: string): Promise<string | undefined> {
-  try {
-    return await $.fs.read(path)
-  } catch {
-    return undefined
-  }
-}
-
-/** The v0 read of `.hive/board.md` and `.hive/questions.md`: the offline view. */
-export async function readFiles($: EngineInterface, folder?: string): Promise<Snapshot> {
-  const root = folder || (await $.session.root())
-  const board = await readText($, `${root}/.hive/board.md`)
-  const questions = await readText($, `${root}/.hive/questions.md`)
-  const tasks = board === undefined ? [] : parseBoard(board)
-  const next: Snapshot = {
-    project: (board && boardProject(board)) || root.split('/').pop() || '',
-    hasBoard: board !== undefined,
-    tasks,
-    questions: questions === undefined ? [] : openQuestions(questions, '.hive/questions.md'),
-    readAt: await $.clock.now(),
-  }
-  const prev = await read($, snapshot)
-  if (JSON.stringify({ ...prev, readAt: 0 }) !== JSON.stringify({ ...next, readAt: 0 })) {
-    await update($, snapshot, () => next)
-  }
-
-  return next
-}
-
 async function setLive($: EngineInterface, patch: Partial<Live>): Promise<Live> {
   const prev = await read($, live)
   const next = { ...prev, ...patch, at: await $.clock.now() }
@@ -217,22 +186,18 @@ export async function refreshSnapshot($: EngineInterface, project: string, first
 
 /**
  * The stream went quiet: what the pane shows may be stale, so drop hived's state (the pane
- * falls back to board.md under "reconnecting…") until the next snapshot comes in.
+ * says "reconnecting…", with no board) until the next snapshot comes in.
  */
 async function reconnecting($: EngineInterface, project: string): Promise<void> {
-  const lo = await read($, live)
-  await readFiles($, lo.main || undefined)
   await setLive($, { mode: 'starting', state: null, note: 'reconnecting…' })
   $.ui.status(`${project} · reconnecting…`)
 }
 
-/** Reads the files and shows them, saying why. */
+/** hived is down or not answering: the pane says so (no board: it lives only in hived). */
 async function offline($: EngineInterface, note: string): Promise<void> {
-  const lo = await read($, live)
-  const files = await readFiles($, lo.main || undefined)
-  await setLive($, { mode: 'offline', note })
-  const line = statusLine(files.project, files.tasks)
-  $.ui.status(line === '' ? undefined : `${line} · offline`)
+  const lo = await setLive($, { mode: 'offline', note })
+  // Only where this session was already on a hive project: other folders' sessions stay quiet.
+  $.ui.status(lo.project ? `${lo.project} · offline` : undefined)
 }
 
 let running = false
@@ -286,7 +251,7 @@ async function loop($: EngineInterface): Promise<void> {
     const found = pinned ? { project: pinned, main: pinned.root.replace(/\/+$/, '') } : await findProject($, projects.value)
     if (!found) {
       await setLive($, { mode: 'no-project', project: '', state: null, note: 'hived has no project for this folder' })
-      await readFiles($)
+      $.ui.status(undefined)
       await $.clock.sleep(BACKOFF_MAX)
       continue
     }

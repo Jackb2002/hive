@@ -67,4 +67,17 @@ printf '%s' "$start_json" | env HIVE_PORT="$port" CLAUDE_PROJECT_DIR="$proj" \
 grep -q 'POST /events' "$log" && ok "explicit HIVE_PORT sends the request" || bad "no request with HIVE_PORT set"
 [ ! -e "$proj/.hive/events.jsonl" ] && ok "accepted event not appended to file" || bad "event also appended"
 
+# 3. T24: the board lives only in hived, so no task is read from a leftover .hive/board.md, even
+# when it names this branch as a task's owner; the branch is still sent, for hived to fill the task.
+rm -rf "$proj/.hive"; mkdir -p "$proj/.hive"
+git -C "$proj" init -q -b t7-thing 2>/dev/null || { git -C "$proj" init -q && git -C "$proj" symbolic-ref HEAD refs/heads/t7-thing; }
+printf '# Board: scratch-test\n\n## T7: Thing\n- status: building\n- owner: t7-thing\n' > "$proj/.hive/board.md"
+printf '%s' "$start_json" | env -u HIVE_PORT CLAUDE_PROJECT_DIR="$proj" HIVE_DEFAULT_PORT="$port" \
+  bash "$here/lifecycle.sh"
+line="$(grep '"kind":"session.start"' "$proj/.hive/events.jsonl" 2>/dev/null)"
+[ -n "$line" ] && ! grep -q '"task"' <<<"$line" && ok "no task taken from board.md" || bad "task from board.md: $line"
+grep -q '"branch":"t7-thing"' <<<"$line" && ok "branch still sent" || bad "branch missing: $line"
+CLAUDE_PROJECT_DIR="$proj" HIVE_DEFAULT_PORT="" bash "$here/event.sh" task.stage '{"from":"a","to":"b"}' T7
+grep -q '"kind":"task.stage".*"task":"T7"' "$proj/.hive/events.jsonl" && ok "an explicit task is still sent" || bad "explicit task lost"
+
 exit $fail

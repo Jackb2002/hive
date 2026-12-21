@@ -1,11 +1,10 @@
-// Pane trees: needs-you box, board columns, task detail, offline view, organiser row.
+// Pane trees: needs-you box, board columns, task detail, the no-hived state, organiser row.
 // Each takes the surface's elements and plain values; handlers come from register.tsx.
 import type { Elements } from 'claude-code'
 
-import type { Delivery, HiveEvent, HiveQuestion, Live, NeedsYouItem, Pending, ProjectState, Snapshot, TaskView } from '../types'
+import type { Delivery, HiveEvent, HiveQuestion, Live, NeedsYouItem, Pending, ProjectState, TaskView } from '../types'
 import type { Action } from './actions'
 import { actionKey } from './actions'
-import { lanes, readyIds, statusLine, STAGES } from './board'
 import { waitingLine } from './deliver'
 import { itemLine, liveStatusLine } from './live'
 
@@ -20,6 +19,19 @@ export type Handlers = {
   startReady: (ids: string[]) => void
   dashboard: () => void
 }
+
+/** The stages in route order (hive/docs/stages.md). Unknown stages go last. */
+export const STAGES = [
+  'backlog',
+  'spec',
+  'planned',
+  'building',
+  'verifying',
+  'review',
+  'needs-you',
+  'done',
+  'blocked',
+] as const
 
 const cap = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : s)
 
@@ -475,52 +487,37 @@ export function taskView(ui: UI, s: ProjectState, id: string, events: HiveEvent[
   )
 }
 
-/** hived is down or doesn't know this folder: the v0 view from board.md, read-only. */
-export function offlineView(ui: UI, lv: Live, snap: Snapshot, wide: boolean) {
+/** hived is down, reconnecting or doesn't know this folder: say so and how to fix it, with no board (the board lives only in hived). */
+export function offlineView(ui: UI, lv: Live) {
   const { Box, Text } = ui
-  const head = lv.mode === 'no-project' ? 'hived has no project for this folder' : lv.note || 'hived not running'
-  if (!snap.hasBoard) {
-    return (
-      <Box flexDirection="column" gap={1}>
-        <Text bold color="warning">{head}</Text>
-        <Text dimColor>No .hive/board.md here either. Run /hive:plan to make one.</Text>
-      </Box>
-    )
-  }
-  const ready = new Set(readyIds(snap.tasks))
+  const [head, hint] = offlineLines(lv)
 
   return (
     <Box flexDirection="column" gap={1}>
-      <Text bold color="warning">
-        {head} · showing board.md, read-only
-      </Text>
-      <Text bold>{statusLine(snap.project, snap.tasks)}</Text>
-      <Box flexDirection={wide ? 'row' : 'column'} gap={1} flexWrap={wide ? 'wrap' : 'nowrap'}>
-        {lanes(snap.tasks).map(lane => (
-          <Box flexDirection="column" borderStyle="round" paddingX={1} flexGrow={wide ? 1 : 0} minWidth={wide ? 24 : undefined}>
-            <Text bold>
-              {lane.stage} · {lane.tasks.length}
-            </Text>
-            {lane.tasks.map(t => (
-              <Text wrap="truncate-end">
-                {t.id} {t.title}
-                {ready.has(t.id) ? ' · ready' : t.owner ? ` · ${t.owner}` : ''}
-              </Text>
-            ))}
-          </Box>
-        ))}
-      </Box>
-      {snap.questions.length > 0 && (
-        <Box flexDirection="column">
-          {snap.questions.map(q => (
-            <Text wrap="truncate-end">
-              {q.id} {q.title}
-            </Text>
-          ))}
-        </Box>
-      )}
+      <Text bold color="warning">{head}</Text>
+      <Text dimColor>{hint}</Text>
     </Box>
   )
+}
+
+/** The headline and the what-to-do line for the pane with no hived state. */
+export function offlineLines(lv: Live): [string, string] {
+  if (lv.mode === 'no-project') {
+    return [
+      'hived has no project for this folder',
+      "Run /hive:plan in this project's main checkout to make its board, or pin a project with /hive-connect <port> - <project>.",
+    ]
+  }
+  if (lv.mode === 'starting') {
+    return lv.note
+      ? [lv.note, 'Waiting for hived to answer; the board comes back by itself.']
+      : ['connecting to hived…', 'The board shows once hived answers.']
+  }
+
+  return [
+    lv.note || 'hived not running',
+    'hive keeps the board in hived. It starts with any Claude Code session that has the hive plugin on, or run `hived` in a terminal; this pane picks it up by itself.',
+  ]
 }
 
 /** Ids of planned tasks the person asked to start (T13) that nobody has claimed yet, oldest ask first (hived's `start_requested`). */

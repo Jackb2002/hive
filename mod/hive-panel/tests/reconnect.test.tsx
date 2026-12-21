@@ -62,6 +62,8 @@ const PANE = {
 function world(on: On) {
   const urls: string[] = []
   const status: (string | undefined)[] = []
+  /** Every file the mod read: the board lives only in hived, so never `.hive/board.md`. */
+  const reads: string[] = []
   const clock = mock.clock(on, { now: Date.parse('2026-12-20T10:30:00Z') })
   let snapshots = true
   let streams = 0
@@ -73,7 +75,9 @@ function world(on: On) {
     throw new Error('no app session tools here')
   })
   on('fs.read', (_, e) => {
+    reads.push(e.path)
     if (e.path === '/Users/me/.hive/token') return { value: 'tok1' }
+    // A stale board file is still there: reconnecting must not fall back to it.
     if (e.path.endsWith('/.hive/board.md')) return { value: BOARD }
     throw new Error(`ENOENT ${e.path}`)
   })
@@ -109,6 +113,7 @@ function world(on: On) {
   return {
     clock,
     status,
+    boardReads: () => reads.filter(p => p.endsWith('/.hive/board.md') || p.endsWith('/.hive/questions.md')),
     streams: () => urls.filter(u => u.includes('/stream')),
     holdSnapshots: () => {
       snapshots = false
@@ -126,18 +131,20 @@ test('a stream quiet for 15 s is dropped and reopened with after=, showing recon
   await w.clock.advance(14_000)
   expect(w.streams().length).toBe(1)
 
-  // Past 15 s: hived is slow to answer the snapshot, so the pane says it is reconnecting
-  // and shows board.md, not the old state.
+  // Past 15 s: hived is slow to answer the snapshot, so the pane says it is reconnecting,
+  // with neither the old state nor the stale board.md.
   w.holdSnapshots()
   await w.clock.advance(1_500)
   for (let i = 0; i < 5; i++) await w.clock.settle()
   expect(w.status).toContain('kiln · reconnecting…')
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect((await ui.find({ type: 'Text', text: /^reconnecting…/ }))?.text).toBe(
-    'reconnecting… · showing board.md, read-only',
+    'reconnecting…',
   )
   expect(await ui.find({ type: 'Text', text: /^Building/ })).toBeFalsy()
+  expect(await ui.find({ type: 'Text', text: /From the file|board\.md/ })).toBeFalsy()
   await ui.unmount()
+  expect(w.boardReads()).toEqual([])
 })
 
 test('after a quiet drop the stream reconnects at once from the last event', async ($, on) => {

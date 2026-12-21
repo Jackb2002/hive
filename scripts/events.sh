@@ -24,13 +24,6 @@ hive_agent_info() {
   echo "$name${model:+ $model}${level:+ $level}"
 }
 
-# hive_branch_task <branch>: the board task whose `owner:` is this branch (empty if none).
-hive_branch_task() {
-  [ -n "$1" ] && [ -f "$PROJECT_DIR/.hive/board.md" ] || return 0
-  awk -v b="$1" '/^## T[0-9]+:/ { t = $2; sub(":", "", t) }
-    $0 ~ "^- owner:[[:space:]]*" b "[[:space:]]*$" { print t; exit }' "$PROJECT_DIR/.hive/board.md"
-}
-
 # hive_is_scratch <dir>: succeeds when <dir> (resolved physically) is under the system temp folder
 # ($TMPDIR, /tmp, /var/folders, /var/tmp, and their /private forms on macOS) or has a path
 # component named `scratchpad`. Compared on path-component boundaries, so /tmpfoo is not scratch.
@@ -77,7 +70,8 @@ hive_post() {
 # hive_event <kind> [data-json] [agent] [level] [task]
 # Sends the event to hived; if that fails (hived not running, refused, slow), appends it to
 # .hive/events.jsonl instead, for hived to import later.
-# task defaults to the board task owned by the current branch.
+# With no task given, none is sent: the board lives only in hived, which fills `task` from the
+# open claim on the event's `branch`. An event that goes to the file has no task, which is fine.
 hive_event() {
   (
     [ -f "$HIVE_TOML" ] || exit 0
@@ -87,7 +81,7 @@ hive_event() {
     session="$(printf '%s' "${input:-}" | jq -r '.session_id // empty | strings' 2>/dev/null)"
     session="${session:0:200}"   # a huge session_id must not overflow jq's argument limit
     branch="$(git -C "$PROJECT_DIR" symbolic-ref --quiet --short HEAD 2>/dev/null)"
-    task="${5:-$(hive_branch_task "$branch")}"
+    task="${5:-}"
     line="$(jq -cn \
       --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg project "$project" --arg kind "$1" --arg task "$task" \
       --arg agent "${3:-}" --arg level "${4:-}" --arg session "$session" --arg branch "$branch" \

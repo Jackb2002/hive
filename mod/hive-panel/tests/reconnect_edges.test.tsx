@@ -77,6 +77,8 @@ function edgeWorld(on: On, o: Opts = {}) {
   const urls: string[] = []
   const snapUrls: string[] = []
   const status: (string | undefined)[] = []
+  /** Every file the mod read: the board lives only in hived, so never `.hive/board.md`. */
+  const reads: string[] = []
   const clock = mock.clock(on, { now: Date.parse('2026-12-20T10:30:00Z') })
   mock.env(on, { HOME: '/Users/me' })
   on('session.root', () => ({ value: ROOT }))
@@ -86,7 +88,9 @@ function edgeWorld(on: On, o: Opts = {}) {
     throw new Error('no app session tools here')
   })
   on('fs.read', (_, e) => {
+    reads.push(e.path)
     if (e.path === '/Users/me/.hive/token') return { value: 'tok1' }
+    // A stale board file is still there: reconnecting must not fall back to it.
     if (e.path.endsWith('/.hive/board.md')) return { value: BOARD }
     throw new Error(`ENOENT ${e.path}`)
   })
@@ -129,6 +133,7 @@ function edgeWorld(on: On, o: Opts = {}) {
   return {
     clock,
     status,
+    boardReads: () => reads.filter(p => p.endsWith('/.hive/board.md') || p.endsWith('/.hive/questions.md')),
     streams: () => urls,
     snapshots: () => snapUrls.length,
     reconnectingSeen: () => status.some(s => s?.includes('reconnecting')),
@@ -294,11 +299,13 @@ test('both surfaces say reconnecting… while the snapshot is held, not the old 
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
     expect((await ui.find({ type: 'Text', text: /^reconnecting…/ }))?.text).toBe(
-      'reconnecting… · showing board.md, read-only',
+      'reconnecting…',
     )
     expect(await ui.find({ type: 'Text', text: /^Building/ })).toBeFalsy()
+    expect(await ui.find({ type: 'Text', text: /From the file|board\.md/ })).toBeFalsy()
     await ui.unmount()
   }
+  expect(w.boardReads()).toEqual([])
 })
 
 test('once hived answers again the pane leaves reconnecting… and shows live state', async ($, on) => {
@@ -308,7 +315,7 @@ test('once hived answers again the pane leaves reconnecting… and shows live st
   await advance(w, 4_999)
   let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect((await ui.find({ type: 'Text', text: /^reconnecting…/ }))?.text).toBe(
-    'reconnecting… · showing board.md, read-only',
+    'reconnecting…',
   )
   await ui.unmount()
   await advance(w, 1)
@@ -322,14 +329,16 @@ test('once hived answers again the pane leaves reconnecting… and shows live st
 
 test('a snapshot that fails during the reconnect says hived is not answering, not old state', async ($, on) => {
   // Hived hung, then answers errors: the reconnect found hived down, so the pane says that
-  // (the offline view from board.md), rather than "reconnecting…" or hived's old state.
+  // (with no board), rather than "reconnecting…", hived's old state or the stale board.md.
   const w = edgeWorld(on, { snap: n => (n === 2 ? { status: 502 } : {}) })
   await start($, w)
   await advance(w, 15_000)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /^hived not answering · showing board\.md/ })).toBeTruthy()
+  expect((await ui.find({ type: 'Text', text: /^hived not answering/ }))?.text).toBe('hived not answering')
   expect(await ui.find({ type: 'Text', text: /^Building/ })).toBeFalsy()
+  expect(await ui.find({ type: 'Text', text: /From the file|board\.md/ })).toBeFalsy()
   await ui.unmount()
+  expect(w.boardReads()).toEqual([])
 })
 
 // ---- kick is not a quiet drop ----
