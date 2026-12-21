@@ -110,6 +110,8 @@ Binds 127.0.0.1 only, port 7473; `HIVE_PORT` overrides it, matching the hooks. E
 | `GET /assets/{file}` | The dashboard's CSS and JS. Built into the binary; `HIVED_ASSETS=<dir>` serves them from disk instead, so changes show without rebuilding |
 | `POST /events` | Body: one `Event`. `202 {"id": n}`; `400` when it doesn't parse or validate |
 | `GET /api/projects` | `[ProjectSummary {name, root, agents_active, counts, needs_you}]` |
+| `GET /api/build` | `Build {version, commit, built, schema, started, pid}`: the serving hived (T19). `built` is Unix seconds, `started` a timestamp; the dashboard footer shows it |
+| `POST /api/handover` | Body: the asking hived's `Build`. If it is newer (higher `schema`, then later `built`), `200 {"handed_over": true, "from": Build}` and this web server stops (streams end; an `--mcp` keeps its MCP session, a plain `hived` exits); else `409` and nothing changes. Token. [Starting it](components/hived.md#starting-it) |
 | `GET /api/projects/{p}` | `ProjectState {name, root, tasks, rules, agents, needs_you, open_questions, events}` (`rules` is `BoardRules`) or `404`. `events` = latest 100, oldest first |
 | `GET /api/projects/{p}/rules` | `BoardRules {intro, rules}` |
 | `PUT /api/projects/{p}/rules` | Body `{rules, intro?}`: `set_rules` as you. Token |

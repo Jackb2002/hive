@@ -8,33 +8,45 @@
 //! Every process opens the same database: `~/.hive/hive.db`, or `$HIVE_DB` (a skipped scratch
 //! session opens none).
 //! `hived export <project>`: prints the project's board as Markdown (docs/board-format.md).
+//! `hived upgrade`: runs the pending migrations on a copy of the database first and refuses if
+//! one fails; then migrates the database and takes the web server over from an older hived.
+//! The newest build always serves the dashboard (T19): a newer hived that finds the port held by
+//! an older one asks it to hand over (`POST /api/handover`, token-guarded). An older `--mcp` one
+//! stops serving HTTP and keeps its MCP session; a plain `hived` that hands over exits.
 //! The board lives only in the database (T24). At start, a process imports a project's old
 //! `.hive/board.md` once and renames it (`--mcp` its own project's, plain `hived` every
 //! registered project's): docs/hived-contract.md#the-board-lives-in-hived-t24.
 
 use anyhow::{Context, Result, bail};
 use hived::store::{BoardImport, SqliteStore};
+use hived::upgrade::{self, Build, NotTaken, Server};
 use hived::{db, http, mcp};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 /// How often an `hived --mcp` whose port was taken tries again, so the web server comes back
-/// when the session that ran it ends.
+/// when the session that ran it ends, and a newer build takes it from an older one.
 const RETRY_WEB: Duration = Duration::from_secs(5);
+/// How many tries in a row an `--mcp` that handed its web server over must find the port free
+/// before it takes it again, so a newer hived (retrying every [`RETRY_WEB`]) gets it first.
+const YIELDED_FREE_TRIES: u32 = 3;
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // Fixes this process's start time, which `GET /api/build` shows.
+    let _ = upgrade::this_build();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        None => serve_web().await,
+        None => serve_web(false).await,
+        Some("upgrade") if args.len() == 1 => serve_web(true).await,
         Some("--mcp") => serve_mcp().await,
         Some("export") => match args.get(1) {
             Some(project) if args.len() == 2 => export(project),
             _ => bail!("usage: hived export <project>"),
         },
         Some(other) => {
-            bail!("unknown argument `{other}`. Usage: hived [--mcp | export <project>]")
+            bail!("unknown argument `{other}`. Usage: hived [--mcp | upgrade | export <project>]")
         }
     }
 }
@@ -60,21 +72,105 @@ fn export(project: &str) -> Result<()> {
     Ok(())
 }
 
-async fn serve_web() -> Result<()> {
+/// Plain `hived`, and `hived upgrade` (`upgrade`: check the migrations on a copy first). Takes
+/// the port from an older hived; exits when a newer one takes it.
+async fn serve_web(upgrade: bool) -> Result<()> {
     let path = db::default_path()?;
-    let store = SqliteStore::open(&path)?;
     let port = port()?;
+    let me = upgrade::this_build();
+    let who = if upgrade { "hived upgrade" } else { "hived" };
+    if upgrade {
+        let copy = path.clone();
+        let checked =
+            tokio::task::spawn_blocking(move || upgrade::check_migrations_on_copy(&copy))
+                .await?
+                .map_err(|e| {
+                    anyhow::anyhow!(
+                        "refusing to upgrade: {e:#}. Nothing changed; the hived serving port {port} stays"
+                    )
+                })?;
+        if !path.is_file() {
+            eprintln!(
+                "{who}: no database at {} yet; it will be made at schema {}",
+                path.display(),
+                checked.to
+            );
+        } else if checked.from == checked.to {
+            eprintln!(
+                "{who}: {} is at schema {}; no migrations pending",
+                path.display(),
+                checked.to
+            );
+        } else {
+            eprintln!(
+                "{who}: migrations {}..={} ran cleanly on a copy of {}",
+                checked.from + 1,
+                checked.to,
+                path.display()
+            );
+        }
+    }
+    // Before touching the database: a build as new or newer already serving keeps the port.
+    if let upgrade::Holder::Hived(b) = upgrade::holder(port).await
+        && !me.newer_than(&b)
+    {
+        if upgrade && same_build(&b, &me) {
+            eprintln!(
+                "{who}: port {port} is already served by this build {}; nothing to do",
+                b.describe()
+            );
+            return Ok(());
+        }
+        bail!(
+            "{who}: can't serve 127.0.0.1:{port}: {}",
+            NotTaken::NotOlder(b)
+        );
+    }
+    let store = SqliteStore::open(&path)?;
     import_all_boards(&store);
-    let listener = http::bind(port)
-        .await
-        .with_context(|| format!("binding 127.0.0.1:{port}"))?;
+    let token = http::token_path().and_then(|p| http::load_or_create_token(&p))?;
+    let mut said_waiting = false;
+    let listener = loop {
+        match upgrade::take_port(port, &token, &me).await {
+            Ok(l) => break l,
+            Err(NotTaken::NotOlder(b)) if upgrade && same_build(&b, &me) => {
+                eprintln!(
+                    "{who}: port {port} is already served by this build {}; nothing to do",
+                    b.describe()
+                );
+                return Ok(());
+            }
+            // The database is migrated now, so `upgrade` waits for a holder that can't hand
+            // over (a hived from before T19) to let go, rather than leave nothing new serving.
+            Err(NotTaken::Refused(why)) if upgrade => {
+                if !said_waiting {
+                    eprintln!("{who}: {why}; trying again every {}s", RETRY_WEB.as_secs());
+                    said_waiting = true;
+                }
+                tokio::time::sleep(RETRY_WEB).await;
+            }
+            Err(e) => bail!("{who}: can't serve 127.0.0.1:{port}: {e}"),
+        }
+    };
     eprintln!(
-        "hived: {} on http://{}",
+        "{who}: {} on http://{}, build {}",
         path.display(),
-        listener.local_addr()?
+        listener.local_addr()?,
+        me.describe()
     );
-    http::serve(listener, Arc::new(store)).await?;
+    let server = Arc::new(Server::new(me));
+    if let Some(to) = http::serve_until_handover(listener, Arc::new(store), token, server).await? {
+        eprintln!(
+            "{who}: handed the web server to hived {}; exiting",
+            to.describe()
+        );
+    }
     Ok(())
+}
+
+/// The same build: schema, build time and commit all match.
+fn same_build(a: &Build, b: &Build) -> bool {
+    a.schema == b.schema && a.built == b.built && a.commit == b.commit
 }
 
 /// stdout carries MCP, so everything for people goes to stderr.
@@ -219,11 +315,42 @@ fn import_events(store: &SqliteStore, file: &Path) {
     }
 }
 
-/// Serves the web server whenever the port is free: at once if this is the first `hived`,
-/// later if the one serving it stops. Runs until the MCP session ends.
+/// Serves the web server whenever it can: at once if this is the first `hived`, later if the
+/// one serving it stops, and by asking an older build that holds the port to hand over (T19).
+/// When a newer hived asks this one, it stops serving HTTP and keeps the MCP session; after that
+/// it takes a free port only once it has stayed free for [`YIELDED_FREE_TRIES`] tries, so a
+/// newer one gets there first. Runs until the MCP session ends.
 async fn web_while_free(port: u16) {
+    let me = upgrade::this_build();
+    let token = match http::token_path().and_then(|p| http::load_or_create_token(&p)) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("hived --mcp: no web server: {e:#}");
+            return;
+        }
+    };
+    let mut yielded_to: Option<Build> = None;
+    let mut free_tries = 0;
     loop {
-        if let Ok(listener) = http::bind(port).await {
+        let listener = match &yielded_to {
+            None => upgrade::take_port(port, &token, &me).await.ok(),
+            Some(_) => match http::bind(port).await {
+                Ok(l) => {
+                    free_tries += 1;
+                    if free_tries >= YIELDED_FREE_TRIES {
+                        Some(l)
+                    } else {
+                        None // dropped: the port stays free for a newer hived
+                    }
+                }
+                Err(_) => {
+                    // Held: still ask, in case the holder is older than this one.
+                    free_tries = 0;
+                    upgrade::take_port(port, &token, &me).await.ok()
+                }
+            },
+        };
+        if let Some(listener) = listener {
             let store = match db::default_path().and_then(|p| SqliteStore::open(&p)) {
                 Ok(s) => s,
                 Err(e) => {
@@ -231,9 +358,23 @@ async fn web_while_free(port: u16) {
                     return;
                 }
             };
-            eprintln!("hived --mcp: dashboard on http://127.0.0.1:{port}");
-            if let Err(e) = http::serve(listener, Arc::new(store)).await {
-                eprintln!("hived --mcp: web server stopped: {e}");
+            eprintln!(
+                "hived --mcp: dashboard on http://127.0.0.1:{port}, build {}",
+                me.describe()
+            );
+            let server = Arc::new(Server::new(me.clone()));
+            match http::serve_until_handover(listener, Arc::new(store), token.clone(), server).await
+            {
+                Ok(Some(to)) => {
+                    eprintln!(
+                        "hived --mcp: handed the web server to hived {}; the MCP session goes on",
+                        to.describe()
+                    );
+                    yielded_to = Some(to);
+                    free_tries = 0;
+                }
+                Ok(None) => {}
+                Err(e) => eprintln!("hived --mcp: web server stopped: {e}"),
             }
         }
         tokio::time::sleep(RETRY_WEB).await;
