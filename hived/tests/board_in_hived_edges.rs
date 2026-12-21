@@ -504,7 +504,8 @@ fn an_invalid_glob_in_files_does_not_break_next_ready_or_claims() {
     let s = store();
     s.add_task(AddTaskInput {
         title: "Broken glob".into(),
-        files: vec!["src/[abc".into(), "src/{a,b".into(), "**[".into()],
+        // An unclosed `{` is refused at add (it would break the export); `[` globs aren't.
+        files: vec!["src/[abc".into(), "**[".into()],
         ..Default::default()
     })
     .unwrap();

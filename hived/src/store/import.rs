@@ -61,7 +61,8 @@ impl SqliteStore {
             };
             // As append_event: the hooks wrote a branch, not a task (T24). Take the claim that
             // was open on that branch when the event happened.
-            let ts = event.ts.clone();
+            // Claims are stored to the second; drop a fraction so text order is time order.
+            let ts = format!("{}Z", event.ts.get(..19).unwrap_or(&event.ts));
             fill_branch_task(&tx, &mut event, Some(&ts))?;
             if let Err(e) = event.validate() {
                 report.rejected.push(format!("line {}: {e}", i + 1));

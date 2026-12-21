@@ -201,12 +201,33 @@ fn spec(text: &str) -> ToolResult<String> {
 /// (the export writes them as a comma list: docs/board-format.md).
 fn files(items: &[String]) -> ToolResult<Vec<String>> {
     let out = lines(items, "a files pattern")?;
+    if let Some(f) = out.iter().find(|f| !braces_balance(f)) {
+        return Err(ToolError::BadTask(format!(
+            "a files pattern has a `{{` without its `}}`: `{f}`"
+        )));
+    }
     if let Some(f) = out.iter().find(|f| board::list(f).len() != 1) {
         return Err(ToolError::BadTask(format!(
             "a files pattern can't have a comma outside braces: `{f}`"
         )));
     }
     Ok(out)
+}
+
+/// Every `{` closed by a later `}` and no stray `}`.
+fn braces_balance(pattern: &str) -> bool {
+    let mut depth = 0i32;
+    for c in pattern.chars() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            _ => {}
+        }
+        if depth < 0 {
+            return false;
+        }
+    }
+    depth == 0
 }
 
 /// The intro: trimmed; no line in it may read as a board heading (`# Board:`, `## Rules`,
@@ -360,7 +381,7 @@ impl SqliteStore {
         // A task at work keeps the promise claim_task made: no other task at work shares its
         // files (unless one depends on the other).
         let at_work = old.owner.is_some() || IN_PROGRESS.contains(&old.stage);
-        if at_work && new.files != old.files {
+        if at_work && (new.files != old.files || new.depends != old.depends) {
             let mut changed = rows.clone();
             for r in &mut changed {
                 if r.task.id == input.id {
@@ -562,6 +583,16 @@ impl SqliteStore {
                     report.skipped.push(t.id.clone());
                 } else {
                     new.push(t.clone());
+                }
+            }
+            // A new task may not wait on one that was removed in hived: it would never be
+            // ready, and the export wouldn't parse. Left alone, like a cycle.
+            for t in &new {
+                if let Some(d) = t.depends.iter().find(|d| report.skipped.contains(d)) {
+                    anyhow::bail!(
+                        "{} depends on {d}, which was removed in hived; fix the file's depends",
+                        t.id
+                    );
                 }
             }
             import_tasks(&tx, project, &new, &existing)?;

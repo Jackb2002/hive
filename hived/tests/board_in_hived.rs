@@ -795,3 +795,37 @@ fn an_events_file_line_with_only_a_branch_gets_the_task_claimed_then() {
     assert_eq!(evs[n - 2].1.as_deref(), Some("T1"), "claimed then");
     assert_eq!(evs[n - 1].1, None, "before the claim: no task");
 }
+
+#[test]
+fn a_returning_file_whose_new_task_waits_on_a_removed_one_is_refused() {
+    let dir = TempDir::new("skipped-dep");
+    let hive = dir.0.join(".hive");
+    std::fs::create_dir_all(&hive).unwrap();
+    let one = "# Board: kiln\n\n## T1: A\n- status: planned\n- depends: none\n- owner: none\n- files: none\n- spec: \n- done-when:\n";
+    std::fs::write(hive.join("board.md"), one).unwrap();
+    let s = store();
+    s.import_board_once("kiln", &dir.0).unwrap().unwrap();
+    s.remove_task(TaskIdInput { id: "T1".into() }).unwrap();
+    let back = format!(
+        "{one}\n## T2: B\n- status: planned\n- depends: T1\n- owner: none\n- files: none\n- spec: \n- done-when:\n"
+    );
+    std::fs::write(hive.join("board.md"), back).unwrap();
+    assert!(s.import_board_once("kiln", &dir.0).is_err());
+    assert!(hive.join("board.md").exists(), "left alone");
+    assert!(s.list_tasks(ListTasksInput::default()).unwrap().is_empty());
+}
+
+#[test]
+fn unbalanced_braces_in_files_are_refused() {
+    let s = store();
+    for f in ["src/{a", "src/a}", "}{"] {
+        let e = s
+            .add_task(AddTaskInput {
+                title: "X".into(),
+                files: vec![f.into(), "b".into()],
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(matches!(e, ToolError::BadTask(_)), "{f}: {e}");
+    }
+}
