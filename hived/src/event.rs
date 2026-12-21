@@ -39,10 +39,12 @@ pub enum EventKind {
     MergeApproved,
     #[serde(rename = "settings.changed")]
     SettingsChanged,
+    #[serde(rename = "action.delivered")]
+    ActionDelivered,
 }
 
 impl EventKind {
-    pub const ALL: [EventKind; 16] = [
+    pub const ALL: [EventKind; 17] = [
         EventKind::SessionStart,
         EventKind::SessionEnd,
         EventKind::AgentStart,
@@ -59,6 +61,7 @@ impl EventKind {
         EventKind::ToolUse,
         EventKind::MergeApproved,
         EventKind::SettingsChanged,
+        EventKind::ActionDelivered,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -79,6 +82,7 @@ impl EventKind {
             EventKind::ToolUse => "tool.use",
             EventKind::MergeApproved => "merge.approved",
             EventKind::SettingsChanged => "settings.changed",
+            EventKind::ActionDelivered => "action.delivered",
         }
     }
 }
@@ -230,6 +234,13 @@ pub struct SettingsData {
     pub keys: Vec<String>,
 }
 
+/// `action.delivered`: a session took the action event `event` (T17); the taking session is
+/// the event's `session`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeliveredData {
+    pub event: i64,
+}
+
 /// `data` decoded for its kind.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EventData {
@@ -246,6 +257,7 @@ pub enum EventData {
     Tool(ToolData),
     Approval(ApprovalData),
     Settings(SettingsData),
+    Delivered(DeliveredData),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -303,6 +315,7 @@ impl Event {
                 ToolUse => EventData::Tool(serde_json::from_value(d)?),
                 MergeApproved => EventData::Approval(serde_json::from_value(d)?),
                 SettingsChanged => EventData::Settings(serde_json::from_value(d)?),
+                ActionDelivered => EventData::Delivered(serde_json::from_value(d)?),
             })
         };
         decode(data).map_err(|source| EventError::BadData { kind, source })

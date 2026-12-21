@@ -15,6 +15,8 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0003_app_actions.sql"),
     // v2: `tasks.role`.
     include_str!("../migrations/0004_task_role.sql"),
+    // T17: `action.delivered` events and the delivery floor.
+    include_str!("../migrations/0005_action_delivered.sql"),
 ];
 
 /// `~/.hive/hive.db`, or `$HIVE_DB` when set (tests, experiments).

@@ -68,6 +68,34 @@ pub struct ProjectState {
     pub events: Vec<Event>,
 }
 
+/// Who a pending action is for (T17): one session, or whichever organiser session takes it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeliveryTarget {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    pub organiser: bool,
+}
+
+/// An action the person took on the dashboard or in the app that a session hasn't taken yet
+/// (docs/components/dashboard.md#actions-reach-the-session-theyre-for).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Delivery {
+    /// The action's event id; `POST …/deliveries/{event}` takes it.
+    pub event: i64,
+    pub kind: EventKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
+    pub to: DeliveryTarget,
+    /// The prompt the session gets.
+    pub text: String,
+    /// When the action was taken.
+    pub since: String,
+    /// The target session has ended: the action waits until it's back.
+    pub gone: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentView {
     pub id: i64,
@@ -286,6 +314,25 @@ pub trait Store: Send + Sync + 'static {
         let _ = (project, id, text);
         Err(read_only())
     }
+
+    /// The actions waiting for a session to take them, oldest first; `None` for an unknown
+    /// project. A store without delivery has none.
+    fn deliveries(&self, project: &str) -> anyhow::Result<Option<Vec<Delivery>>> {
+        Ok(self.project(project)?.map(|_| vec![]))
+    }
+
+    /// `session` takes the pending action `event`: records `action.delivered` once.
+    /// `404` when it isn't a pending action, `409` when already taken or meant for another
+    /// session.
+    fn act_deliver(
+        &self,
+        project: &str,
+        event: i64,
+        session: String,
+    ) -> Result<Delivery, ActionError> {
+        let _ = (project, event, session);
+        Err(read_only())
+    }
 }
 
 fn read_only() -> ActionError {
@@ -371,6 +418,8 @@ pub fn router(store: SharedStore, guard: Guard) -> Router {
         .route(&format!("{project}/tasks/{{id}}/release"), post(release))
         .route(&format!("{project}/tasks/{{id}}/approve"), post(approve))
         .route(&format!("{project}/questions/{{id}}/answer"), post(answer))
+        .route(&format!("{project}/deliveries"), get(list_deliveries))
+        .route(&format!("{project}/deliveries/{{event}}"), post(deliver))
         .layer(middleware::from_fn_with_state(state.clone(), check_host))
         .with_state(state)
 }
@@ -646,6 +695,13 @@ pub async fn post_event(State(store): State<SharedStore>, body: String) -> Respo
     if let Err(e) = event.validate() {
         return error(StatusCode::BAD_REQUEST, e.to_string());
     }
+    // Only the deliveries route records a delivery, with the token (T17).
+    if event.kind == EventKind::ActionDelivered {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "`action.delivered` is recorded by POST /api/projects/{p}/deliveries/{event}",
+        );
+    }
     event.id = None;
     match blocking(&store, move |s| s.append_event(&event)).await {
         Ok(id) => (StatusCode::ACCEPTED, Json(json!({ "id": id }))).into_response(),
@@ -875,6 +931,39 @@ pub async fn answer(
         return error(StatusCode::BAD_REQUEST, "`text` is empty");
     }
     act(&store, move |s| s.act_answer(&p, &id, b.text)).await
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DeliverBody {
+    pub session: String,
+}
+
+/// `GET /api/projects/{p}/deliveries`: `[Delivery]`, the actions waiting for a session.
+pub async fn list_deliveries(State(store): State<SharedStore>, Path(p): Path<String>) -> Response {
+    let name = p.clone();
+    match blocking(&store, move |s| s.deliveries(&name)).await {
+        Ok(Some(d)) => Json(d).into_response(),
+        Ok(None) => error(StatusCode::NOT_FOUND, format!("no project {p}")),
+        Err(e) => internal(e),
+    }
+}
+
+/// `POST /api/projects/{p}/deliveries/{event}` `{session}`: that session takes the action.
+pub async fn deliver(
+    _: Authorized,
+    State(store): State<SharedStore>,
+    Path((p, event)): Path<(String, i64)>,
+    body: String,
+) -> Response {
+    let b: DeliverBody = match parse_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let session = b.session.trim().to_string();
+    if session.is_empty() {
+        return error(StatusCode::BAD_REQUEST, "`session` is empty");
+    }
+    act(&store, move |s| s.act_deliver(&p, event, session)).await
 }
 
 /// The events route's query, checked: `after` and `limit` numbers, `kind` a comma list of
