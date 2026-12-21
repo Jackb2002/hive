@@ -47,4 +47,4 @@ After rebuilding, roll the dashboard over to the new build without waiting for e
 ```bash
 nohup hived upgrade >> ~/.hive/upgrade.log 2>&1 &
 ```
-It runs the pending migrations on a copy of `~/.hive/hive.db` first and stops with the error if one fails, leaving everything as it was. Otherwise it migrates the database, asks the older hived serving port 7473 to hand over (that one keeps its MCP session) and serves the dashboard; the footer shows the serving build's version, commit and start time. A hived built before T19 can't hand over: the first time, the new build serves once the old one's session ends.
+It runs the pending migrations on a copy of `~/.hive/hive.db` first and stops with the error if one fails, leaving everything as it was. Otherwise it migrates the database, asks the older hived serving port 7473 to hand over (that one keeps its MCP session) and serves the dashboard; the footer shows the serving build's version, commit and start time. A hived built before T19 can't hand over: the first time, `hived upgrade` waits (trying every 5 s) and serves once the old one's session ends.
