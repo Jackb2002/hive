@@ -157,7 +157,7 @@ export async function isOrganiser($: EngineInterface, main: string): Promise<boo
   if (main && root === main.replace(/\/+$/, '')) return true
   try {
     // The app's own session tools (desktop app only); a terminal session has none.
-    const r = (await $.mcp.call('ccd_session_mgmt', 'get_session', {})) as unknown
+    const r = (await $.mcp.call('ccd_session_mgmt', 'get_session', { session_id: 'self' })) as unknown
     const title = /"title"\s*:\s*"([^"]*)"/.exec(JSON.stringify(r))?.[1] ?? ''
 
     return /:\s*Organiser$/i.test(title.replace(/\\"/g, '"'))

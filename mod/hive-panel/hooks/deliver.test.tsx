@@ -25,7 +25,7 @@ const PENDING = [
   { event: 12, kind: 'task.tick', task: 'T5', to: { session: 's-gone', organiser: false }, text: 'ticked', since: '', gone: true },
 ]
 
-function world(on: On, o: { root: string; me: string }) {
+function world(on: On, o: { root: string; me: string; title?: string }) {
   const prompts: string[] = []
   const takes: { event: string; session: string }[] = []
   const taken = new Set<number>()
@@ -36,7 +36,9 @@ function world(on: On, o: { root: string; me: string }) {
   on('session.id', () => ({ value: o.me }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('process.run', () => ({ value: { exitCode: 0, stdout: `${ROOT}/.git\n`, stderr: '' } }))
-  on('mcp.call', () => {
+  on('mcp.call', (_, e) => {
+    // Like the app's get_session: it needs a session id ("self" for this session).
+    if (o.title && JSON.stringify(e).includes('"session_id":"self"')) return { value: { sessionId: o.me, title: o.title } }
     throw new Error('no app session tools here')
   })
   on('fs.read', (_, e) => {
@@ -92,6 +94,13 @@ test('the organiser takes the approval once and is prompted to merge', async ($,
   await start($, w)
   expect(w.prompts).toEqual(['The person approved T4: merge it now with /hive:merge T4.'])
   // Taken once; later refreshes don't ask again, and others' actions are left alone.
+  expect(w.takes).toEqual([{ event: '10', session: 's-organiser' }])
+})
+
+test('an organiser outside the main checkout is found by its title and takes the approval', async ($, on) => {
+  const w = world(on, { root: '/Users/me', me: 's-organiser', title: 'Kiln : Organiser' })
+  await start($, w)
+  expect(w.prompts).toEqual(['The person approved T4: merge it now with /hive:merge T4.'])
   expect(w.takes).toEqual([{ event: '10', session: 's-organiser' }])
 })
 
