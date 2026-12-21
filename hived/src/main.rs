@@ -70,6 +70,17 @@ async fn serve_mcp() -> Result<()> {
         Ok(project) => project,
         Err(e) => {
             eprintln!("hived --mcp: {e}; every tool will say so");
+            // A hive.toml that is there but unreadable or nameless, in a scratch project on the
+            // live database: hive would be off anyway, so say that rather than "no hive.toml".
+            let found = match &e {
+                mcp::project::FindError::NoName(path) | mcp::project::FindError::Read(path, _) => {
+                    path.parent()
+                }
+                mcp::project::FindError::NotFound(_) => None,
+            };
+            if found.is_some_and(mcp::project::is_scratch) && mcp::project::uses_live_db() {
+                return mcp::serve_stdio(mcp::Unavailable::scratch_project()).await;
+            }
             return mcp::serve_stdio(mcp::Unavailable::no_project()).await;
         }
     };
@@ -83,7 +94,7 @@ async fn serve_mcp() -> Result<()> {
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|_| "~/.hive/hive.db".to_string())
         );
-        return mcp::serve_stdio(mcp::Unavailable::no_project()).await;
+        return mcp::serve_stdio(mcp::Unavailable::scratch_project()).await;
     }
     let path = db::default_path()?;
     let store = SqliteStore::open(&path)?
