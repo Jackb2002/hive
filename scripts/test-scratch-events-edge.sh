@@ -4,6 +4,7 @@
 # recording listener, and any HIVE_PORT value used is a dummy, closed, or invalid port.
 # Non-scratch project dirs are created under $HOME (removed on exit); scratch ones under mktemp.
 here="$(cd "$(dirname "$0")" && pwd)"
+unset KEEP_HIVE GATE_RC   # per-check switches for hook_check; never inherited
 pass=0; fail=0
 ok()  { pass=$((pass+1)); echo "PASS: $1"; }
 bad() { fail=$((fail+1)); echo "FAIL: $1"; }
@@ -215,6 +216,8 @@ chmod 755 "$D2/.hive"
 D3="$(mk_proj "$work" proj-d3)"; mkdir -p "$D3/.hive/events.jsonl"
 KEEP_HIVE=1 hook_check "D3 scratch, events.jsonl is a directory: exit 0" "$D3" no no "$D3" lifecycle.sh "$START" CLAUDE_PROJECT_DIR="$D3"
 
+# /dev/full exists only on Linux; on macOS the link dangles and this checks a failed open instead.
+# test-hooks-hostile.sh (H7, H8, G4) covers a real full disk on any system.
 D4="$(mk_proj "$work" proj-d4)"; mkdir -p "$D4/.hive"; ln -s /dev/full "$D4/.hive/events.jsonl"
 KEEP_HIVE=1 hook_check "D4 scratch, events.jsonl -> /dev/full (ENOSPC): exit 0" "$D4" no no "$D4" lifecycle.sh "$START" CLAUDE_PROJECT_DIR="$D4"
 
