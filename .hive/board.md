@@ -151,7 +151,7 @@ hive building itself. The organiser is the main `Organiser` session; children ru
 - depends: T7, T10
 - owner: none
 - role: designer
-- files: hived/assets/dashboard.js, hived/assets/dashboard.css, hived/assets/demo.js, hived/src/**, hived/migrations/**, hived/tests/**, mod/hive-panel/**, skills/organise/**, docs/components/dashboard.md
+- files: hived/assets/dashboard.js, hived/assets/dashboard.css, hived/assets/demo.js, hived/src/**, hived/migrations/**, hived/tests/**, mod/hive-panel/**, skills/organise/**, docs/components/dashboard.md, docs/events.md
 - spec: docs/components/dashboard.md
 - done-when:
   - [ ] A card can be dragged to another column; while dragging, only the columns hived allows (`Stage::can_move_to`) light up, and the rest are dimmed and refuse the drop
