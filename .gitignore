@@ -3,3 +3,6 @@
 /.claude/worktrees/
 .claude/settings.local.json
 .hive/briefs/
+
+# The board lives in hived; this file is a local mirror (T24 removes it).
+/.hive/board.md
