@@ -57,6 +57,9 @@ pub struct ProjectSummary {
 pub struct ProjectState {
     pub name: String,
     pub root: String,
+    /// Set while the project is paused (T14); read from the marker file on each read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<crate::pause::Paused>,
     /// Board order.
     pub tasks: Vec<TaskView>,
     /// Running agents (not stopped).
@@ -420,6 +423,8 @@ pub fn router(store: SharedStore, guard: Guard) -> Router {
             &format!("{project}/settings"),
             get(get_settings).put(put_settings),
         )
+        .route(&format!("{project}/pause"), post(pause))
+        .route(&format!("{project}/resume"), post(resume))
         .route(&format!("{project}/tasks/{{id}}/move"), post(move_task))
         .route(&format!("{project}/tasks/{{id}}/tick"), post(tick))
         .route(&format!("{project}/tasks/{{id}}/release"), post(release))
@@ -1052,6 +1057,99 @@ fn settings_file(s: &dyn Store, p: &str) -> Result<PathBuf, ActionError> {
         .project_root(p)?
         .ok_or_else(|| ActionError::no_project(p))?;
     Ok(settings::file(std::path::Path::new(&root)))
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct PauseBody {
+    #[serde(default)]
+    pub by: Option<String>,
+}
+
+/// `POST /api/projects/{p}/pause` `{by?}`: writes the pause marker and sends `project.paused`
+/// (once: pausing a paused project changes nothing). Answers `{paused: {since, by}}`.
+pub async fn pause(
+    _: Authorized,
+    State(store): State<SharedStore>,
+    Path(p): Path<String>,
+    body: String,
+) -> Response {
+    let b: PauseBody = match parse_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let by = pause_by(b.by);
+    act(&store, move |s| -> Result<Value, ActionError> {
+        let root = project_root(s, &p)?;
+        let _one = PAUSE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (state, changed) =
+            crate::pause::pause(std::path::Path::new(&root), &by).map_err(|e| match e {
+                crate::pause::PauseError::NoGit => ActionError::BadInput(e.to_string()),
+                crate::pause::PauseError::Other(e) => ActionError::Other(e),
+            })?;
+        if changed {
+            s.append_event(&pause_event(&p, EventKind::ProjectPaused, &state.by))?;
+        }
+        Ok(json!({ "paused": state }))
+    })
+    .await
+}
+
+/// `POST /api/projects/{p}/resume`: removes the marker and sends `project.resumed`. Idempotent.
+pub async fn resume(
+    _: Authorized,
+    State(store): State<SharedStore>,
+    Path(p): Path<String>,
+    body: String,
+) -> Response {
+    let b: PauseBody = match parse_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let by = pause_by(b.by);
+    act(&store, move |s| -> Result<Value, ActionError> {
+        let root = project_root(s, &p)?;
+        let _one = PAUSE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if crate::pause::resume(std::path::Path::new(&root))? {
+            s.append_event(&pause_event(&p, EventKind::ProjectResumed, &by))?;
+        }
+        Ok(json!({ "paused": null }))
+    })
+    .await
+}
+
+/// Holds a pause or resume and its event together, so concurrent calls send events in the
+/// order the marker changed.
+static PAUSE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Who paused or resumed: up to 40 of `[A-Za-z0-9 ._-]`, `dashboard` when empty.
+fn pause_by(by: Option<String>) -> String {
+    by.map(|s| {
+        s.chars()
+            .filter(|c| c.is_ascii_alphanumeric() || "-_ .".contains(*c))
+            .take(40)
+            .collect::<String>()
+    })
+    .filter(|s| !s.trim().is_empty())
+    .unwrap_or_else(|| "dashboard".into())
+}
+
+fn project_root(s: &dyn Store, p: &str) -> Result<String, ActionError> {
+    s.project_root(p)?.ok_or_else(|| ActionError::no_project(p))
+}
+
+fn pause_event(project: &str, kind: EventKind, by: &str) -> Event {
+    Event {
+        id: None,
+        ts: crate::store::time::now(),
+        project: project.to_string(),
+        kind,
+        task: None,
+        agent: Some(YOU.into()),
+        level: None,
+        session: None,
+        branch: None,
+        data: json!({ "by": by }),
+    }
 }
 
 /// `GET /api/projects/{p}/settings`: `{toml, values, etag}` of the main checkout's `hive.toml`.

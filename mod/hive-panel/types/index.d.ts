@@ -86,6 +86,8 @@ export type ProjectState = {
   tasks: TaskView[]
   needs_you: NeedsYouItem[]
   open_questions: HiveQuestion[]
+  /** Set while the project is paused (T14): the stop gates skip, build and organise start nothing. */
+  paused?: { since: string; by: string } | null
   /** Actions waiting for a session to take them (T17); absent from an older hived. */
   deliveries?: Delivery[]
 }

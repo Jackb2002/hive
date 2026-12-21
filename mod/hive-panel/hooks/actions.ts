@@ -3,7 +3,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
 
 import type { HiveEvent } from '../types'
-import { answer, approve, getEvents, move, release, tick } from './api'
+import { answer, approve, getEvents, move, pause, release, resume, tick } from './api'
 import type { Answer } from './api'
 import { refreshSnapshot } from './live'
 import { BOARD_VIEW, EMPTY_LIVE, NO_DRAFTS, NO_PENDING } from './values'
@@ -21,6 +21,9 @@ export type Action =
   | { kind: 'approve'; task: string; note?: string }
   | { kind: 'send-back'; task: string; reason?: string }
   | { kind: 'release'; task: string }
+  /** The project's pause switch (T14): no task. */
+  | { kind: 'pause' }
+  | { kind: 'resume' }
 
 /** The key an action's busy flag and result line are kept under. */
 export function actionKey(a: Action): string {
@@ -29,6 +32,9 @@ export function actionKey(a: Action): string {
       return `tick:${a.task}:${a.item}`
     case 'answer':
       return `answer:${a.question}`
+    case 'pause':
+    case 'resume':
+      return a.kind
     default:
       return `${a.kind}:${a.task}`
   }
@@ -47,6 +53,10 @@ export function send($: EngineInterface, project: string, a: Action): Promise<An
       return move($, project, a.task, 'building', a.reason || undefined)
     case 'release':
       return release($, project, a.task)
+    case 'pause':
+      return pause($, project)
+    case 'resume':
+      return resume($, project)
   }
 }
 
@@ -63,6 +73,10 @@ export function doneLine(a: Action): string {
       return `${a.task} sent back to building`
     case 'release':
       return `${a.task} released`
+    case 'pause':
+      return 'Paused: the stop gates skip, build and organise start nothing'
+    case 'resume':
+      return 'Resumed: checks are back on'
   }
 }
 

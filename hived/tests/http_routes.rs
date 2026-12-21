@@ -321,6 +321,7 @@ fn sample() -> FakeStore {
     let t10 = view(task("T10", "menu bar weather", Backlog, &[], &[]), 20000);
 
     let kiln = ProjectState {
+        paused: None,
         name: "kiln".into(),
         root: "/Users/me/Projects/kiln".into(),
         tasks: vec![view(t1, 86000), t2, t3, t4, t5, t6, t7, t8, t9, t10],
@@ -361,6 +362,7 @@ fn sample() -> FakeStore {
         events: vec![],
     };
     let hive = ProjectState {
+        paused: None,
         name: "hive".into(),
         root: "/Users/me/Projects/hive".into(),
         tasks: vec![view(

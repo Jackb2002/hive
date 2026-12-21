@@ -8,6 +8,7 @@
 # - the implementer subagent (SubagentStop with agent_type *implementer): this is the agent doing the work;
 # - the main session (Stop), unless background subagents are still running, since their files may be half-written.
 # Other subagents (reviewer, tester, explorers) are not gated: the tester's failing tests can be the point.
+# While the project is paused (docs/components/hooks.md#pause) nobody is gated.
 source "$(dirname "$0")/lib.sh"
 source "$(dirname "$0")/events.sh"
 input="$(cat)"
@@ -40,6 +41,12 @@ allow() {
   fi
   exit 0
 }
+
+# Paused (/hive:pause, or the Pause button): no checks, every stop goes through.
+if hive_paused; then
+  echo "hive gate: paused (/hive:resume to turn checks back on); skipping on_stop." >&2
+  allow
+fi
 
 # gate_event <pass|fail> <attempt>: one gate.run event.
 gate_event() {

@@ -434,6 +434,7 @@ function showStale(on) {
   main.hidden = on;
   if (on) main.dataset.stale = "1";
   else delete main.dataset.stale;
+  renderPauseCtl();   // its button is off while the paused state may be out of date
   if (on) {
     $("drawer").hidden = true;
     $("scrim").hidden = true;
@@ -541,6 +542,7 @@ function kindClass(e) {
 
 function redraw() {
   keepFocus(() => {
+    renderPauseCtl();
     if (S.mode === "project" && $("board")) { renderNeeds(); renderBoard(); }
     renderDrawer();
   });
@@ -778,6 +780,27 @@ function tickBox(where, t, c, i) {
 
 // ---------- header ----------
 
+/** The pause switch (T14): a "Paused" badge while paused, and the Pause / Resume button. */
+function renderPauseCtl() {
+  const box = $("pausectl");
+  if (!box || !S.state) return;
+  const p = S.state.paused;
+  const key = "pause";
+  const busy = !!S.ui.busy[key];
+  const m = S.ui.msg[key];
+  box.replaceChildren(...[
+    p ? h("span", { class: "badge warn", title: `Paused by ${p.by}: gates skip on_stop, build and organise start nothing` },
+      `Paused${p.since ? ` since ${p.since.replace("T", " ").replace(/:\d\dZ$/, "Z")}` : ""}`) : null,
+    h("button", {
+      class: "btn", type: "button", "data-fk": "pause:btn", disabled: busy || isStale(),
+      title: p ? "Turn the stop gates back on" : "Skip the stop gates, and start no builds, until resumed",
+      onclick: () => act(key, p ? "Resumed" : "Paused", "POST",
+        `/api/projects/${enc(S.name)}/${p ? "resume" : "pause"}`, { by: "dashboard" }),
+    }, busy ? "Sending…" : p ? "Resume" : "Pause"),
+    m && !m.ok ? h("span", { class: "act-msg bad", role: "alert" }, m.text) : null,
+  ].filter(Boolean));
+}
+
 function renderHeader() {
   const crumb = $("crumb");
   crumb.replaceChildren();
@@ -806,12 +829,15 @@ function renderHeader() {
   if (settings || !S.state) return;
   const agents = S.state.agents.length;
   const needs = S.state.needs_you.length;
+  if (S.state.paused) document.title = `⏸ ${document.title}`;
   sum.append(
+    h("span", { id: "pausectl", class: "pausectl", style: "display:inline-flex;gap:8px;align-items:center;margin-right:12px" }),
     h("b", null, String(agents)), ` ${agents === 1 ? "agent" : "agents"} active · `,
     needs
       ? h("span", { class: "needs-count" }, h("b", { class: "needs-count" }, String(needs)), ` need${needs === 1 ? "s" : ""} you`)
       : "nothing needs you",
   );
+  renderPauseCtl();
 }
 
 // ---------- projects view ----------
