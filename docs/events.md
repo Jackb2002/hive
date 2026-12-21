@@ -24,19 +24,23 @@ Every change in a project is an event: one JSON object per line. The dashboard i
 | `session.start` / `session.end` | Hooks | `{source, model}` / `{reason}`, as Claude Code gives them (`source` is startup, resume, clear or compact) |
 | `agent.start` / `agent.stop` | Hooks, skills | `{role, model, id}`: `id` pairs a start with its stop when agents run in parallel. `agent.stop` is only sent when the stop is allowed, not when the gate blocks it |
 | `task.claim` / `task.release` | hived (MCP) | |
-| `task.stage` | hived, skills | `{from, to, reason?}` |
+| `task.stage` | hived | `{from, to, reason?}` |
 | `merge.approved` | hived (v2) | `{note?}`: you approved the task's merge |
 | `settings.changed` | hived (v2) | `{keys}` |
 | `action.delivered` | hived (v2) | `{event, returned?}`: a session took the dashboard action `event` (or gave it back, `returned: true`); `session` names it |
 | `project.paused` / `project.resumed` | hived, `/hive:pause`, `/hive:resume` | `{by}`: the [pause switch](components/hooks.md#pause) was turned on or off |
 | `start.requested` | hived (T13) | `{}`: you dropped a ready `planned` card on Building; the organiser is asked to run `/hive:organise start`. Pending (a T17 action for the organiser) until the task is claimed |
 | `task.tick` | hived (v1.1) | `{item, text, done}`: a done-when item ticked or unticked |
+| `task.added` | hived (T24) | `{title}`: `add_task` (or the dashboard's New task) put a task on the board |
+| `task.edited` | hived (T24) | `{fields}`: the names of the fields `edit_task` changed; none is sent when nothing changed |
+| `task.removed` | hived (T24) | `{title}`: `remove_task` took the task off the board; its id is never given out again |
+| `rules.changed` | hived (T24) | `{count}`: `set_rules` replaced the board's rules (`count` of them). The only board event with no `task` |
 | `gate.run` | Gate hook | `{result: "pass"\|"fail", attempt, max, seconds}`: `attempt` counts from 1; a fail with `attempt` > `max` is the one where the gate gives up |
 | `review.finding` | `/hive:review` | `{severity, file, summary}` |
-| `question.open` / `question.answered` | `/hive:ask`, hived | `{id, text}` |
+| `question.open` / `question.answered` | hived (`ask`, `answer`) | `{id, text}` |
 | `needs-you` | Anything | `{reason}`: manual-check, merge, decision, answer, permission, gate-exhausted |
 | `tool.use` | Hooks (optional, noisy) | `{tool}` |
 
 ## Where events go
-- **Before hived exists:** appended to `.hive/events.jsonl` in the project by `scripts/events.sh` (needs `jq`, which macOS has at `/usr/bin/jq`). Skills send theirs (`task.stage`, `needs-you`, `question.open`, `review.finding`) through `scripts/event.sh <kind> [data] [task]`. `task` defaults to the board task whose `owner` is the current branch. Worktrees each have their own copy, which is the same problem the board has. Projects should gitignore it. A hook never fails because of an event: if one can't be written, it's skipped.
-- **With hived:** `scripts/events.sh` (so hooks and `event.sh` alike) POSTs each event to `http://127.0.0.1:$HIVE_PORT/events` (`HIVE_PORT` defaults to 7473); if hived isn't running, fails or answers anything but 2xx, the event goes to the file as above and hived imports it later. An event hived accepts too slowly (over 1 s) can end up in both.
+- **Board events** (`task.*`, `rules.changed`, `question.*`, and the `needs-you` a move sends) are written by hived itself, in the same transaction as the change, when a tool or a dashboard route makes it. Skills never send them.
+- **Hook and skill events** (`session.*`, `agent.*`, `gate.run`, `needs-you` from the gate, `review.finding`) go through `scripts/events.sh` (hooks) and `scripts/event.sh <kind> [data] [task]` (skills), which POST each one to `http://127.0.0.1:$HIVE_PORT/events` (`HIVE_PORT` defaults to 7473). Neither reads the board: an event with a `branch` and no `task` gets the task whose open claim is on that branch, filled in by hived. If hived isn't running, fails or answers anything but 2xx, the event is appended to `.hive/events.jsonl` in the project (needs `jq`, which macOS has at `/usr/bin/jq`) and hived imports it later. An event hived accepts too slowly (over 1 s) can end up in both. Worktrees each have their own copy of the file; projects should gitignore it. A hook never fails because of an event: if one can't be written, it's skipped.

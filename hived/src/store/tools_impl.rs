@@ -4,8 +4,8 @@ use super::*;
 use crate::event::{EventKind, NeedsYouReason};
 use crate::model::{Question, QuestionAbout, QuestionStatus};
 use crate::tools::{
-    AnswerInput, AskInput, ClaimTaskInput, HiveTools, ListTasksInput, MoveTaskInput, Roundup,
-    TaskIdInput, TickInput, ToolResult,
+    AddTaskInput, AnswerInput, AskInput, BoardRules, ClaimTaskInput, EditTaskInput, HiveTools,
+    ListTasksInput, MoveTaskInput, Roundup, SetRulesInput, TaskIdInput, TickInput, ToolResult,
 };
 use rusqlite::{Transaction, TransactionBehavior};
 use serde_json::{Value, json};
@@ -42,7 +42,7 @@ impl SqliteStore {
     }
 
     /// An event from this session, with the claim's agent, level and branch when there is one.
-    fn event(
+    pub(super) fn event(
         &self,
         project: &str,
         kind: EventKind,
@@ -72,7 +72,7 @@ impl SqliteStore {
         e
     }
 
-    fn send(&self, tx: &Connection, e: Event) -> ToolResult<()> {
+    pub(super) fn send(&self, tx: &Connection, e: Event) -> ToolResult<()> {
         insert_event(tx, &e).map(|_| ()).map_err(storage)
     }
 
@@ -191,7 +191,7 @@ impl SqliteStore {
         Ok(())
     }
 
-    fn view(&self, tx: &Connection, project: &str, id: &str) -> ToolResult<TaskView> {
+    pub(super) fn view(&self, tx: &Connection, project: &str, id: &str) -> ToolResult<TaskView> {
         task_view(tx, project, id)
             .map_err(storage)?
             .ok_or_else(|| ToolError::UnknownTask(id.to_string()))
@@ -574,6 +574,26 @@ impl HiveTools for SqliteStore {
                 next_step,
             })
         })
+    }
+
+    fn add_task(&self, input: AddTaskInput) -> ToolResult<TaskView> {
+        self.write(|tx, project| self.add_task_in(tx, project, input))
+    }
+
+    fn edit_task(&self, input: EditTaskInput) -> ToolResult<TaskView> {
+        self.write(|tx, project| self.edit_task_in(tx, project, input))
+    }
+
+    fn remove_task(&self, input: TaskIdInput) -> ToolResult<TaskView> {
+        self.write(|tx, project| self.remove_task_in(tx, project, input))
+    }
+
+    fn get_rules(&self) -> ToolResult<BoardRules> {
+        self.read(super::board_edit::load_rules)
+    }
+
+    fn set_rules(&self, input: SetRulesInput) -> ToolResult<BoardRules> {
+        self.write(|tx, project| self.set_rules_in(tx, project, input))
     }
 }
 

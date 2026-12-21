@@ -62,6 +62,8 @@ type Call = { method: string; url: string; token: string; body: unknown }
 /** A fake hived on 7473 and the rest of the world the loop reads. */
 function world(on: On, o: { root?: string; down?: boolean; tokens?: string[]; skills?: boolean } = {}) {
   const calls: Call[] = []
+  /** Every file the mod read: the board lives only in hived, so never `.hive/board.md`. */
+  const reads: string[] = []
   const toasts: string[] = []
   const prompts: string[] = []
   const tokens = [...(o.tokens ?? ['tok1'])]
@@ -80,11 +82,13 @@ function world(on: On, o: { root?: string; down?: boolean; tokens?: string[]; sk
     throw new Error('no app session tools here')
   })
   on('fs.read', (_, e) => {
+    reads.push(e.path)
     if (e.path === '/Users/me/.hive/token') {
       const t = tokens[Math.min(tokenReads, tokens.length - 1)]
       tokenReads++
       return { value: t }
     }
+    // A stale board file is still there: the pane must not show it.
     if (e.path.endsWith('/.hive/board.md')) return { value: BOARD }
     throw new Error(`ENOENT ${e.path}`)
   })
@@ -145,7 +149,7 @@ function world(on: On, o: { root?: string; down?: boolean; tokens?: string[]; sk
     return { value: { status: 404, ok: false, headers: {}, text: '{"error":"no route"}' } }
   })
 
-  return { calls, toasts, prompts, clock, tokenReads: () => tokenReads }
+  return { calls, reads, toasts, prompts, clock, tokenReads: () => tokenReads }
 }
 
 const PANE = {
@@ -249,16 +253,27 @@ test('a 401 reads the token file again and retries once', async ($, on) => {
   expect(w.tokenReads()).toBe(2)
 })
 
-test('with hived down the pane shows board.md, read-only', async ($, on) => {
+test('with hived down the pane says so and how to start it, with no board', async ($, on) => {
   const w = world(on, { down: true })
   await start($, w)
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    expect((await ui.find({ type: 'Text', text: /read-only/ }))?.text).toBe('hived not running · showing board.md, read-only')
-    expect((await ui.find({ type: 'Text', text: /T2 Menu-bar host/ }))?.text).toBe('T2 Menu-bar host · t2-host')
+    expect((await ui.find({ type: 'Text', text: /^hived not running/ }))?.text).toBe('hived not running')
+    expect((await ui.find({ type: 'Text', text: /run `hived` in a terminal/ }))?.text).toMatch(/hive plugin on/)
+    expect(await ui.find({ type: 'Text', text: /Menu-bar host|read-only|board\.md/ })).toBeUndefined()
     expect(await ui.find({ type: 'Button' })).toBeUndefined()
     await ui.unmount()
   }
+  expect(w.reads.filter(p => p.endsWith('/.hive/board.md') || p.endsWith('/.hive/questions.md'))).toEqual([])
+})
+
+test('live, the pane never reads the board files either', async ($, on) => {
+  const w = world(on)
+  await start($, w)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ type: 'Text', text: /^Building/ }))?.text).toBe('Building · 1')
+  await ui.unmount()
+  expect(w.reads.filter(p => p.endsWith('/.hive/board.md') || p.endsWith('/.hive/questions.md'))).toEqual([])
 })
 
 test('the band shows in the organiser session only', async ($, on) => {

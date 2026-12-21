@@ -57,8 +57,7 @@ impl Fixture {
         let s = f.store();
         s.register_project("kiln", &f.root.to_string_lossy(), "")
             .unwrap();
-        s.sync_board("kiln", &f.root.join(".hive/board.md"))
-            .unwrap();
+        s.import_board_once("kiln", &f.root).unwrap();
         f
     }
 

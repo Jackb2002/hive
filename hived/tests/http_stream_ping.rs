@@ -16,6 +16,7 @@ impl Store for QuietStore {
     }
     fn project(&self, name: &str) -> anyhow::Result<Option<ProjectState>> {
         Ok((name == "quiet").then(|| ProjectState {
+            rules: Default::default(),
             paused: None,
             name: name.into(),
             root: "/tmp/quiet".into(),

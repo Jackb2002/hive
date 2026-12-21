@@ -5,7 +5,7 @@
 //! One `hived --mcp` process serves one project: the one whose `hive.toml` is in its working
 //! directory (a worktree counts), identified by `project.name`. So no tool takes a project.
 
-use crate::model::{Level, Question, QuestionAbout, Stage, Task};
+use crate::model::{Level, Question, QuestionAbout, Role, Stage, Task};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -69,6 +69,74 @@ pub struct AnswerInput {
     /// Question id, `Q3`.
     pub id: String,
     pub text: String,
+}
+
+/// `add_task` (T24): a new task. hived gives it the next id, `T<n>`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AddTaskInput {
+    pub title: String,
+    #[serde(default)]
+    pub spec: String,
+    #[serde(default)]
+    pub files: Vec<String>,
+    /// One line each; `Manual check: …` marks a manual item.
+    #[serde(default)]
+    pub done_when: Vec<String>,
+    #[serde(default)]
+    pub depends: Vec<String>,
+    #[serde(default)]
+    pub role: Option<Role>,
+    /// `backlog`, `spec` or `planned` (the default).
+    #[serde(default)]
+    pub stage: Option<Stage>,
+}
+
+/// `edit_task` (T24): only the fields given change.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EditTaskInput {
+    pub id: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub spec: Option<String>,
+    #[serde(default)]
+    pub files: Option<Vec<String>>,
+    /// Replaces the list; an item whose text matches an old one keeps its tick.
+    #[serde(default)]
+    pub done_when: Option<Vec<String>>,
+    #[serde(default)]
+    pub depends: Option<Vec<String>>,
+    /// `Some(None)` (JSON `null`) clears the role, back to the default developer.
+    #[serde(default, deserialize_with = "double_option")]
+    pub role: Option<Option<Role>>,
+}
+
+/// For a field where absent (`None`), `null` (`Some(None)`) and a value differ.
+pub fn double_option<'de, T, D>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
+}
+
+/// `set_rules` (T24).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SetRulesInput {
+    /// One line each; blank ones are dropped.
+    pub rules: Vec<String>,
+    /// Replaces the intro when given.
+    #[serde(default)]
+    pub intro: Option<String>,
+}
+
+/// The project's board rules (T24): rules every task follows, and free text above them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardRules {
+    #[serde(default)]
+    pub intro: String,
+    #[serde(default)]
+    pub rules: Vec<String>,
 }
 
 /// Who holds a task.
@@ -139,6 +207,10 @@ pub enum ToolError {
     NotClaimed { id: String },
     #[error("can't move {id} from `{from}` to `{to}` (see docs/hived-contract.md#stage-moves)")]
     BadMove { id: String, from: Stage, to: Stage },
+    #[error("{0}")]
+    BadTask(String),
+    #[error("can't remove {id}: {why}")]
+    CantRemove { id: String, why: String },
     #[error("question {0} is already answered")]
     AlreadyAnswered(String),
     #[error("no hive project here: no hive.toml in the working directory or its parents")]
@@ -202,6 +274,23 @@ pub trait HiveTools {
 
     /// `roundup()`: the status part of `/hive:roundup`, always current.
     fn roundup(&self) -> ToolResult<Roundup>;
+
+    /// `add_task(...)`: adds a task with the next id. Errors: `BadTask`. Sends `task.added`.
+    fn add_task(&self, input: AddTaskInput) -> ToolResult<TaskView>;
+
+    /// `edit_task(id, ...)`: changes the fields given; never the stage, claim or other ticks.
+    /// Errors: `UnknownTask`, `BadTask`. Sends `task.edited` when something changed.
+    fn edit_task(&self, input: EditTaskInput) -> ToolResult<TaskView>;
+
+    /// `remove_task(id)`: deletes an unclaimed task nothing depends on, in `backlog`, `spec`,
+    /// `planned`, `blocked` or `done`. Errors: `UnknownTask`, `CantRemove`. Sends `task.removed`.
+    fn remove_task(&self, input: TaskIdInput) -> ToolResult<TaskView>;
+
+    /// `get_rules()`: the board's intro and rules.
+    fn get_rules(&self) -> ToolResult<BoardRules>;
+
+    /// `set_rules(rules, intro?)`: replaces them. Sends `rules.changed`.
+    fn set_rules(&self, input: SetRulesInput) -> ToolResult<BoardRules>;
 }
 
 #[cfg(test)]

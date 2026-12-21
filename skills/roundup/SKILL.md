@@ -4,10 +4,10 @@ description: Generate ROUNDUP.md, a short summary of where the project stands, h
 ---
 Format and sources: `${CLAUDE_PLUGIN_ROOT}/docs/components/roundup.md`. Follow its section list exactly.
 
-First check whether hived is available, as `${CLAUDE_PLUGIN_ROOT}/docs/components/skills.md#hived-or-the-files` says, by calling `roundup`.
+First check hive's tools, as `${CLAUDE_PLUGIN_ROOT}/docs/components/skills.md#hive-needs-hived` says, by calling `roundup`; without them, say `hive needs hived` in one line and stop.
 
 1. Read `hive.toml` for `project.spec`; if there's no `hive.toml`, use `PLAN.md` or `README.md`. Read the master doc and the docs it links (skim; don't read code unless a doc is unclear).
-2. Tasks and questions: with hived, `roundup` gives the stage counts, ready tasks, open questions and a suggested next step, and `list_tasks` the tasks themselves; use them for **Status**, **Open questions** and **Next step**. Without hived, read `.hive/board.md` and `.hive/questions.md` if present. Then read the lessons log if the docs link one, `git log --oneline -20` and `git status --short`.
+2. Tasks and questions: `roundup` gives the stage counts, ready tasks, open questions and a suggested next step, and `list_tasks` the tasks themselves; use them for **Status**, **Open questions** and **Next step**. Then read the lessons log if the docs link one, `git log --oneline -20` and `git status --short`.
 3. Write `ROUNDUP.md` in the project root:
    - Every claim comes from a file (or hived's answer); link the doc it came from. Say "not tested yet" for anything the docs mark as untested.
    - Add gaps or contradictions you found between docs to **Open questions**, marked "found by roundup".

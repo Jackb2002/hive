@@ -7,20 +7,17 @@
 //! (`HIVE_DB` unset, or naming `~/.hive/hive.db`): `--mcp` there serves "no project" instead.
 //! Every process opens the same database: `~/.hive/hive.db`, or `$HIVE_DB` (a skipped scratch
 //! session opens none).
-//! Every process also keeps board files in step with the database every 2 s: `--mcp` its own
-//! project's, plain `hived` every registered project's (docs/v1.1-plan.md#board-sync).
+//! `hived export <project>`: prints the project's board as Markdown (docs/board-format.md).
+//! The board lives only in the database (T24). At start, a process imports a project's old
+//! `.hive/board.md` once and renames it (`--mcp` its own project's, plain `hived` every
+//! registered project's): docs/hived-contract.md#the-board-lives-in-hived-t24.
 
 use anyhow::{Context, Result, bail};
-use hived::http::Store as _;
-use hived::store::{SqliteStore, SyncReport};
+use hived::store::{BoardImport, SqliteStore};
 use hived::{db, http, mcp};
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
-
-/// How often each process syncs board files.
-const SYNC_EVERY: Duration = Duration::from_secs(2);
 
 /// How often an `hived --mcp` whose port was taken tries again, so the web server comes back
 /// when the session that ran it ends.
@@ -32,7 +29,13 @@ async fn main() -> Result<()> {
     match args.first().map(String::as_str) {
         None => serve_web().await,
         Some("--mcp") => serve_mcp().await,
-        Some(other) => bail!("unknown argument `{other}`. Usage: hived [--mcp]"),
+        Some("export") => match args.get(1) {
+            Some(project) if args.len() == 2 => export(project),
+            _ => bail!("usage: hived export <project>"),
+        },
+        Some(other) => {
+            bail!("unknown argument `{other}`. Usage: hived [--mcp | export <project>]")
+        }
     }
 }
 
@@ -46,11 +49,22 @@ fn port() -> Result<u16> {
     }
 }
 
+/// Prints the board; writes nothing.
+fn export(project: &str) -> Result<()> {
+    let path = db::default_path()?;
+    if !path.is_file() {
+        bail!("no database at {}", path.display());
+    }
+    let store = SqliteStore::open(&path)?;
+    print!("{}", store.export_markdown(project)?);
+    Ok(())
+}
+
 async fn serve_web() -> Result<()> {
     let path = db::default_path()?;
     let store = SqliteStore::open(&path)?;
     let port = port()?;
-    sync_in_background(SqliteStore::open(&path)?, "hived", None);
+    import_all_boards(&store);
     let listener = http::bind(port)
         .await
         .with_context(|| format!("binding 127.0.0.1:{port}"))?;
@@ -100,8 +114,7 @@ async fn serve_mcp() -> Result<()> {
     let store = SqliteStore::open(&path)?
         .with_project(&project.name)
         .with_env_session();
-    let board = board_file(&project.root);
-    let (store, syncer, name, board) = tokio::task::spawn_blocking(move || -> Result<_> {
+    let store = tokio::task::spawn_blocking(move || -> Result<_> {
         register(&store, &project)?;
         eprintln!(
             "hived --mcp: project `{}` at {}, database {}",
@@ -109,20 +122,17 @@ async fn serve_mcp() -> Result<()> {
             project.root.display(),
             path.display()
         );
-        // The first round runs before any tool does, so a new project's board is there.
-        let mut syncer = Syncer::new(SqliteStore::open(&path)?, "hived --mcp");
-        syncer.round(&project.name, &board);
-        Ok((store, syncer, project.name, board))
+        // Before any tool runs, so an old project's board is there.
+        import_board(&store, &project.name, &project.root, "hived --mcp");
+        Ok(store)
     })
     .await??;
-    sync_in_background(syncer.store, "hived --mcp", Some((name, board)));
     tokio::spawn(web_while_free(port()?));
     mcp::serve_stdio(store).await
 }
 
 /// Records the project (its main checkout and config) and brings in the events hooks wrote to
-/// `.hive/events.jsonl` while hived was down (events already stored are skipped). The board
-/// comes in through the sync.
+/// `.hive/events.jsonl` while hived was down (events already stored are skipped).
 fn register(store: &SqliteStore, project: &mcp::project::Project) -> Result<()> {
     let root = project.root.to_string_lossy();
     store.register_project(&project.name, &root, &project.config)?;
@@ -130,116 +140,58 @@ fn register(store: &SqliteStore, project: &mcp::project::Project) -> Result<()> 
     Ok(())
 }
 
-/// The board file of the project whose main checkout is `root`.
-fn board_file(root: &Path) -> PathBuf {
-    root.join(".hive").join("board.md")
-}
-
-/// Runs board sync rounds on their own thread for as long as the process lives: for `only`
-/// (a project and its board file), or else for every registered project.
-fn sync_in_background(store: SqliteStore, who: &'static str, only: Option<(String, PathBuf)>) {
-    std::thread::spawn(move || {
-        let mut syncer = Syncer::new(store, who);
-        // Stored roots may be a task worktree (v1 stored the session's folder): resolve each once.
-        let mut boards: HashMap<String, PathBuf> = HashMap::new();
-        loop {
-            std::thread::sleep(SYNC_EVERY);
-            let targets = match &only {
-                Some(t) => vec![t.clone()],
-                None => match syncer.store.projects() {
-                    Ok(ps) => ps
-                        .into_iter()
-                        .map(|p| {
-                            let board = boards.entry(p.root.clone()).or_insert_with(|| {
-                                board_file(&mcp::project::main_checkout(Path::new(&p.root)))
-                            });
-                            (p.name, board.clone())
-                        })
-                        .collect(),
-                    Err(e) => {
-                        syncer.once("", format!("{who}: can't list projects: {e:#}"));
-                        continue;
-                    }
-                },
-            };
-            for (name, board) in targets {
-                syncer.round(&name, &board);
+/// Imports every registered project's old `.hive/board.md` once (plain `hived`).
+fn import_all_boards(store: &SqliteStore) {
+    use hived::http::Store as _;
+    match store.projects() {
+        Ok(ps) => {
+            for p in ps {
+                // Stored roots may be a task worktree (v1 stored the session's folder).
+                let root = mcp::project::main_checkout(Path::new(&p.root));
+                import_board(store, &p.name, &root, "hived");
             }
         }
-    });
-}
-
-/// Runs sync rounds and reports them on stderr, saying each problem once until it changes.
-struct Syncer {
-    store: SqliteStore,
-    who: &'static str,
-    /// The last problem reported, per project.
-    said: HashMap<String, String>,
-}
-
-impl Syncer {
-    fn new(store: SqliteStore, who: &'static str) -> Self {
-        Syncer {
-            store,
-            who,
-            said: HashMap::new(),
-        }
+        Err(e) => eprintln!("hived: can't list projects: {e:#}"),
     }
+}
 
-    fn round(&mut self, project: &str, board: &Path) {
-        let who = self.who;
-        let file = board.display();
-        if let Some(branch) = board.parent().and_then(mcp::project::off_default_branch) {
-            return self.once(
-                project,
-                format!("{who}: not syncing {file}: the main checkout is on `{branch}`, not the default branch"),
-            );
-        }
-        let r = match self.store.sync_board(project, board) {
-            Ok(r) => r,
-            Err(e) => {
-                return self.once(project, format!("{who}: can't sync {file}: {e:#}"));
-            }
-        };
-        if let Some(e) = &r.error {
-            return self.once(
-                project,
-                format!("{who}: {file} skipped until it parses: {e}"),
-            );
-        }
-        self.said.remove(project);
-        let SyncReport {
-            imported,
+/// Imports `<root>/.hive/board.md` once, if there, and says what happened. A board that
+/// doesn't parse is reported and left alone; the tools still work.
+fn import_board(store: &SqliteStore, project: &str, root: &Path, who: &str) {
+    let file = root.join(".hive").join("board.md");
+    match store.import_board_once(project, root) {
+        Ok(None) => {}
+        Ok(Some(BoardImport {
             added,
-            updated,
-            missing,
-            written,
-            ..
-        } = r;
-        if imported {
-            eprintln!("{who}: imported {} tasks from {file}", added.len());
-        } else if !added.is_empty() {
-            eprintln!("{who}: added {} from {file}", added.join(", "));
-        }
-        if !updated.is_empty() {
-            eprintln!("{who}: updated {} from {file}", updated.join(", "));
-        }
-        if !missing.is_empty() {
+            kept,
+            skipped,
+            rules,
+            renamed_to,
+            rename_error,
+        })) => {
             eprintln!(
-                "{who}: {} not in {file}; kept (tasks are never deleted)",
-                missing.join(", ")
+                "{who}: imported {} once: {} tasks added, {} already in hived and kept as they are{}{}",
+                file.display(),
+                added.len(),
+                kept.len(),
+                if skipped.is_empty() {
+                    String::new()
+                } else {
+                    format!(", {} removed in hived and left out", skipped.join(", "))
+                },
+                if rules { ", rules taken" } else { "" }
             );
+            if let Some(to) = renamed_to {
+                eprintln!(
+                    "{who}: renamed it {}; hived holds the board now",
+                    to.display()
+                );
+            }
+            if let Some(e) = rename_error {
+                eprintln!("{who}: couldn't rename it ({e}); the import is done and won't repeat");
+            }
         }
-        if written {
-            eprintln!("{who}: wrote {file}");
-        }
-    }
-
-    fn once(&mut self, project: &str, message: String) {
-        if self.said.get(project) != Some(&message) {
-            eprintln!("{message}");
-            self.said.insert(project.to_string(), message);
-        }
+        Err(e) => eprintln!("{who}: not importing {}: {e:#}", file.display()),
     }
 }
 

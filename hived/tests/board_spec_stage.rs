@@ -46,10 +46,6 @@ impl Project {
     fn write(&self, text: &str) {
         std::fs::write(self.board(), text).unwrap();
     }
-
-    fn read(&self) -> String {
-        std::fs::read_to_string(self.board()).unwrap()
-    }
 }
 
 impl Drop for Project {
@@ -166,31 +162,35 @@ fn import_keeps_spec_stage_in_the_store() {
 }
 
 #[test]
-fn sync_from_file_imports_spec_tasks_at_spec() {
+fn one_time_import_brings_spec_tasks_in_at_spec() {
     let p = Project::new(BOARD);
     let s = p.store();
-    let r = s.sync_board("kiln", &p.board()).unwrap();
-    assert!(r.imported);
+    let r = s.import_board_once("kiln", &p.dir).unwrap().unwrap();
     assert_eq!(r.added, ["T1", "T2", "T3", "T4", "T5"]);
     assert_eq!(stage_of(&s, "T2"), Stage::Spec);
     assert_eq!(stage_of(&s, "T5"), Stage::Spec);
-    // hived writes the file back in its canonical form; spec must survive that rewrite.
-    let back = board::parse(&p.read()).unwrap();
+    // The export reads spec back the same way.
+    let back = board::parse(&s.export_markdown("kiln").unwrap()).unwrap();
     assert_eq!(back.tasks[1].stage, Stage::Spec);
     assert_eq!(back.tasks[4].stage, Stage::Spec);
     assert_eq!(back.tasks[2].stage, Stage::Planned);
+    assert!(!p.board().exists(), "the file is renamed once imported");
 }
 
 #[test]
-fn new_spec_task_added_to_a_synced_board_lands_at_spec() {
+fn new_spec_task_added_with_add_task_lands_at_spec() {
     let p = Project::new(BOARD);
     let s = p.store();
-    s.sync_board("kiln", &p.board()).unwrap();
-    p.write(&format!(
-        "{BOARD}\n## T6: Late plan\n- status: spec\n- files: crates/late/**\n"
-    ));
-    let r = s.sync_board("kiln", &p.board()).unwrap();
-    assert_eq!(r.added, ["T6"]);
+    s.import_board_once("kiln", &p.dir).unwrap();
+    let v = s
+        .add_task(hived::tools::AddTaskInput {
+            title: "Late plan".into(),
+            files: vec!["crates/late/**".into()],
+            stage: Some(Stage::Spec),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(v.task.id, "T6");
     assert_eq!(stage_of(&s, "T6"), Stage::Spec);
     assert!(!ids(&s.next_ready().unwrap()).contains(&"T6"));
 }
@@ -337,7 +337,7 @@ fn spec_task_can_be_blocked_and_returns_to_spec() {
 fn a_file_with_only_spec_tasks_yields_no_ready_work() {
     let p = Project::new("# Board: kiln\n\n## T1: Only a plan\n- status: spec\n- files: docs/**\n");
     let s = p.store();
-    s.sync_board("kiln", &p.board()).unwrap();
+    s.import_board_once("kiln", &p.dir).unwrap();
     assert!(s.next_ready().unwrap().is_empty());
     assert_eq!(stage_of(&s, "T1"), Stage::Spec);
 }

@@ -544,6 +544,10 @@ function summary(e) {
     case "session.start": return `session started${d.source ? ` (${d.source})` : ""}${d.model ? ` · ${d.model}` : ""}`;
     case "session.end": return `session ended${d.reason ? ` (${d.reason})` : ""}`;
     case "start.requested": return "asked the organiser to start it";
+    case "task.added": return `added: ${d.title || ""}`;
+    case "task.edited": return `edited ${(d.fields || []).map((f) => f.replace("_", "-")).join(", ")}`;
+    case "task.removed": return `removed: ${d.title || ""}`;
+    case "rules.changed": return `board rules changed (${plural(d.count ?? 0, "rule")})`;
     case "tool.use": return d.tool || "tool";
     default: return "";
   }
@@ -902,7 +906,12 @@ function renderProjects() {
 function buildProjectSkeleton() {
   $("main").replaceChildren(
     h("section", { id: "needs", class: "needs calm", "aria-label": "Needs you" }),
-    h("section", { "aria-label": "Board" }, h("h2", null, "Board"), h("div", { id: "board", class: "board" })),
+    h("section", { "aria-label": "Board" },
+      h("div", { class: "board-head" },
+        h("h2", null, "Board"),
+        h("button", { class: "btn", type: "button", id: "new-task", onclick: () => openTaskForm(null) }, "New task"),
+        h("button", { class: "btn quiet", type: "button", id: "edit-rules", onclick: openRulesForm }, "Rules")),
+      h("div", { id: "board", class: "board" })),
     h("div", { class: "lower" },
       h("section", { class: "panel", "aria-label": "Agents" }, h("h2", null, "Agents"), h("div", { id: "agents" })),
       h("section", { class: "panel", "aria-label": "Event log" },
@@ -1528,6 +1537,7 @@ function renderDrawer() {
     planAction("drawer", t),
     sendBackAction("drawer", t),
     releaseAction("drawer", t),
+    h("div", { class: "act" }, h("button", { class: "btn", type: "button", "data-fk": `drawer:${t.id}:edit`, onclick: () => openTaskForm(t) }, "Edit task")),
   ].filter(Boolean);
 
   const tl = S.timeline && S.timeline.task === t.id ? S.timeline : null;
@@ -1569,6 +1579,185 @@ function renderDrawer() {
           e.agent ? h("span", { class: "faint" }, ` — ${e.agent}`) : null)))
         : tl && tl.loading ? null : h("p", { class: "muted" }, "No events for this task yet.")),
   );
+}
+
+// ---------- editing the board (T24) ----------
+// The board lives only in hived: these forms use POST /api/projects/{p}/tasks,
+// PATCH and DELETE /api/projects/{p}/tasks/{id}, and GET/PUT /api/projects/{p}/rules
+// (docs/hived-contract.md#http). They sit in a <dialog>, outside the board and drawer, so
+// the live redraws never touch what the person is typing.
+
+const STARTING = ["planned", "backlog", "spec"];
+const REMOVABLE = new Set(["backlog", "spec", "planned", "blocked", "done"]);
+const linesOf = (text) => String(text || "").split("\n").map((x) => x.trim()).filter(Boolean);
+/** A comma list; commas inside {…} belong to a glob (`src/{a,b}.rs`), as hived reads it. */
+const listOf = (text) => {
+  const out = [];
+  let depth = 0, cur = "";
+  for (const c of String(text || "")) {
+    if (c === "{") depth++;
+    else if (c === "}") depth = Math.max(0, depth - 1);
+    else if (c === "," && depth === 0) { out.push(cur); cur = ""; continue; }
+    cur += c;
+  }
+  out.push(cur);
+  return out.map((x) => x.trim()).filter(Boolean);
+};
+const sameList = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+function boardDialog() {
+  let d = $("board-dialog");
+  if (!d) {
+    d = h("dialog", { id: "board-dialog", class: "board-dialog", "aria-labelledby": "board-dialog-title" });
+    document.body.append(d);
+  }
+  return d;
+}
+
+function closeBoardDialog() {
+  const d = $("board-dialog");
+  if (d && d.open) d.close();
+}
+
+/** A labelled field; `hint` under it. */
+function bdField(label, el, hint) {
+  return h("label", { class: "bd-field" }, h("span", { class: "bd-label" }, label), el, hint ? h("span", { class: "hint" }, hint) : null);
+}
+
+/** Runs one write from a dialog: disables its buttons, shows hived's error in `msg`. */
+async function dialogSend(d, msg, method, url, body, done) {
+  const buttons = [...d.querySelectorAll("button")];
+  buttons.forEach((b) => { b.disabled = true; });
+  msg.hidden = true;
+  try {
+    const v = await send(method, url, body);
+    closeBoardDialog();
+    toast(done(v));
+    scheduleRefresh();
+    return v;
+  } catch (e) {
+    msg.textContent = errText(e);
+    msg.hidden = false;
+    return null;
+  } finally {
+    buttons.forEach((b) => { b.disabled = false; });
+  }
+}
+
+/** New task (`t` null) or Edit task. */
+function openTaskForm(t) {
+  if (!S.name) return;
+  const d = boardDialog();
+  const edit = !!t;
+  const input = (name, value, attrs) => h("input", { type: "text", name, value: value || "", autocomplete: "off", ...attrs });
+  const title = input("title", t?.title, { required: true, placeholder: "Short imperative title" });
+  const spec = input("spec", t?.spec, { placeholder: "docs/spec.md#part" });
+  const files = input("files", (t?.files || []).join(", "), { placeholder: "src/thing/**, docs/thing.md" });
+  const depends = input("depends", (t?.depends || []).join(", "), { placeholder: "T1, T2" });
+  const role = h("select", { name: "role" },
+    h("option", { value: "" }, "Developer (default)"),
+    ROLES.filter(([k]) => k !== "developer").map(([k, label]) => h("option", { value: k, selected: t?.role === k }, label)),
+    h("option", { value: "developer", selected: t?.role === "developer" }, "Developer"));
+  const stage = edit ? null : h("select", { name: "stage" }, STARTING.map((x) => h("option", { value: x }, STAGE_LABEL[x] || x)));
+  const doneWhen = h("textarea", { name: "done_when", rows: 5, placeholder: "One item per line. Start one with “Manual check:” when a person must check it." });
+  doneWhen.value = (t?.done_when || []).map((c) => c.text).join("\n");
+  const msg = h("div", { class: "act-msg bad", role: "alert", hidden: true });
+  const path = `/api/projects/${enc(S.name)}/tasks`;
+
+  const save = (ev) => {
+    ev.preventDefault();
+    const body = {
+      title: title.value.trim(),
+      spec: spec.value.trim(),
+      files: listOf(files.value),
+      depends: listOf(depends.value),
+      done_when: linesOf(doneWhen.value),
+    };
+    if (!body.title) { msg.textContent = "A task needs a title."; msg.hidden = false; title.focus(); return; }
+    if (role.value) body.role = role.value;
+    if (!edit) {
+      body.stage = stage.value;
+      dialogSend(d, msg, "POST", path, body, (v) => `Added ${v.id}`).then((v) => { if (v) openTask(v.id); });
+      return;
+    }
+    // Only what changed: an unchanged field never overwrites a change made meanwhile.
+    const changed = {};
+    if (body.title !== t.title) changed.title = body.title;
+    if (body.spec !== t.spec) changed.spec = body.spec;
+    if (!sameList(body.files, t.files)) changed.files = body.files;
+    if (!sameList(body.depends, t.depends)) changed.depends = body.depends;
+    if (!sameList(body.done_when, t.done_when.map((c) => c.text))) changed.done_when = body.done_when;
+    // Back to "Developer (default)" sends null, which clears the role.
+    if (role.value !== (t.role || "")) changed.role = role.value || null;
+    if (!Object.keys(changed).length) { closeBoardDialog(); return; }
+    dialogSend(d, msg, "PATCH", `${path}/${enc(t.id)}`, changed, () => `Saved ${t.id}`);
+  };
+
+  let confirming = false;
+  const removable = edit && REMOVABLE.has(t.stage) && !t.claim;
+  const remove = edit ? h("button", {
+    class: "btn quiet danger", type: "button",
+    title: removable ? "Remove this task from the board" : "Only an unclaimed task in backlog, spec, planned, blocked or done can be removed",
+    disabled: !removable,
+    onclick: (ev) => {
+      if (!confirming) {
+        confirming = true;
+        ev.target.textContent = `Remove ${t.id}? Click again`;
+        return;
+      }
+      dialogSend(d, msg, "DELETE", `${path}/${enc(t.id)}`, null, () => `Removed ${t.id}`).then((v) => { if (v) closeDrawer(); });
+    },
+  }, "Remove task") : null;
+
+  put(d, h("form", { method: "dialog", class: "bd-form", onsubmit: save },
+    h("h2", { id: "board-dialog-title" }, edit ? `Edit ${t.id}` : "New task"),
+    bdField("Title", title),
+    bdField("Done when", doneWhen, edit ? "Ticks stay on items whose text you don't change." : null),
+    h("div", { class: "bd-row" },
+      bdField("Role", role),
+      stage ? bdField("Starts in", stage) : null),
+    bdField("Files", files, "Glob patterns, separated by commas."),
+    bdField("Depends on", depends, "Task ids, separated by commas."),
+    bdField("Spec", spec),
+    edit ? h("p", { class: "faint small" }, "Stage, claim and ticks don't change here: they move with the work.") : null,
+    msg,
+    h("div", { class: "act-row" },
+      h("button", { class: "btn primary", type: "submit" }, edit ? "Save" : "Add task"),
+      h("button", { class: "btn quiet", type: "button", onclick: closeBoardDialog }, "Cancel"),
+      h("span", { class: "spacer" }),
+      remove)));
+  d.showModal();
+  title.focus();
+}
+
+/** The board's intro and rules. */
+async function openRulesForm() {
+  if (!S.name) return;
+  const d = boardDialog();
+  let r = S.state?.rules;
+  try { r = await getJSON(`/api/projects/${enc(S.name)}/rules`); } catch (_) { /* use the snapshot */ }
+  r = r || { intro: "", rules: [] };
+  const intro = h("textarea", { name: "intro", rows: 3, placeholder: "What this project is, for anyone reading the board." });
+  intro.value = r.intro || "";
+  const rules = h("textarea", { name: "rules", rows: 8, placeholder: "One rule per line. Every task follows them." });
+  rules.value = (r.rules || []).join("\n");
+  const msg = h("div", { class: "act-msg bad", role: "alert", hidden: true });
+  const save = (ev) => {
+    ev.preventDefault();
+    dialogSend(d, msg, "PUT", `/api/projects/${enc(S.name)}/rules`,
+      { rules: linesOf(rules.value), intro: intro.value.trim() },
+      (v) => `Saved ${plural(v.rules.length, "rule")}`);
+  };
+  put(d, h("form", { method: "dialog", class: "bd-form", onsubmit: save },
+    h("h2", { id: "board-dialog-title" }, "Board rules"),
+    bdField("Rules", rules, "Each line is one rule. Agents get them with every task."),
+    bdField("Intro", intro),
+    msg,
+    h("div", { class: "act-row" },
+      h("button", { class: "btn primary", type: "submit" }, "Save rules"),
+      h("button", { class: "btn quiet", type: "button", onclick: closeBoardDialog }, "Cancel"))));
+  d.showModal();
+  rules.focus();
 }
 
 // ---------- settings ----------

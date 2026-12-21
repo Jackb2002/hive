@@ -163,7 +163,7 @@ pub fn parse(text: &str) -> Result<Board, BoardError> {
 }
 
 /// `T12: title` → (`T12`, `title`).
-fn task_heading(head: &str) -> Option<(&str, &str)> {
+pub(crate) fn task_heading(head: &str) -> Option<(&str, &str)> {
     let (id, title) = head.split_once(':')?;
     let digits = id.strip_prefix('T')?;
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
@@ -187,12 +187,28 @@ fn check_item(item: &str, n: usize) -> Result<CheckItem, BoardError> {
     Ok(CheckItem::new(text.trim(), done))
 }
 
-fn list(value: &str) -> Vec<String> {
+/// A comma list (`depends`, `files`). Commas inside `{…}` belong to a glob (`src/{a,b}.rs`)
+/// and don't split it.
+pub fn list(value: &str) -> Vec<String> {
     if value.is_empty() || value == "none" {
         return vec![];
     }
-    value
-        .split(',')
+    let mut out = vec![];
+    let mut depth = 0usize;
+    let mut start = 0;
+    for (i, c) in value.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                out.push(&value[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&value[start..]);
+    out.into_iter()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(String::from)
@@ -384,6 +400,13 @@ mod tests {
         assert!(b.tasks[0].depends.is_empty());
         assert_eq!(b.tasks[2].depends, ["T1", "T2"]);
         assert_eq!(b.tasks[0].manual_open(), 0);
+    }
+
+    #[test]
+    fn lists_keep_commas_inside_braces() {
+        assert_eq!(list("src/{a,b}.rs, docs/**"), ["src/{a,b}.rs", "docs/**"]);
+        assert_eq!(list("T1,T2"), ["T1", "T2"]);
+        assert_eq!(list("none"), Vec::<String>::new());
     }
 
     #[test]

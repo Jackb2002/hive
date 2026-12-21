@@ -7,9 +7,10 @@
 //! `Stage::ALL` / `Level::ALL`, so their names can't drift either; `QuestionAbout`'s is checked
 //! against serde by a test.
 
-use crate::model::{Level, QuestionAbout, Stage};
+use crate::model::{Level, QuestionAbout, Role, Stage};
 use crate::tools::{
-    AnswerInput, AskInput, ClaimTaskInput, ListTasksInput, MoveTaskInput, TaskIdInput, TickInput,
+    AddTaskInput, AnswerInput, AskInput, ClaimTaskInput, EditTaskInput, ListTasksInput,
+    MoveTaskInput, SetRulesInput, TaskIdInput, TickInput,
 };
 use rmcp::schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::Deserialize;
@@ -41,6 +42,21 @@ impl JsonSchema for Level {
             "type": "string",
             "enum": names,
             "description": "Agent level (docs/components/agents.md)",
+        })
+    }
+}
+
+impl JsonSchema for Role {
+    fn schema_name() -> Cow<'static, str> {
+        "Role".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        let names: Vec<&str> = Role::ALL.iter().map(|r| r.as_str()).collect();
+        json_schema!({
+            "type": "string",
+            "enum": names,
+            "description": "Who does the task (docs/roles.md); none means developer",
         })
     }
 }
@@ -200,6 +216,99 @@ impl From<AnswerParams> for AnswerInput {
         AnswerInput {
             id: p.id,
             text: p.text,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct AddTaskParams {
+    /// Short imperative title, one line.
+    pub title: String,
+    /// Link to the doc section describing the work (`docs/x.md#part`).
+    #[serde(default)]
+    pub spec: String,
+    /// Glob patterns of the files the task may change.
+    #[serde(default)]
+    pub files: Vec<String>,
+    /// Checklist items, one line each; start one with `Manual check:` when a person must check it.
+    #[serde(default)]
+    pub done_when: Vec<String>,
+    /// Ids of tasks that must be done first (they must exist).
+    #[serde(default)]
+    pub depends: Vec<String>,
+    /// Who does it; omit for the Developer.
+    #[serde(default)]
+    pub role: Option<Role>,
+    /// `backlog`, `spec` or `planned` (the default).
+    #[serde(default)]
+    pub stage: Option<Stage>,
+}
+
+impl From<AddTaskParams> for AddTaskInput {
+    fn from(p: AddTaskParams) -> Self {
+        AddTaskInput {
+            title: p.title,
+            spec: p.spec,
+            files: p.files,
+            done_when: p.done_when,
+            depends: p.depends,
+            role: p.role,
+            stage: p.stage,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct EditTaskParams {
+    /// Task id, `T3`.
+    pub id: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub spec: Option<String>,
+    #[serde(default)]
+    pub files: Option<Vec<String>>,
+    /// The whole new list; an item with the same text as an old one keeps its tick.
+    #[serde(default)]
+    pub done_when: Option<Vec<String>>,
+    #[serde(default)]
+    pub depends: Option<Vec<String>>,
+    /// A role to set; `null` clears it (back to the default developer).
+    #[serde(default, deserialize_with = "crate::tools::double_option")]
+    pub role: Option<Option<Role>>,
+}
+
+impl From<EditTaskParams> for EditTaskInput {
+    fn from(p: EditTaskParams) -> Self {
+        EditTaskInput {
+            id: p.id,
+            title: p.title,
+            spec: p.spec,
+            files: p.files,
+            done_when: p.done_when,
+            depends: p.depends,
+            role: p.role,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct SetRulesParams {
+    /// The board's rules, one line each; replaces the old list.
+    pub rules: Vec<String>,
+    /// Free text shown above the rules; omit to keep it.
+    #[serde(default)]
+    pub intro: Option<String>,
+}
+
+impl From<SetRulesParams> for SetRulesInput {
+    fn from(p: SetRulesParams) -> Self {
+        SetRulesInput {
+            rules: p.rules,
+            intro: p.intro,
         }
     }
 }

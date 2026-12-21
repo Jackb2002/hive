@@ -16,14 +16,14 @@
 use crate::event::{Event, EventKind, NeedsYouReason};
 use crate::model::{Level, Question, Stage};
 use crate::settings::{self, Settings, SettingsError};
-use crate::tools::{TaskView, ToolError};
+use crate::tools::{AddTaskInput, BoardRules, EditTaskInput, SetRulesInput, TaskView, ToolError};
 use axum::extract::{FromRef, FromRequestParts, Path, Query, Request, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -62,6 +62,9 @@ pub struct ProjectState {
     pub paused: Option<crate::pause::Paused>,
     /// Board order.
     pub tasks: Vec<TaskView>,
+    /// The board's intro and rules (T24).
+    #[serde(default)]
+    pub rules: BoardRules,
     /// Running agents (not stopped).
     pub agents: Vec<AgentView>,
     /// Oldest first.
@@ -161,10 +164,12 @@ impl From<ToolError> for ActionError {
             ToolError::UnknownItem { .. }
             | ToolError::BadMove { .. }
             | ToolError::NotReady { .. }
-            | ToolError::FilesOverlap { .. } => ActionError::BadInput(text),
+            | ToolError::FilesOverlap { .. }
+            | ToolError::BadTask(_) => ActionError::BadInput(text),
             ToolError::AlreadyClaimed { .. }
             | ToolError::AlreadyAnswered(_)
-            | ToolError::NotClaimed { .. } => ActionError::Conflict(text),
+            | ToolError::NotClaimed { .. }
+            | ToolError::CantRemove { .. } => ActionError::Conflict(text),
             ToolError::Storage(_) => ActionError::Other(anyhow::anyhow!(text)),
         }
     }
@@ -327,6 +332,39 @@ pub trait Store: Send + Sync + 'static {
         Err(read_only())
     }
 
+    /// The board's intro and rules (T24); `None` for an unknown project.
+    fn rules(&self, project: &str) -> anyhow::Result<Option<BoardRules>> {
+        Ok(self.project(project)?.map(|p| p.rules))
+    }
+
+    /// `add_task` as you (T24).
+    fn act_add_task(&self, project: &str, input: AddTaskInput) -> Result<TaskView, ActionError> {
+        let _ = (project, input);
+        Err(read_only())
+    }
+
+    /// `edit_task` as you (T24).
+    fn act_edit_task(&self, project: &str, input: EditTaskInput) -> Result<TaskView, ActionError> {
+        let _ = (project, input);
+        Err(read_only())
+    }
+
+    /// `remove_task` as you (T24).
+    fn act_remove_task(&self, project: &str, id: &str) -> Result<TaskView, ActionError> {
+        let _ = (project, id);
+        Err(read_only())
+    }
+
+    /// `set_rules` as you (T24).
+    fn act_set_rules(
+        &self,
+        project: &str,
+        input: SetRulesInput,
+    ) -> Result<BoardRules, ActionError> {
+        let _ = (project, input);
+        Err(read_only())
+    }
+
     /// The actions waiting for a session to take them, oldest first; `None` for an unknown
     /// project. A store without delivery has none.
     fn deliveries(&self, project: &str) -> anyhow::Result<Option<Vec<Delivery>>> {
@@ -433,6 +471,12 @@ pub fn router(store: SharedStore, guard: Guard) -> Router {
         )
         .route(&format!("{project}/pause"), post(pause))
         .route(&format!("{project}/resume"), post(resume))
+        .route(&format!("{project}/rules"), get(get_rules).put(put_rules))
+        .route(&format!("{project}/tasks"), post(add_task))
+        .route(
+            &format!("{project}/tasks/{{id}}"),
+            patch(edit_task).delete(remove_task),
+        )
         .route(&format!("{project}/tasks/{{id}}/move"), post(move_task))
         .route(&format!("{project}/tasks/{{id}}/tick"), post(tick))
         .route(&format!("{project}/tasks/{{id}}/release"), post(release))
@@ -853,6 +897,94 @@ where
 fn parse_body<T: DeserializeOwned>(body: &str) -> Result<T, Response> {
     let body = if body.trim().is_empty() { "{}" } else { body };
     serde_json::from_str(body).map_err(|e| error(StatusCode::BAD_REQUEST, e.to_string()))
+}
+
+/// `PATCH /api/projects/{p}/tasks/{id}`: `edit_task`'s fields without the id.
+#[derive(Debug, Deserialize)]
+pub struct EditBody {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub spec: Option<String>,
+    #[serde(default)]
+    pub files: Option<Vec<String>>,
+    #[serde(default)]
+    pub done_when: Option<Vec<String>>,
+    #[serde(default)]
+    pub depends: Option<Vec<String>>,
+    /// `null` clears the role.
+    #[serde(default, deserialize_with = "crate::tools::double_option")]
+    pub role: Option<Option<crate::model::Role>>,
+}
+
+/// `GET /api/projects/{p}/rules`: the board's intro and rules.
+pub async fn get_rules(State(store): State<SharedStore>, Path(p): Path<String>) -> Response {
+    let name = p.clone();
+    match blocking(&store, move |s| s.rules(&p)).await {
+        Ok(Some(r)) => Json(r).into_response(),
+        Ok(None) => error(StatusCode::NOT_FOUND, format!("no project {name}")),
+        Err(e) => internal(e),
+    }
+}
+
+/// `PUT /api/projects/{p}/rules` `{rules, intro?}`: `set_rules` as you.
+pub async fn put_rules(
+    _: Authorized,
+    State(store): State<SharedStore>,
+    Path(p): Path<String>,
+    body: String,
+) -> Response {
+    let b: SetRulesInput = match parse_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    act(&store, move |s| s.act_set_rules(&p, b)).await
+}
+
+/// `POST /api/projects/{p}/tasks` (body as `add_task`): the new task.
+pub async fn add_task(
+    _: Authorized,
+    State(store): State<SharedStore>,
+    Path(p): Path<String>,
+    body: String,
+) -> Response {
+    let b: AddTaskInput = match parse_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    act(&store, move |s| s.act_add_task(&p, b)).await
+}
+
+/// `PATCH /api/projects/{p}/tasks/{id}` (body as `edit_task`, no id): the changed task.
+pub async fn edit_task(
+    _: Authorized,
+    State(store): State<SharedStore>,
+    Path((p, id)): Path<(String, String)>,
+    body: String,
+) -> Response {
+    let b: EditBody = match parse_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let input = EditTaskInput {
+        id,
+        title: b.title,
+        spec: b.spec,
+        files: b.files,
+        done_when: b.done_when,
+        depends: b.depends,
+        role: b.role,
+    };
+    act(&store, move |s| s.act_edit_task(&p, input)).await
+}
+
+/// `DELETE /api/projects/{p}/tasks/{id}`: the task as it was.
+pub async fn remove_task(
+    _: Authorized,
+    State(store): State<SharedStore>,
+    Path((p, id)): Path<(String, String)>,
+) -> Response {
+    act(&store, move |s| s.act_remove_task(&p, &id)).await
 }
 
 #[derive(Debug, Deserialize)]

@@ -16,7 +16,7 @@ The level sets the model and what an agent is trusted to do.
 ## Roles
 | Agent | Level | Job | Tools | Never |
 |---|---|---|---|---|
-| `planner` | Lead | Spec → board | Read, Grep, Glob, Write | Writes code |
+| `planner` | Lead | Spec → board (`add_task`, `edit_task`, `remove_task`, `set_rules`) | Read, Grep, Glob, hive's board tools (`list_tasks`, `get_rules` and those four) | Writes code or files |
 | `reviewer` | Lead | Finds bugs in a diff | Read, Grep, Glob, Bash (read-only git) | Edits files |
 | `implementer` | Senior | Builds one task inside its `files` globs | All | Touches files outside its globs without saying so |
 | `tester` | Junior | Writes tests that try to break the code | Read, Grep, Glob, Edit, Write, Bash | Changes code that isn't a test |

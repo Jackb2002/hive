@@ -1,0 +1,708 @@
+//! The board lives in hived (T24, docs/hived-contract.md#the-board-lives-in-hived-t24):
+//! adding, editing and removing tasks, the board's rules, the one-time import of a project's
+//! old `.hive/board.md`, and the Markdown export.
+
+use super::import::import_tasks;
+use super::*;
+use crate::board::{self, Board, Extras};
+use crate::event::EventKind;
+use crate::model::Task;
+use crate::tools::{
+    AddTaskInput, BoardRules, EditTaskInput, SetRulesInput, TaskIdInput, ToolResult,
+};
+use rusqlite::{Transaction, TransactionBehavior};
+use serde_json::json;
+use std::path::PathBuf;
+
+/// Stages a new task may start in.
+const ADDABLE: [Stage; 3] = [Stage::Backlog, Stage::Spec, Stage::Planned];
+/// Stages a task may be removed from (and it must be unclaimed).
+const REMOVABLE: [Stage; 5] = [
+    Stage::Backlog,
+    Stage::Spec,
+    Stage::Planned,
+    Stage::Blocked,
+    Stage::Done,
+];
+
+/// What [`SqliteStore::import_board_once`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BoardImport {
+    /// Tasks the file had that hived didn't: added as the file states them.
+    pub added: Vec<String>,
+    /// Tasks hived already had: left exactly as they are.
+    pub kept: Vec<String>,
+    /// The file's rules and intro were taken (hived had none).
+    pub rules: bool,
+    /// Tasks the file had that were removed in hived since (their number is at or below the
+    /// board's last id): left out, so a file that comes back can't bring them back.
+    pub skipped: Vec<String>,
+    /// Where the file was renamed to; `None` if another process got there first.
+    pub renamed_to: Option<PathBuf>,
+    /// The import committed but the rename failed: the file is still there, and the next
+    /// start imports nothing twice.
+    pub rename_error: Option<String>,
+}
+
+/// `T12` → 12.
+fn number(id: &str) -> Option<i64> {
+    id.strip_prefix('T')?.parse().ok()
+}
+
+pub(crate) fn load_rules(conn: &Connection, project: &str) -> rusqlite::Result<BoardRules> {
+    Ok(conn
+        .query_row(
+            "SELECT intro, rules FROM boards WHERE project = ?1",
+            [project],
+            |r| {
+                Ok(BoardRules {
+                    intro: r.get(0)?,
+                    rules: json_list(r.get(1)?)?,
+                })
+            },
+        )
+        .optional()?
+        .unwrap_or_default())
+}
+
+fn last_id(conn: &Connection, project: &str) -> rusqlite::Result<i64> {
+    Ok(conn
+        .query_row(
+            "SELECT last_id FROM boards WHERE project = ?1",
+            [project],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0))
+}
+
+/// Makes sure the project has a `boards` row.
+fn ensure_board(conn: &Connection, project: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO boards (project, updated_at) VALUES (?1, ?2) ON CONFLICT(project) DO NOTHING",
+        params![project, time::now()],
+    )?;
+    Ok(())
+}
+
+/// Raises `last_id` to at least `n`.
+fn note_id(conn: &Connection, project: &str, n: i64) -> rusqlite::Result<()> {
+    ensure_board(conn, project)?;
+    conn.execute(
+        "UPDATE boards SET last_id = MAX(last_id, ?2) WHERE project = ?1",
+        params![project, n],
+    )?;
+    Ok(())
+}
+
+fn store_rules(conn: &Connection, project: &str, r: &BoardRules) -> anyhow::Result<()> {
+    ensure_board(conn, project)?;
+    conn.execute(
+        "UPDATE boards SET intro = ?2, rules = ?3, updated_at = ?4 WHERE project = ?1",
+        params![
+            project,
+            r.intro,
+            serde_json::to_string(&r.rules)?,
+            time::now()
+        ],
+    )?;
+    Ok(())
+}
+
+/// One trimmed, non-empty line, else `BadTask` naming `what`.
+fn one_line(text: &str, what: &str) -> ToolResult<String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Err(ToolError::BadTask(format!("{what} is empty")));
+    }
+    if t.contains('\n') || t.contains('\r') {
+        return Err(ToolError::BadTask(format!(
+            "{what} must be one line: `{}`",
+            t.lines().next().unwrap_or_default()
+        )));
+    }
+    Ok(t.to_string())
+}
+
+fn title(text: &str) -> ToolResult<String> {
+    if text.trim().is_empty() {
+        return Err(ToolError::BadTask("a task needs a title".into()));
+    }
+    one_line(text, "the title")
+}
+
+/// Trimmed lines, blank ones dropped, each checked to be one line.
+fn lines(items: &[String], what: &str) -> ToolResult<Vec<String>> {
+    items
+        .iter()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| one_line(s, what))
+        .collect()
+}
+
+/// `depends` trimmed and without repeats; each must be on the board, not `id` itself, and
+/// together they may not make a cycle through `id`.
+fn check_depends(
+    rows: &[TaskRow],
+    id: Option<&str>,
+    depends: &[String],
+) -> ToolResult<Vec<String>> {
+    let mut out: Vec<String> = vec![];
+    for d in depends.iter().map(|d| d.trim()).filter(|d| !d.is_empty()) {
+        if Some(d) == id {
+            return Err(ToolError::BadTask(format!("{d} can't depend on itself")));
+        }
+        if !rows.iter().any(|r| r.task.id == d) {
+            return Err(ToolError::BadTask(format!(
+                "depends on {d}, which isn't on the board"
+            )));
+        }
+        if !out.iter().any(|o| o == d) {
+            out.push(d.to_string());
+        }
+    }
+    if let Some(id) = id {
+        let mut graph: HashMap<&str, &[String]> = rows
+            .iter()
+            .map(|r| (r.task.id.as_str(), r.task.depends.as_slice()))
+            .collect();
+        graph.insert(id, &out);
+        let mut seen = HashSet::new();
+        let mut stack: Vec<&str> = out.iter().map(String::as_str).collect();
+        while let Some(t) = stack.pop() {
+            if t == id {
+                return Err(ToolError::BadTask(format!(
+                    "those depends make a cycle: {id} would wait on itself"
+                )));
+            }
+            if seen.insert(t) {
+                stack.extend(
+                    graph
+                        .get(t)
+                        .into_iter()
+                        .flat_map(|d| d.iter().map(String::as_str)),
+                );
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A spec link: one line, may be empty.
+fn spec(text: &str) -> ToolResult<String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Ok(String::new());
+    }
+    one_line(t, "the spec")
+}
+
+/// `files` patterns: trimmed, blank ones dropped, each one line with no comma outside `{…}`
+/// (the export writes them as a comma list: docs/board-format.md).
+fn files(items: &[String]) -> ToolResult<Vec<String>> {
+    let out = lines(items, "a files pattern")?;
+    if let Some(f) = out.iter().find(|f| !braces_balance(f)) {
+        return Err(ToolError::BadTask(format!(
+            "a files pattern has a `{{` without its `}}`: `{f}`"
+        )));
+    }
+    if let Some(f) = out.iter().find(|f| board::list(f).len() != 1) {
+        return Err(ToolError::BadTask(format!(
+            "a files pattern can't have a comma outside braces: `{f}`"
+        )));
+    }
+    Ok(out)
+}
+
+/// Every `{` closed by a later `}` and no stray `}`.
+fn braces_balance(pattern: &str) -> bool {
+    let mut depth = 0i32;
+    for c in pattern.chars() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            _ => {}
+        }
+        if depth < 0 {
+            return false;
+        }
+    }
+    depth == 0
+}
+
+/// The intro: trimmed; no line in it may read as a board heading (`# Board:`, `## Rules`,
+/// `## T<n>: …`), or the export would turn it into one.
+fn intro(text: &str) -> ToolResult<String> {
+    let t = text.trim();
+    for line in t.lines().map(str::trim_end) {
+        let heading = line.starts_with("# Board:")
+            || line.strip_prefix("## ").is_some_and(|h| {
+                let h = h.trim();
+                h == "Rules" || board::task_heading(h).is_some()
+            });
+        if heading {
+            return Err(ToolError::BadTask(format!(
+                "the intro can't have a board heading in it: `{line}`"
+            )));
+        }
+    }
+    Ok(t.to_string())
+}
+
+/// New done-when items, each keeping the tick of an old item with the same text (each old
+/// item lends its tick once). While the task is claimed its worker ticks by position, so every
+/// old item kept must stay where it was.
+fn new_done_when(old: &[CheckItem], items: &[String], claimed: bool) -> ToolResult<Vec<CheckItem>> {
+    let texts = lines(items, "a done-when item")?;
+    let mut used = vec![false; old.len()];
+    let mut out = Vec::with_capacity(texts.len());
+    for t in texts {
+        let found = (0..old.len()).find(|&i| !used[i] && old[i].text == t);
+        if let Some(i) = found {
+            used[i] = true;
+        }
+        let ticked = found.is_some_and(|i| old[i].done);
+        out.push(CheckItem::new(t, ticked));
+    }
+    if claimed {
+        for (i, o) in old.iter().enumerate() {
+            if out.get(i).is_some_and(|n| n.text == o.text) {
+                continue;
+            }
+            return Err(ToolError::BadTask(format!(
+                "the task is claimed and its worker ticks items by number: keep item {} \
+                 (`{}`) where it is, and add new items after the last",
+                i + 1,
+                o.text
+            )));
+        }
+    }
+    Ok(out)
+}
+
+impl SqliteStore {
+    pub(super) fn add_task_in(
+        &self,
+        tx: &Transaction<'_>,
+        project: &str,
+        input: AddTaskInput,
+    ) -> ToolResult<TaskView> {
+        let rows = load_tasks(tx, project).map_err(storage)?;
+        let title = title(&input.title)?;
+        let stage = input.stage.unwrap_or(Stage::Planned);
+        if !ADDABLE.contains(&stage) {
+            return Err(ToolError::BadTask(format!(
+                "a new task starts in backlog, spec or planned, not `{stage}`"
+            )));
+        }
+        let depends = check_depends(&rows, None, &input.depends)?;
+        let spec = spec(&input.spec)?;
+        let files = files(&input.files)?;
+        let done_when: Vec<CheckItem> = lines(&input.done_when, "a done-when item")?
+            .into_iter()
+            .map(|t| CheckItem::new(t, false))
+            .collect();
+        let highest = rows
+            .iter()
+            .filter_map(|r| number(&r.task.id))
+            .max()
+            .unwrap_or(0);
+        let n = last_id(tx, project)
+            .map_err(storage)?
+            .max(highest)
+            .checked_add(1)
+            .ok_or_else(|| ToolError::BadTask("the board has run out of task ids".into()))?;
+        let id = format!("T{n}");
+        let now = time::now();
+        tx.execute(
+            "INSERT INTO tasks (project, id, title, stage, depends, files, spec, done_when,
+                                stage_since, updated_at, role)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10)",
+            params![
+                project,
+                id,
+                title,
+                stage.as_str(),
+                serde_json::to_string(&depends).map_err(storage)?,
+                serde_json::to_string(&files).map_err(storage)?,
+                spec,
+                serde_json::to_string(&done_when).map_err(storage)?,
+                now,
+                input.role.map(|r| r.as_str())
+            ],
+        )
+        .map_err(storage)?;
+        note_id(tx, project, n).map_err(storage)?;
+        self.send(
+            tx,
+            self.event(
+                project,
+                EventKind::TaskAdded,
+                Some(&id),
+                None,
+                json!({"title": title}),
+            ),
+        )?;
+        self.view(tx, project, &id)
+    }
+
+    pub(super) fn edit_task_in(
+        &self,
+        tx: &Transaction<'_>,
+        project: &str,
+        input: EditTaskInput,
+    ) -> ToolResult<TaskView> {
+        let rows = load_tasks(tx, project).map_err(storage)?;
+        let old = rows
+            .iter()
+            .find(|r| r.task.id == input.id)
+            .ok_or_else(|| ToolError::UnknownTask(input.id.clone()))?
+            .task
+            .clone();
+        let mut new = old.clone();
+        if let Some(t) = &input.title {
+            new.title = title(t)?;
+        }
+        if let Some(s) = &input.spec {
+            new.spec = spec(s)?;
+        }
+        if let Some(f) = &input.files {
+            new.files = files(f)?;
+        }
+        if let Some(d) = &input.depends {
+            new.depends = check_depends(&rows, Some(&input.id), d)?;
+        }
+        if let Some(r) = input.role {
+            new.role = r;
+        }
+        if let Some(items) = &input.done_when {
+            new.done_when = new_done_when(&old.done_when, items, old.owner.is_some())?;
+        }
+        // A task at work keeps the promise claim_task made: no other task at work shares its
+        // files (unless one depends on the other).
+        let at_work = old.owner.is_some() || IN_PROGRESS.contains(&old.stage);
+        if at_work && (new.files != old.files || new.depends != old.depends) {
+            let mut changed = rows.clone();
+            for r in &mut changed {
+                if r.task.id == input.id {
+                    r.task.files = new.files.clone();
+                    r.task.depends = new.depends.clone();
+                }
+            }
+            let row = changed
+                .iter()
+                .find(|r| r.task.id == input.id)
+                .expect("found above");
+            let with = overlapping(row, &changed);
+            if !with.is_empty() {
+                return Err(ToolError::FilesOverlap {
+                    id: input.id.clone(),
+                    with,
+                });
+            }
+        }
+        let mut fields = vec![];
+        for (name, changed) in [
+            ("title", new.title != old.title),
+            ("depends", new.depends != old.depends),
+            ("files", new.files != old.files),
+            ("role", new.role != old.role),
+            ("spec", new.spec != old.spec),
+            ("done_when", new.done_when != old.done_when),
+        ] {
+            if changed {
+                fields.push(name);
+            }
+        }
+        if fields.is_empty() {
+            return self.view(tx, project, &input.id);
+        }
+        tx.execute(
+            "UPDATE tasks SET title = ?3, depends = ?4, files = ?5, spec = ?6, done_when = ?7,
+               role = ?8, updated_at = ?9
+             WHERE project = ?1 AND id = ?2",
+            params![
+                project,
+                input.id,
+                new.title,
+                serde_json::to_string(&new.depends).map_err(storage)?,
+                serde_json::to_string(&new.files).map_err(storage)?,
+                new.spec,
+                serde_json::to_string(&new.done_when).map_err(storage)?,
+                new.role.map(|r| r.as_str()),
+                time::now()
+            ],
+        )
+        .map_err(storage)?;
+        self.send(
+            tx,
+            self.event(
+                project,
+                EventKind::TaskEdited,
+                Some(&input.id),
+                None,
+                json!({"fields": fields}),
+            ),
+        )?;
+        self.view(tx, project, &input.id)
+    }
+
+    pub(super) fn remove_task_in(
+        &self,
+        tx: &Transaction<'_>,
+        project: &str,
+        input: TaskIdInput,
+    ) -> ToolResult<TaskView> {
+        let rows = load_tasks(tx, project).map_err(storage)?;
+        let id = input.id;
+        let row = rows
+            .iter()
+            .find(|r| r.task.id == id)
+            .ok_or_else(|| ToolError::UnknownTask(id.clone()))?;
+        let cant = |why: String| ToolError::CantRemove {
+            id: id.clone(),
+            why,
+        };
+        if let Some(branch) = &row.task.owner {
+            return Err(cant(format!("it is claimed by {branch}")));
+        }
+        let asking: bool = tx
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM questions
+                   WHERE project = ?1 AND task = ?2 AND status = 'open')",
+                params![project, id],
+                |r| r.get(0),
+            )
+            .map_err(storage)?;
+        if asking {
+            return Err(cant("it has an open question; answer it first".into()));
+        }
+        if !REMOVABLE.contains(&row.task.stage) {
+            return Err(cant(format!(
+                "it is `{}`; only a task in backlog, spec, planned, blocked or done can go",
+                row.task.stage
+            )));
+        }
+        let dependents: Vec<&str> = rows
+            .iter()
+            .filter(|r| r.task.depends.contains(&id))
+            .map(|r| r.task.id.as_str())
+            .collect();
+        if !dependents.is_empty() {
+            return Err(cant(format!("{} depend on it", dependents.join(", "))));
+        }
+        let view = self.view(tx, project, &id)?;
+        if let Some(n) = number(&id) {
+            note_id(tx, project, n).map_err(storage)?;
+        }
+        tx.execute(
+            "DELETE FROM tasks WHERE project = ?1 AND id = ?2",
+            params![project, id],
+        )
+        .map_err(storage)?;
+        self.send(
+            tx,
+            self.event(
+                project,
+                EventKind::TaskRemoved,
+                Some(&id),
+                None,
+                json!({"title": view.task.title}),
+            ),
+        )?;
+        Ok(view)
+    }
+
+    pub(super) fn set_rules_in(
+        &self,
+        tx: &Transaction<'_>,
+        project: &str,
+        input: SetRulesInput,
+    ) -> ToolResult<BoardRules> {
+        let mut r = load_rules(tx, project).map_err(storage)?;
+        r.rules = lines(&input.rules, "a rule")?;
+        if let Some(intro) = input.intro {
+            r.intro = self::intro(&intro)?;
+        }
+        store_rules(tx, project, &r).map_err(storage)?;
+        self.send(
+            tx,
+            self.event(
+                project,
+                EventKind::RulesChanged,
+                None,
+                None,
+                json!({"count": r.rules.len()}),
+            ),
+        )?;
+        Ok(r)
+    }
+
+    /// Imports `<root>/.hive/board.md` once, if it is there, then renames it
+    /// `board.md.imported` (`.imported-2`, … when taken). The database wins: tasks hived has
+    /// are left exactly as they are; tasks only the file has are added as it states them
+    /// (stage, owner as an `imported` claim, ticks); its rules and intro are taken only when
+    /// the project has neither. No events. `Ok(None)`: no file. A file that doesn't parse is
+    /// an error and is left where it is.
+    pub fn import_board_once(
+        &self,
+        project: &str,
+        root: &Path,
+    ) -> anyhow::Result<Option<BoardImport>> {
+        let path = root.join(".hive").join("board.md");
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let mut report = BoardImport::default();
+        {
+            let mut conn = self.lock();
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            anyhow::ensure!(
+                project_exists(&tx, project)?,
+                "project {project} is not registered"
+            );
+            // Read under the lock: another process may have imported and renamed it meanwhile.
+            let text = match std::fs::read_to_string(&path) {
+                Ok(t) => t,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(e) => {
+                    return Err(
+                        anyhow::Error::new(e).context(format!("reading {}", path.display()))
+                    );
+                }
+            };
+            let file = board::parse(&text).with_context(|| format!("{}", path.display()))?;
+            check_file_depends(&file.tasks)?;
+            let existing = load_tasks(&tx, project)?;
+            let removed_up_to = last_id(&tx, project)?;
+            let mut new: Vec<Task> = vec![];
+            for t in &file.tasks {
+                if existing.iter().any(|r| r.task.id == t.id) {
+                    report.kept.push(t.id.clone());
+                } else if removed_up_to > 0 && number(&t.id).is_some_and(|n| n <= removed_up_to) {
+                    report.skipped.push(t.id.clone());
+                } else {
+                    new.push(t.clone());
+                }
+            }
+            // A new task may not wait on one that was removed in hived: it would never be
+            // ready, and the export wouldn't parse. Left alone, like a cycle.
+            for t in &new {
+                if let Some(d) = t.depends.iter().find(|d| report.skipped.contains(d)) {
+                    anyhow::bail!(
+                        "{} depends on {d}, which was removed in hived; fix the file's depends",
+                        t.id
+                    );
+                }
+            }
+            import_tasks(&tx, project, &new, &existing)?;
+            report.added = new.into_iter().map(|t| t.id).collect();
+            let rules = load_rules(&tx, project)?;
+            if rules.rules.is_empty() && rules.intro.is_empty() {
+                let ex = board::extras(&text);
+                let mut intro = vec![ex.preamble];
+                intro.extend(ex.sections.into_iter().map(|(_, s)| s));
+                let intro = intro
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                let taken = BoardRules {
+                    intro,
+                    rules: file.rules.clone(),
+                };
+                report.rules = taken != BoardRules::default();
+                store_rules(&tx, project, &taken)?;
+            }
+            let highest = file.tasks.iter().filter_map(|t| number(&t.id)).max();
+            note_id(&tx, project, highest.unwrap_or(0))?;
+            tx.execute(
+                "UPDATE boards SET imported_from = ?2, imported_at = ?3 WHERE project = ?1",
+                params![project, path.to_string_lossy(), time::now()],
+            )?;
+            tx.commit()?;
+        }
+        match rename_imported(&path) {
+            Ok(to) => report.renamed_to = to,
+            Err(e) => report.rename_error = Some(format!("{e:#}")),
+        }
+        Ok(Some(report))
+    }
+
+    /// The project's board, board order, with its rules and intro; `owner` from open claims.
+    pub fn export_board(&self, project: &str) -> anyhow::Result<(Board, BoardRules)> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        anyhow::ensure!(
+            project_exists(&tx, project)?,
+            "no project {project} in this database"
+        );
+        let rules = load_rules(&tx, project)?;
+        let board = Board {
+            project: project.to_string(),
+            rules: rules.rules.clone(),
+            tasks: load_tasks(&tx, project)?
+                .into_iter()
+                .map(|r| r.task)
+                .collect(),
+        };
+        Ok((board, rules))
+    }
+
+    /// `hived export <project>`: the board as Markdown (docs/board-format.md).
+    pub fn export_markdown(&self, project: &str) -> anyhow::Result<String> {
+        let (board, rules) = self.export_board(project)?;
+        let extras = Extras {
+            preamble: rules.intro,
+            sections: vec![],
+        };
+        Ok(board::render_keeping(&board, &extras))
+    }
+}
+
+/// A board file's `depends` may not name the task itself or make a cycle.
+fn check_file_depends(tasks: &[Task]) -> anyhow::Result<()> {
+    let graph: HashMap<&str, &[String]> = tasks
+        .iter()
+        .map(|t| (t.id.as_str(), t.depends.as_slice()))
+        .collect();
+    for t in tasks {
+        anyhow::ensure!(!t.depends.contains(&t.id), "{} depends on itself", t.id);
+        let mut seen = HashSet::new();
+        let mut stack: Vec<&str> = t.depends.iter().map(String::as_str).collect();
+        while let Some(d) = stack.pop() {
+            anyhow::ensure!(d != t.id, "the depends make a cycle through {}", t.id);
+            if seen.insert(d) {
+                stack.extend(
+                    graph
+                        .get(d)
+                        .into_iter()
+                        .flat_map(|x| x.iter().map(String::as_str)),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Renames an imported board file to the first free `board.md.imported`, `-2`, …
+/// `None` when the file is already gone (another process renamed it).
+fn rename_imported(path: &Path) -> anyhow::Result<Option<PathBuf>> {
+    for i in 1.. {
+        let name = if i == 1 {
+            "board.md.imported".to_string()
+        } else {
+            format!("board.md.imported-{i}")
+        };
+        let to = path.with_file_name(name);
+        if to.exists() {
+            continue;
+        }
+        return match std::fs::rename(path, &to) {
+            Ok(()) => Ok(Some(to)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(anyhow::Error::new(e).context(format!("renaming {}", path.display()))),
+        };
+    }
+    unreachable!()
+}

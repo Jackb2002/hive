@@ -2,7 +2,7 @@
 
 [← plan](../PLAN.md)
 
-hive is developed by using it. Its first real project is [kiln](https://github.com/Jackb2002/kiln), a suite of macOS utilities in Rust. Since v1, hive also builds itself, with its own board in this repo.
+hive is developed by using it. Its first real project is [kiln](https://github.com/Jackb2002/kiln), a suite of macOS utilities in Rust. Since v1, hive also builds itself, with its own board in hived (project `hive`).
 
 ## The loop
 

@@ -47,6 +47,12 @@ Plain HTML and a small script served by hived; live updates from `/api/projects/
 ## Actions (v2)
 On needs-you items, cards and the task panel: tick a manual check, answer a question, approve a merge (with a note), send a task back to building, release a claim. Each sends the token from the page ([v2 contract](../v2-plan.md#safety-for-write-routes)); errors show hived's own text. A settings screen (`#/p/<project>/settings`) edits `hive.toml` with presets. `?demo` fakes the write routes in the page for trying the UI without a real project.
 
+## Editing the board (T24)
+The board lives only in hived, so the dashboard is where a person changes it by hand (a session can too, through the [tools](skills.md#hive-needs-hived)). Each form sends the token, shows hived's own error text, and leaves stages, claims and ticks alone.
+- **New task:** title, spec link, files (one glob a line), done-when (one item a line; `Manual check:` for manual ones), depends, role, and stage (`backlog`, `spec` or `planned`, default `planned`). `POST /api/projects/{p}/tasks`; hived gives out the id and the new card appears from the stream (`task.added`).
+- **Edit task:** the same fields, filled in, from the task panel. Sends only what changed with `PATCH /api/projects/{p}/tasks/{id}` (`task.edited`); a done-when item whose text is unchanged keeps its tick. **Remove** (`DELETE /api/projects/{p}/tasks/{id}`, after one confirm) is offered only for an unclaimed task in `backlog`, `spec`, `planned`, `blocked` or `done` that nothing depends on; hived's `409` says why otherwise.
+- **Rules:** the board's intro and rules (one rule a line), read with `GET /api/projects/{p}/rules` and saved with `PUT /api/projects/{p}/rules` (`rules.changed`).
+
 ## Drag between columns (T13)
 Drag a card to another column instead of hunting for its button. It is only a faster way to the actions that already exist: nothing moves without one short question, and hived stays the judge of what's allowed.
 

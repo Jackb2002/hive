@@ -1,23 +1,3 @@
-// v0 (files): what board.ts parses out of .hive/board.md and .hive/questions.md.
-export type Task = {
-  id: string
-  title: string
-  status: string
-  owner: string
-  depends: string[]
-  manualOpen: number
-}
-
-export type Question = { id: string; title: string; file: string }
-
-export type Snapshot = {
-  project: string
-  hasBoard: boolean
-  tasks: Task[]
-  questions: Question[]
-  readAt: number
-}
-
 // v2 (hived): the shapes hived's HTTP API answers (hived/src/http.rs, tools.rs, model.rs).
 export type CheckItem = { text: string; done: boolean; manual: boolean }
 
@@ -119,7 +99,7 @@ export type Live = {
   lastEvent: number
   /** Why it is offline or polling, one line. */
   note: string
-  /** The project's main checkout folder (for board.md offline). */
+  /** The project's main checkout folder (hived's root for the project). */
   main: string
   /** This session is the project's organiser: band, toasts, organiser buttons. */
   organiser: boolean
@@ -145,7 +125,6 @@ export type Connect = {
 declare module 'claude-code' {
   interface PluginState {
     'hive-panel': {
-      snapshot: Shaped<Snapshot>
       live: Shaped<Live>
       view: Shaped<View>
       pending: Shaped<Pending>

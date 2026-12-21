@@ -9,7 +9,7 @@ Make multi-agent development in Claude Code repeatable: any project with a spec 
 1. **Checks beat opinions.** An agent is done when the gates pass, not when it says so.
 2. **Contracts first.** Shared interfaces are fixed before work is split across agents.
 3. **Isolation.** One task per session, one session per worktree, and each agent starts with a fresh context.
-4. **State in files.** The board, config and lessons live in the repo, where people and agents can read and diff them.
+4. **State you can read.** Config and lessons live in the repo, where people and agents can read and diff them. The board lives in hived, where every session sees the same one; `hived export <project>` prints it as Markdown.
 5. **Works with any language.** hive knows nothing about Rust; `hive.toml` names the commands.
 6. **Small agents.** Each subagent has one job and only the tools it needs.
 7. **Roles and levels.** Every piece of work goes to the right role (designer, developer, tester…) at the right level (Lead, Senior, Junior). Nobody designs, builds and tests their own work. ([roles](roles.md))

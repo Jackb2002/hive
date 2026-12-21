@@ -453,3 +453,25 @@ body:has(.drag-ghost) { user-select: none; cursor: grabbing; }
 .drag-grip { position: absolute; top: 4px; right: 6px; z-index: 1; padding: 2px 6px; color: var(--faint); cursor: grab; touch-action: none; user-select: none; }
 .card .act-msg, .need .act-msg { white-space: normal; margin: 0 10px 8px; }
 .drag-held { touch-action: none; }
+
+/* Editing the board (T24): New task, Edit task, Rules. */
+.board-head { display: flex; align-items: center; gap: 8px; }
+.board-head h2 { margin-right: auto; }
+.board-dialog {
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--text);
+  padding: 20px; width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 48px);
+}
+.board-dialog::backdrop { background: rgb(0 0 0 / .35); }
+.bd-form { display: flex; flex-direction: column; gap: 12px; }
+.bd-form h2 { margin: 0; }
+.bd-field { display: flex; flex-direction: column; gap: 4px; }
+.bd-label { font-weight: 600; font-size: 13px; }
+.bd-field input, .bd-field textarea, .bd-field select {
+  font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line);
+  border-radius: 6px; padding: 6px 8px;
+}
+.bd-field textarea { resize: vertical; font-family: var(--mono); font-size: 13px; }
+.bd-row { display: flex; gap: 12px; }
+.bd-row .bd-field { flex: 1; }
+.bd-form .act-row .spacer { flex: 1; }
+.btn.danger { color: var(--bad); }

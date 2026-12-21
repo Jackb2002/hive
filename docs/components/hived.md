@@ -4,7 +4,7 @@
 
 **Why:** in v0 each worktree has its own copy of the board and the event log, so parallel sessions can't see each other and there's nothing to show live ([architecture](../architecture.md#the-known-problem-in-v0)).
 
-**What:** one small Rust program per machine, serving every hive project. It replaces the Markdown board as the source of truth, and still writes `.hive/board.md` so people and agents can read it.
+**What:** one small Rust program per machine, serving every hive project. It holds the board (tasks and the project's rules) and the events. Since T24 it is the only place the board lives: sessions read and change it through the MCP tools, the dashboard through HTTP, and `hived export <project>` prints it as [Markdown](../board-format.md) for reading. Nothing writes a board file into the repo ([contract](../hived-contract.md#the-board-lives-in-hived-t24)).
 
 ```
  sessions / agents ──MCP (stdio)──┐
@@ -23,6 +23,7 @@
 | `assignments` | task ↔ agent ↔ session ↔ branch/worktree, start and end times |
 | `events` | every [event](../events.md), append-only |
 | `questions` | open and answered questions |
+| `boards` | each project's rules, intro, and the highest task id given out |
 
 ## MCP tools (agents and skills use these)
 | Tool | Does |
@@ -34,6 +35,8 @@
 | `release_task(id)` | Gives up a claim; the task goes back to `planned` |
 | `ask(question, task?)` / `answer(id, text)` | Questions; an open question puts its task in `needs-you`, unless it is in `spec`, `needs-you` or `done` |
 | `roundup()` | Status counts, ready tasks, open questions, next step ([roundup](roundup.md)) |
+| `add_task(…)` / `edit_task(id, …)` / `remove_task(id)` | Change the board's tasks; hived gives out the ids and never reuses one |
+| `get_rules()` / `set_rules(rules, intro?)` | The board's rules and intro |
 
 ## HTTP (dashboard and hooks)
 | Route | Does |
@@ -42,6 +45,7 @@
 | `POST /events` | Hooks send events here |
 | `GET /api/projects`, `GET /api/projects/{p}` | Current state as JSON |
 | `GET /api/projects/{p}/stream` | Live stream of events (server-sent events) |
+| `POST /api/projects/{p}/tasks`, `PATCH`/`DELETE /api/projects/{p}/tasks/{id}`, `GET`/`PUT /api/projects/{p}/rules` | The dashboard's board editing ([contract](../hived-contract.md#http)) |
 
 Binds to `127.0.0.1` only. No login; it never leaves the machine.
 
@@ -56,4 +60,4 @@ Schema, types, stage moves, tool inputs/outputs/errors and JSON shapes: **[hived
 - **Each session** runs `hived --mcp` in its own folder, bound to the nearest `hive.toml`. It uses the first `hived` it finds: `$HIVED`, then `hived` on `PATH`, then `hived/target/release/hived` in the plugin folder ([install](../install.md#hived-v1)). Outside a hive project every tool answers `NoProject`.
 - **Database** at `~/.hive/hive.db`; `HIVE_DB` overrides it.
 - **Web server:** every `--mcp` process tries to serve the dashboard on `HIVE_PORT` (default 7473) and retries every 5 s; one wins, and if its session ends another takes over. Plain `hived` runs only the web server.
-- **Imports:** a project's `.hive/board.md` is imported once, while hived has no tasks for it; from then on hived is the board. `.hive/events.jsonl` is imported on every start, skipping events already stored, which catches what the hooks wrote while hived was down.
+- **Imports:** a project's old `.hive/board.md` is imported once when hived starts (the database wins over the file for tasks it already has), then renamed `.hive/board.md.imported`; from then on hived is the board. `.hive/events.jsonl` is imported on every start, skipping events already stored, which catches what the hooks wrote while hived was down.

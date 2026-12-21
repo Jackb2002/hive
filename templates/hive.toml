@@ -1,5 +1,7 @@
 # hive config. Format: docs/config.md in the hive plugin.
-# Also add .hive/events.jsonl to the project .gitignore (a local event log).
+# Also add .hive/events.jsonl to the project .gitignore (a local event log), and
+# /.hive/board.md and /.hive/board.md.imported* if the project had a board file
+# before hived held the board: hived imports it once and renames it.
 [project]
 name = "my-project"
 spec = "PLAN.md"

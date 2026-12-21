@@ -4,8 +4,8 @@
 use super::*;
 use crate::model::{CheckItem, Question, QuestionAbout, QuestionStatus, Stage, Task};
 use crate::tools::{
-    AnswerInput, AskInput, Claim, ClaimTaskInput, ListTasksInput, MoveTaskInput, Roundup,
-    TaskIdInput, TaskView, TickInput,
+    AddTaskInput, AnswerInput, AskInput, BoardRules, Claim, ClaimTaskInput, EditTaskInput,
+    ListTasksInput, MoveTaskInput, Roundup, SetRulesInput, TaskIdInput, TaskView, TickInput,
 };
 use serde_json::{Value, json};
 use std::sync::Mutex;
@@ -166,6 +166,42 @@ impl HiveTools for FakeBoard {
             next_step: "Claim T1.".into(),
         })
     }
+
+    fn add_task(&self, input: AddTaskInput) -> ToolResult<TaskView> {
+        if input.title.trim().is_empty() {
+            return Err(ToolError::BadTask("a task needs a title".into()));
+        }
+        let mut tasks = self.tasks.lock().unwrap();
+        let mut t = task(&format!("T{}", tasks.len() + 1), Stage::Planned);
+        t.task.title = input.title;
+        tasks.push(t.clone());
+        Ok(t)
+    }
+
+    fn edit_task(&self, input: EditTaskInput) -> ToolResult<TaskView> {
+        Err(ToolError::UnknownTask(input.id))
+    }
+
+    fn remove_task(&self, input: TaskIdInput) -> ToolResult<TaskView> {
+        Err(ToolError::CantRemove {
+            id: input.id,
+            why: "it is claimed".into(),
+        })
+    }
+
+    fn get_rules(&self) -> ToolResult<BoardRules> {
+        Ok(BoardRules {
+            intro: String::new(),
+            rules: vec!["Only T1 changes Cargo.toml.".into()],
+        })
+    }
+
+    fn set_rules(&self, input: SetRulesInput) -> ToolResult<BoardRules> {
+        Ok(BoardRules {
+            intro: input.intro.unwrap_or_default(),
+            rules: input.rules,
+        })
+    }
 }
 
 /// The client end of the pipe.
@@ -264,14 +300,19 @@ async fn lists_every_tool_with_its_schema() {
     assert_eq!(
         names,
         [
+            "add_task",
             "answer",
             "ask",
             "claim_task",
+            "edit_task",
+            "get_rules",
             "list_tasks",
             "move_task",
             "next_ready",
             "release_task",
+            "remove_task",
             "roundup",
+            "set_rules",
             "tick"
         ]
     );
@@ -450,12 +491,51 @@ async fn bad_arguments_are_error_results() {
 }
 
 #[tokio::test]
+async fn board_tools_answer_and_refuse_over_mcp() {
+    let mut client = Client::start(FakeBoard::new()).await;
+    let (is_error, text) = client
+        .call(
+            "add_task",
+            json!({"title": "Add export", "files": ["src/**"], "done_when": ["prints"], "role": "writer"}),
+        )
+        .await;
+    assert!(!is_error, "{text}");
+    assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["id"], "T3");
+    let (is_error, text) = client.call("add_task", json!({"title": " "})).await;
+    assert!(is_error);
+    assert_eq!(text, "a task needs a title");
+    let (is_error, text) = client
+        .call("add_task", json!({"title": "x", "role": "boss"}))
+        .await;
+    assert!(is_error, "an unknown role is refused: {text}");
+    let (is_error, text) = client.call("remove_task", json!({"id": "T1"})).await;
+    assert!(is_error);
+    assert_eq!(text, "can't remove T1: it is claimed");
+    let (is_error, text) = client.call("get_rules", json!({})).await;
+    assert!(!is_error);
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).unwrap()["rules"][0],
+        "Only T1 changes Cargo.toml."
+    );
+    let (is_error, text) = client
+        .call("set_rules", json!({"rules": ["a"], "intro": "b"}))
+        .await;
+    assert!(!is_error);
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).unwrap(),
+        json!({"intro": "b", "rules": ["a"]})
+    );
+}
+
+#[tokio::test]
 async fn outside_a_project_every_tool_says_so() {
     let mut client = Client::start(Unavailable::no_project()).await;
     for (tool, args) in [
         ("roundup", json!({})),
         ("list_tasks", json!({})),
         ("release_task", json!({"id": "T1"})),
+        ("add_task", json!({"title": "x"})),
+        ("get_rules", json!({})),
     ] {
         let (is_error, text) = client.call(tool, args).await;
         assert!(is_error, "{tool}");

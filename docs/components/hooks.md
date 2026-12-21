@@ -4,6 +4,8 @@
 
 Wired in `hooks/hooks.json`; logic in `scripts/`. Every script does nothing when the project has no `hive.toml`. Hooks also send [events](../events.md) through `scripts/events.sh`: each one is POSTed to hived at `http://127.0.0.1:7473/events`, and appended to `.hive/events.jsonl` instead if hived isn't running or doesn't answer 2xx. The request can't slow a hook down: 0.25 s to connect, 1 s in all, no retries, errors ignored. `HIVE_PORT` overrides the port (tests, or a hived on another port).
 
+Hooks never read the board (there's no board file since T24). An event is sent with the session's `branch` and no `task`; hived fills in the task whose open claim is on that branch, when there is one ([contract](../hived-contract.md#the-board-lives-in-hived-t24)).
+
 | Hook | Event | Script | Behaviour |
 |---|---|---|---|
 | Lifecycle | `SessionStart`, `SessionEnd`, `SubagentStart` | `scripts/lifecycle.sh` | Only sends `session.start`, `session.end` and `agent.start` events. Prints nothing and always exits 0 |
