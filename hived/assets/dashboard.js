@@ -166,6 +166,46 @@ function keepFocus(fn) {
   if (sel) try { b.setSelectionRange(sel[0], sel[1]); } catch (_) { /* not a text field */ }
 }
 
+// A redraw replaces the cards, so a button can move, or go stale between press and click, and
+// a field being typed in can jump. Redraws that hived's updates bring wait while the person is
+// pressing, moving the pointer over the cards, or typing, and run once their hands are off.
+const HOLD_MS = 1200;
+const TYPE_MS = 3000;
+const hands = { down: false, moved: 0, typed: 0, pending: new Set(), timer: null };
+
+function handsBusy() {
+  const now = Date.now();
+  return hands.down || now - hands.moved < HOLD_MS || now - hands.typed < TYPE_MS;
+}
+
+/** Runs a background redraw now, or once the person's hands are off the page. */
+function whenIdle(fn) {
+  if (!handsBusy()) { keepFocus(fn); return; }
+  hands.pending.add(fn);
+  if (!hands.timer) hands.timer = setTimeout(flushHeld, 300);
+}
+
+function flushHeld() {
+  hands.timer = null;
+  if (!hands.pending.size) return;
+  if (handsBusy()) { hands.timer = setTimeout(flushHeld, 300); return; }
+  const fns = [...hands.pending];
+  hands.pending.clear();
+  keepFocus(() => fns.forEach((f) => f()));
+}
+
+const onCards = (e) => !!e.target?.closest?.("#needs, #board, #drawer");
+document.addEventListener("pointerdown", (e) => { if (onCards(e)) hands.down = true; }, true);
+for (const k of ["pointerup", "pointercancel"]) {
+  document.addEventListener(k, () => { if (hands.down) { hands.down = false; hands.moved = Date.now(); } }, true);
+}
+window.addEventListener("blur", () => { hands.down = false; });
+document.addEventListener("pointermove", (e) => { if (onCards(e)) hands.moved = Date.now(); }, true);
+document.addEventListener("keydown", (e) => {
+  const a = e.target;
+  if (a && (a.tagName === "TEXTAREA" || a.tagName === "INPUT") && onCards(e)) hands.typed = Date.now();
+}, true);
+
 // ---------- routing ----------
 
 function parseRoute() {
@@ -258,7 +298,7 @@ async function refresh() {
     if (stale()) return;
     banner(e.status === 404 ? `No project “${name}” in hived.` : `Can't reach hived: ${e.message}`);
   }
-  renderProject();
+  whenIdle(renderProject);
 }
 
 function scheduleRefresh() {
@@ -349,7 +389,7 @@ function openStream() {
       }
       if (evs.length && mergeEvents(evs, true).length) {
         renderLog();
-        keepFocus(renderDrawer);
+        whenIdle(renderDrawer);
         scheduleRefresh();
       }
     }
@@ -514,13 +554,15 @@ async function act(key, done, method, url, body) {
       if (!document.querySelector(`[data-msg="${CSS.escape(key)}"]`)) toast(done);
     }, 700);
     setTimeout(() => {
-      if (S.ui.msg[key] && S.ui.msg[key].text === done) { delete S.ui.msg[key]; redraw(); }
+      if (S.ui.msg[key] && S.ui.msg[key].text === done) { delete S.ui.msg[key]; whenIdle(redraw); }
     }, 6000);
   } catch (e) {
     S.ui.msg[key] = { ok: false, text: errText(e) };
   } finally {
     delete S.ui.busy[key];
-    redraw();
+    // Pressing another button right now: redrawing would swap it out from under the click.
+    if (hands.down) whenIdle(redraw);
+    else redraw();
   }
 }
 
@@ -825,12 +867,30 @@ function renderProject() {
   });
 }
 
+const questionFor = (n) => (n.question ? (S.state?.open_questions || []).find((x) => x.id === n.question) : null);
+
+/**
+ * The line under a needs-you item's title, or null when it would only say again what the item
+ * shows: the bare reason ("merge" under Merge), the question (shown with its answer form), or
+ * a manual check's text (shown as its own row with Yes).
+ */
+function needDetail(n, t) {
+  const d = (n.detail || "").trim();
+  if (!d) return null;
+  const bare = d.toLowerCase().replace(/[.:!]+$/, "");
+  if (bare === n.reason || bare === (REASON_LABEL[n.reason] || "").toLowerCase()) return null;
+  const q = questionFor(n);
+  if (q && q.text && (d === q.text.trim() || d === `${q.id}: ${q.text}`.trim())) return null;
+  if (n.reason === "manual-check" && t && t.done_when.some((c) => c.manual)) return null;
+  return d;
+}
+
 /** What you can do about one needs-you item, right on it. */
 function needActions(n, t) {
   const out = [];
-  const q = n.question ? (S.state.open_questions || []).find((x) => x.id === n.question) : null;
+  const q = questionFor(n);
   if (q) {
-    if (q.text && q.text !== n.detail) out.push(h("div", { class: "question" }, q.text));
+    if (q.text) out.push(h("div", { class: "question" }, q.text));
     const pc = parseContext(q.context);
     if (pc.rest) out.push(h("div", { class: "faint small" }, "More: ", /^https?:\/\/\S+$/.test(pc.rest) ? h("a", { href: pc.rest, target: "_blank", rel: "noopener" }, pc.rest) : h("span", { class: "mono", style: "white-space: pre-wrap" }, pc.rest)));
     out.push(optionButtons("need", q));
@@ -873,7 +933,7 @@ function renderNeeds() {
             ? h("button", { class: "what link", type: "button", title: `Open ${n.task}`, onclick: () => openTask(n.task) }, what)
             : h("span", { class: "what" }, what),
           h("span", { class: "age", title: n.since }, ago(n.since))),
-        n.reason === "manual-check" && t && t.done_when.some((c) => c.manual && !c.done) ? null : h("div", { class: "detail" }, n.detail),
+        needDetail(n, t) ? h("div", { class: "detail" }, needDetail(n, t)) : null,
         needActions(n, t));
     })),
   );
@@ -1056,7 +1116,7 @@ function renderDrawer() {
   const need = needFor(t.id);
   const facts = [
     ["Stage", h("span", { class: "stage-pill", dataset: { stage: t.stage } }, STAGE_LABEL[t.stage]), ` · ${since(t.stage_since)}`],
-    need && ["Needs you", h("span", { class: "reason" }, REASON_LABEL[need.reason] || need.reason), ` ${need.detail}`],
+    need && ["Needs you", h("span", { class: "reason" }, REASON_LABEL[need.reason] || need.reason), needDetail(need, t) ? ` ${needDetail(need, t)}` : ""],
     t.approved && ["Merge", h("span", { style: "color: var(--ok); white-space: normal" }, approvedLine(t))],
     t.blocked_reason && ["Blocked", t.blocked_reason],
     t.role && ["Role", roleChip(t.role)],
@@ -1430,13 +1490,18 @@ function renderSettings() {
 
 // ---------- start ----------
 
+/** A held redraw may run after the view changed: only while the board is on the page. */
+function renderTimes() {
+  if (S.mode === "project" && $("board")) { renderNeeds(); renderBoard(); renderAgents(); }
+}
+
 $("scrim").addEventListener("click", closeDrawer);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && S.route.task) closeDrawer(); });
 window.addEventListener("hashchange", onRoute);
 // Times ("12m") and the projects list go stale; redraw them now and then.
 setInterval(() => {
   if (S.route.view === "projects") loadProjects().then(renderProjects);
-  else if (S.mode === "project" && S.state) keepFocus(() => { renderNeeds(); renderBoard(); renderAgents(); });
+  else if (S.mode === "project" && S.state) whenIdle(renderTimes);
 }, 15000);
 
 // ?demo: fake the v2 routes in the page (demo.js) for trying the dashboard without them.
