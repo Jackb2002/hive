@@ -11,7 +11,7 @@ Argument: where to start, a date (`2026-12-01`) or a UTC time (`2026-12-01T09:00
      -f ${CLAUDE_PLUGIN_ROOT}/skills/retro/stats.jq "${TMPDIR:-/tmp}/hive-events.jsonl"
    ```
    `events.sh` reads hived's `GET /api/projects/{p}/events` when hived answers, else `.hive/events.jsonl`, and says which on stderr. Use its numbers as they are; don't recount events by hand. If it fell back to the file while hived is running, say the retro misses every event hived took directly (most of them).
-2. **Questions about hive:** with hived (`${CLAUDE_PLUGIN_ROOT}/docs/components/skills.md#hived-or-the-files`), the open ones with `about: hive` from `roundup`; without, every `.hive/questions.md` entry with `about: hive` raised in the period. Events don't record `about`, so answered questions only show from the file.
+2. **Questions about hive:** the open ones with `about: hive` from `roundup` (`${CLAUDE_PLUGIN_ROOT}/docs/components/skills.md#hive-needs-hived`; without hive's tools, say `hive needs hived` for this part and leave it out). Events don't record `about`, so answered questions aren't listed.
 3. **Write `.hive/retro-<today>.md`** (add `-2`, `-3` if it exists), under about 80 lines:
    - `# Retro: <project>, <from date> to <to date>` and a `period:` line with the exact times, the source and the event count.
    - **Tasks:** one table row per task: stage now, time in each stage (`building`, `verifying`, `review`, `needs-you`), gate runs / fails / gave up, findings by severity, times sent back to `building` and why.

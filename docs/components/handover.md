@@ -11,16 +11,16 @@
 Source: [`skills/handover/SKILL.md`](../../skills/handover/SKILL.md).
 
 ## Child brief
-Stands alone: the child reads its task from the brief, not from its board copy, and needs nothing else from the organiser's conversation. Under about 60 lines.
+Stands alone: the child reads its task and the board's rules from the brief and needs nothing else from the organiser's conversation. Under about 60 lines.
 
 | Section | Holds |
 |---|---|
 | **Name** | First line: `{Project} : T<n> <Title>` |
 | **Where you are** | First, the repo check: run `git rev-parse --path-format=absolute --git-common-dir`; if it isn't `<the project's common dir>` (for example `/path/to/project/.git`), stop before anything else: say you were started in the wrong repo, give both paths, and don't claim or build. Then: your own worktree, on your own branch cut from `<default>` at `<commit>`; the branch is whatever `git branch --show-current` says. If you're on the default branch or in the main checkout (`git rev-parse --absolute-git-dir` equals `git rev-parse --path-format=absolute --git-common-dir`), stop: say so and don't build. Never switch branches, never touch other worktrees or the main checkout, never push or merge; the organiser merges |
 | **The task** | Id and title, `spec` link, `depends` (all `done`), `files` globs, and the done-when list word for word |
-| **Rules** | The board's `## Rules` copied in; `serial_files`, and whether this task may touch them; the project's checks (`on_stop`), which gate every stop |
-| **How to work** | `/hive:build T<n>`, then `/hive:review`. With hived: claim, move and tick only through the tools (`claim_task` with your branch, `tick` for each item met, including manual ones once the person confirms), and never edit `.hive/board.md`, not even your copy. Without hived: don't edit `.hive/board.md` in this worktree; report stages and ticks instead |
-| **Stop and ask** | Each question follows the [prompt rule](organiser.md#prompts-that-need-you): one decision, the options in the text, what happens on each answer. A file outside `files` is needed; the spec is missing what an item needs; a hived tool refuses (its text is the answer); the gate is used up. Say what and why in the report; don't work around it. Questions about hive itself: with hived `ask(question, about: "hive")` with no `task`; otherwise put them under friction |
+| **Rules** | The board's rules (`get_rules`) copied in; `serial_files`, and whether this task may touch them; the project's checks (`on_stop`), which gate every stop |
+| **How to work** | `/hive:build T<n>`, then `/hive:review`. Claim, move and tick only through hive's tools (`claim_task` with your branch, `tick` for each item met, including manual ones once the person confirms). If the tools aren't connected, stop: hive needs hived |
+| **Stop and ask** | Each question follows the [prompt rule](organiser.md#prompts-that-need-you): one decision, the options in the text, what happens on each answer. A file outside `files` is needed; the spec is missing what an item needs; a hived tool refuses (its text is the answer); the gate is used up. Say what and why in the report; don't work around it. Questions about hive itself: `ask(question, about: "hive")` with no `task` |
 | **Report** | The [report](#report) form, as your last message |
 
 ## Report
@@ -38,8 +38,8 @@ Sources:
 | Source | Gives |
 |---|---|
 | Master doc (`project.spec`) | What the project is, where the docs are |
-| `.hive/board.md`, or hived's `list_tasks` | Ready tasks, in-progress work, who owns what |
-| `.hive/questions.md`, or hived's `roundup` | Open questions to settle |
+| hived's `list_tasks` and `get_rules` | Ready tasks, in-progress work, who owns what, the board's rules |
+| hived's `roundup` | Open questions to settle |
 | `git status`, `git log` | Uncommitted work, recent changes |
 | The current conversation | Decisions and findings not yet in the docs (the skill writes these into the docs first, then refers to them) |
 

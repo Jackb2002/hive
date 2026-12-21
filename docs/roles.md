@@ -31,7 +31,7 @@ Each role is a subagent with its own short prompt and **only the tools its job n
 | measurement tasks | Analyst |
 | docs tasks | Writer |
 
-A task names its role with an optional `role:` field on the board (one of the eight names, lower case; none means Developer). `/hive:plan` sets it on design, measurement, docs and other non-building tasks, and `/hive:build` runs the agent for it. hived stores it (`tasks.role`) and refuses a board with an unknown role, naming the line.
+A task names its role with an optional `role` field on the board (one of the eight names, lower case; none means Developer). `/hive:plan` sets it on design, measurement, docs and other non-building tasks, and `/hive:build` runs the agent for it. hived stores it (`tasks.role`) and refuses an unknown role (`add_task` and `edit_task` answer `BadTask`).
 
 ## Levels
 

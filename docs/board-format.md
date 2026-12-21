@@ -1,13 +1,17 @@
-# Contract: task board format
+# Contract: the board and its export format
 
 [← plan](../PLAN.md)
 
-File: `.hive/board.md` in the project root. Written by the planner; read by every skill. **Changing this format is a breaking change:** update every skill and hived at the same time.
+The board (tasks and the project's rules) lives in [hived](components/hived.md)'s database ([contract](hived-contract.md#the-board-lives-in-hived-t24)). Sessions read and change it only through hive's [MCP tools](hived-contract.md#mcp-tools) (`list_tasks`, `add_task`, `edit_task`, `remove_task`, `get_rules`, `set_rules`, …); the [dashboard](components/dashboard.md) through its HTTP routes. There is no board file in the repo.
 
-## Format
+This page documents the board's fields and rules, and the Markdown that `hived export <project>` prints for reading or pasting. Nothing writes that Markdown into the repo, and the planner doesn't write it. hived reads this format once, to import an old `.hive/board.md` (then renamed `.hive/board.md.imported`). **Changing the fields or the format is a breaking change:** update every skill and hived at the same time.
+
+## Export format
 
 ```markdown
 # Board: <project>
+
+<intro>
 
 ## Rules
 - Only T4 may change `Cargo.toml` or `Cargo.lock`.
@@ -28,22 +32,25 @@ File: `.hive/board.md` in the project root. Written by the planner; read by ever
 
 | Field | Values |
 |---|---|
-| `status` | A [stage](stages.md): `planned` · `building` · `verifying` · `review` · `needs-you` · `done` · `blocked` |
-| `depends` | `none`, or task ids separated by commas (`T1, T2`) |
-| `owner` | `none`, or the branch name working on it |
+| id | `T<n>`, given out by hived when the task is added (`add_task`); never chosen by the caller |
+| title | One short imperative line |
+| `status` | A [stage](stages.md): `backlog` · `spec` · `planned` · `building` · `verifying` · `review` · `needs-you` · `done` · `blocked`. A new task starts in `backlog`, `spec` or `planned` (the default); after that it moves only through `claim_task`, `move_task` and `release_task` |
+| `depends` | `none`, or task ids separated by commas (`T1, T2`). They must be on the board and may not make a cycle |
+| `owner` | `none`, or the branch of the task's open claim |
 | `role` | Optional: `product` · `architect` · `designer` · `developer` · `tester` · `reviewer` · `analyst` · `writer` ([roles](roles.md)). Left out means `developer`; an unknown role is an error |
 | `files` | glob patterns of files this task may touch. Tasks that could be ready at the same time must not overlap (see rules) |
 | `spec` | link to the doc section describing the work |
-| `done-when` | checklist that can be checked objectively; the gates cover tests and lint on top. An item starting with `Manual check:` needs a person: see [manual items](#manual-items) |
+| `done-when` | checklist that can be checked objectively; the gates cover tests and lint on top. An item starting with `Manual check:` needs a person: see [manual items](#manual-items). Items are ticked only through `tick` |
 
-## Board rules section
-Optional `## Rules` list right after the title: rules every task must follow, written once instead of in each task's done-when. The planner writes it; the implementer and reviewer read it as part of every task.
+## Board rules
+The project's rules (`get_rules`, `set_rules`; `## Rules` in the export): one-line rules every task must follow, written once instead of in each task's done-when. The planner sets them; the implementer and reviewer read them as part of every task. The intro is free text shown above them.
 
 ## Manual items
 The gate can only check what tests and lint can. Anything else (a click, a hotkey in another app, a permission prompt) is a done-when item starting with `Manual check:`. A task with unticked manual items goes to `needs-you` after the gate passes, not to `review`; a person ticks them, then it moves on.
 
 ## Rules
-- Task ids are never reused.
+The planner plans by these; hived enforces ids and readiness, and refuses a claim whose `files` overlap a task in progress.
+- Task ids are never reused: a removed task's id is never given out again.
 - A task is only ready when every task in `depends` is `done`.
 - A task in contract phase (shared interfaces) has no siblings in parallel.
 - **Overlap** only matters between tasks that could be ready together: two tasks where neither depends on the other, directly or through other tasks. Tasks already ordered by `depends` may touch the same files.

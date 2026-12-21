@@ -34,10 +34,10 @@ claude plugin install hive-panel@hive-local --scope local
 It loads in the next session opened on that folder (or after `/reload-plugins`); `/hive-board` opens the pane. Its actions need a hived with the v2 write routes, which reads its token from `~/.hive/token` (created by hived on first start). After `marketplace.json` or the mod changes, run `claude plugin marketplace update hive-local` first.
 
 ## Per project
-Add `.hive/events.jsonl` to the project's `.gitignore`: it's a local log ([events](events.md)).
+Add `.hive/events.jsonl` to the project's `.gitignore`: it's a local log ([events](events.md)). A project that had a `.hive/board.md` before T24 gets it imported into hived once, then renamed `.hive/board.md.imported`; ignore both (`/.hive/board.md` and `/.hive/board.md.imported*`) and don't commit either.
 
 ## hived (v1)
-The plugin's MCP server needs the `hived` binary. Build and install it once, and again after hived changes:
+hive needs hived: the board lives only in its database, and every skill reads and changes it through the plugin's MCP server ([skills](components/skills.md#hive-needs-hived)). If a skill says `hive needs hived: the hive MCP server isn't connected`, install or rebuild hived as below and start a new session. The plugin's MCP server needs the `hived` binary. Build and install it once, and again after hived changes:
 ```bash
 cargo install --path /Users/jackpersonal/Projects/hive-kiln/hive/hived
 ```

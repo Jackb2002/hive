@@ -16,15 +16,15 @@
     child session (own worktree and branch) ── /hive:build T3, /hive:review, gated
       │ claim_task / move_task / tick / ask
       ▼
-    hived (the board; .hive/board.md in the main checkout is its mirror)
+    hived (the board: tasks and rules)
 ```
 
 ## The role
 | Owns | How |
 |---|---|
-| **Its place** | The project's main checkout, on the default branch, always. It never switches branches there: children branch from it, and hived pauses the board mirror while it's off the default branch (kiln's T3 once ran in the main checkout) |
+| **Its place** | The project's main checkout, on the default branch, always. It never switches branches there: children branch from it and merges land on it (kiln's T3 once ran in the main checkout) |
 | **Starting children** | One child session per task, each in its own new worktree and branch, started from its brief. At most `[organiser] max_children` at once (2 if unset). No two children whose `files` could meet; a task touching `serial_files` runs with no other serial-file child, and starts first |
-| **The board** | With hived, children claim, move and tick through the tools themselves and the organiser only reads (`list_tasks`, `roundup`) and commits the main checkout's mirror. Without hived, only the organiser edits `.hive/board.md`, on the default branch, from children's reports |
+| **The board** | It lives in hived ([hive needs hived](skills.md#hive-needs-hived)). Children claim, move and tick through the tools themselves; the organiser reads (`list_tasks`, `get_rules`, `roundup`), approves plans with `move_task`, and adds new tasks found in reports with `add_task` on your yes. There's no board file to commit |
 | **Reports** | Each child ends with a [report](handover.md#report). The organiser checks it against the branch (head commit, diff inside `files`) before applying it, and compares it with hived's state |
 | **The needs-you queue** | One list across every child: manual checks with the child's steps, merges, answers, failed gates, ordered by how many tasks each unblocks. The same list is on the [dashboard](dashboard.md) and panel; you answer in either place or in the organiser session |
 | **Merge order** | `/hive:merge`: serial-file tasks first, then one branch at a time (rebase, merge, gate on the default branch, `done`). A conflict or a red gate goes back to `building` |
@@ -36,8 +36,8 @@
 |---|---|
 | `/hive:organise` | The needs-you queue, the children (stage, branch, session state), what's ready and how many slots are free; offers to start the ready set |
 | `/hive:organise start T3 T5` | Checks each against the limits above, writes each brief with `/hive:handover T<n>`, starts each child (no ids: the ready set) |
-| `/hive:organise report` | Applies children's reports: checks each against its branch, updates the board (files only), queues manual checks, turns friction into questions |
-| `/hive:organise merge [T<n>]` | Runs `/hive:merge`, commits the board, archives the merged children (asks first under `archive_after_merge = "no"`), shows what became ready |
+| `/hive:organise report` | Applies children's reports: checks each against its branch, compares it with hived's state, queues manual checks, turns friction into questions |
+| `/hive:organise merge [T<n>]` | Runs `/hive:merge`, archives the merged children (asks first under `archive_after_merge = "no"`), shows what became ready |
 
 A child counts from when its brief is written (`.hive/briefs/T<n>.md`), not from its claim, so two starts in a row can't overrun `max_children` or overlap before the first child has claimed.
 
@@ -49,11 +49,11 @@ A child counts from when its brief is written (`.hive/briefs/T<n>.md`), not from
 - **Names:** `{Project} : {CurrentTask}`, spaces around the colon: `Kiln : T3 Hotkeys`, `Hive : Organiser`. `{Project}` is `project.name` with a capital first letter.
 - **Role sessions** (one organiser per project) are long-lived and kept. Agent levels (Lead, Senior, Junior) are a different thing: they're for [agents](agents.md), not sessions.
 - **Child sessions** are one task each: a fresh context in its own worktree and branch, started from the task's brief, archived after the merge.
-- Children don't message other sessions with findings (kiln's Q5: that failed across projects); findings go in the report or, with hived, as questions.
+- Children don't message other sessions with findings (kiln's Q5: that failed across projects); findings go in the report or as questions.
 
 ## The child's side
-- **Brief** ([form](handover.md#child-brief)): the folder and branch, the task in full, the board's `## Rules`, `serial_files` and checks, how to work, when to stop, and the report form.
-- **Builds** with `/hive:build T<n>` (which claims, with hived) and `/hive:review`. It never edits `.hive/board.md`: with hived, state goes through the tools (manual items too, with `tick`, which kiln's Q9 found missing); without hived, it reports.
+- **Brief** ([form](handover.md#child-brief)): the folder and branch, the task in full, the board's rules (`get_rules`), `serial_files` and checks, how to work, when to stop, and the report form.
+- **Builds** with `/hive:build T<n>` (which claims) and `/hive:review`. State goes through the tools (manual items too, with `tick`, which kiln's Q9 found missing).
 - **Report** ([form](handover.md#report)) as its last message.
 
 ## Gates across sessions
@@ -72,4 +72,4 @@ Every prompt the person has to answer (an `ask`, a task moved to `needs-you`, a 
 
 ## Not verified yet
 - The app path end to end: starting, finding and archiving real child sessions wasn't run while kiln was live; it follows the session tools' documented inputs.
-- With hived, the organiser was walked against the [contract](../hived-contract.md#mcp-tools), not run against a live hived.
+- The organiser was walked against the [contract](../hived-contract.md#mcp-tools), not run against a live hived. The T24 board tools (`add_task` for left-open items, `get_rules` for briefs) likewise.

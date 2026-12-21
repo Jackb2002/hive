@@ -4,5 +4,6 @@
 .claude/settings.local.json
 .hive/briefs/
 
-# The board lives in hived; this file is a local mirror (T24 removes it).
+# hived holds the board. An old board file is imported once and renamed; never commit either.
 /.hive/board.md
+/.hive/board.md.imported*
