@@ -2,7 +2,8 @@
 //! directory (a worktree has its own copy, so it counts), named by its `project.name`.
 //! Its root is the main checkout, even from a task worktree: that is where the board file is.
 
-use std::path::{Path, PathBuf};
+use std::ffi::OsString;
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 /// A project found on disk.
@@ -47,6 +48,99 @@ pub fn find(start: &Path) -> Result<Project, FindError> {
         });
     }
     Err(FindError::NotFound(start.to_path_buf()))
+}
+
+/// Whether `dir` is a scratch folder: under the system temp folder (`$TMPDIR`, /tmp, /var/folders,
+/// /var/tmp, and their /private forms on macOS) or with a path component named `scratchpad`.
+/// The same rule as `hive_is_scratch` in `scripts/events.sh`: `dir` is resolved physically,
+/// and compared on path-component boundaries, so /tmpfoo is not scratch.
+pub fn is_scratch(dir: &Path) -> bool {
+    let tmpdir = std::env::var_os("TMPDIR")
+        .filter(|t| !t.is_empty())
+        .and_then(|t| Path::new(&t).canonicalize().ok());
+    is_scratch_with(dir, tmpdir.as_deref())
+}
+
+fn is_scratch_with(dir: &Path, tmpdir: Option<&Path>) -> bool {
+    let resolved = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let dir = format!("{}/", resolved.to_string_lossy().trim_end_matches('/'));
+    if dir.contains("/scratchpad/") {
+        return true;
+    }
+    let fixed = [
+        "/tmp",
+        "/private/tmp",
+        "/var/folders",
+        "/private/var/folders",
+        "/var/tmp",
+        "/private/var/tmp",
+    ];
+    let tmpdir = tmpdir.map(|t| t.to_string_lossy().into_owned());
+    tmpdir
+        .iter()
+        .map(String::as_str)
+        .chain(fixed)
+        .map(|t| t.trim_end_matches('/'))
+        .filter(|t| !t.is_empty())
+        .any(|t| dir.starts_with(&format!("{t}/")))
+}
+
+/// Whether this process would use the live database, `~/.hive/hive.db`: `HIVE_DB` is unset, or
+/// names that same file.
+pub fn uses_live_db() -> bool {
+    uses_live_db_with(std::env::var_os("HIVE_DB"), std::env::var_os("HOME"))
+}
+
+fn uses_live_db_with(hive_db: Option<OsString>, home: Option<OsString>) -> bool {
+    let Some(hive_db) = hive_db else { return true };
+    let Some(home) = home else { return false };
+    let live = Path::new(&home).join(".hive").join("hive.db");
+    let (db, live) = (resolve(Path::new(&hive_db)), resolve(&live));
+    db == live || same_file(&db, &live)
+}
+
+/// Whether two existing paths are the same file (a hard link, say).
+#[cfg(unix)]
+fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn same_file(_: &Path, _: &Path) -> bool {
+    false
+}
+
+/// `path` with symlinks resolved as far as it exists (the file itself may not yet), following
+/// a dangling symlink to where it points, and with `.` and `..` worked out past that point.
+fn resolve(path: &Path) -> PathBuf {
+    resolve_hops(path, 0)
+}
+
+fn resolve_hops(path: &Path, hops: u32) -> PathBuf {
+    if let Ok(p) = path.canonicalize() {
+        return p;
+    }
+    if hops < 40
+        && let Ok(target) = std::fs::read_link(path)
+    {
+        let parent = path.parent().unwrap_or(Path::new(""));
+        return resolve_hops(&parent.join(target), hops + 1);
+    }
+    let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return path.to_path_buf();
+    };
+    match path.components().next_back() {
+        Some(Component::ParentDir) => {
+            let up = resolve_hops(parent, hops);
+            up.parent().map(Path::to_path_buf).unwrap_or(up)
+        }
+        Some(Component::Normal(name)) => resolve_hops(parent, hops).join(name),
+        _ => resolve_hops(parent, hops),
+    }
 }
 
 /// `dir`'s counterpart in the main checkout of its git repository: the parent of
@@ -187,5 +281,77 @@ mod tests {
         assert!(matches!(find(&deep), Err(FindError::NoName(_))));
 
         std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn scratch_rule_matches_the_hook_script() {
+        let yes = |p: &str| is_scratch_with(Path::new(p), None);
+        assert!(yes("/tmp/x"));
+        assert!(yes("/tmp"));
+        assert!(yes("/private/tmp/x/y"));
+        assert!(yes("/var/folders/ab/cd/T/proj"));
+        assert!(yes("/private/var/folders/ab/T/proj"));
+        assert!(yes("/var/tmp/p"));
+        assert!(yes("/private/var/tmp/p"));
+        assert!(yes("/home/me/scratchpad/p"));
+        assert!(yes("/home/me/scratchpad"));
+        assert!(!yes("/tmpfoo/x"));
+        assert!(!yes("/home/me/tmp/x"));
+        assert!(!yes("/home/me/scratchpads/x"));
+        assert!(!yes("/Users/me/Projects/hive"));
+        assert!(!yes("/"));
+        // $TMPDIR counts, but an empty or root one doesn't.
+        assert!(is_scratch_with(
+            Path::new("/data/t/p"),
+            Some(Path::new("/data/t"))
+        ));
+        assert!(!is_scratch_with(
+            Path::new("/data/p"),
+            Some(Path::new("/data/t"))
+        ));
+        assert!(!is_scratch_with(Path::new("/data/p"), Some(Path::new("/"))));
+        assert!(!is_scratch_with(Path::new("/data/p"), Some(Path::new(""))));
+    }
+
+    #[test]
+    fn real_temp_folder_is_scratch() {
+        assert!(is_scratch(&std::env::temp_dir()));
+        let tmp = std::env::temp_dir().join(format!("hived-scratch-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        assert!(is_scratch(&tmp));
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn live_db_is_unset_or_the_home_one() {
+        let os = |s: &str| Some(OsString::from(s));
+        let home = std::env::temp_dir().join(format!("hived-home-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let h = Some(home.clone().into_os_string());
+        let live = home.join(".hive/hive.db");
+        assert!(uses_live_db_with(None, h.clone()));
+        assert!(uses_live_db_with(
+            Some(live.clone().into_os_string()),
+            h.clone()
+        ));
+        // Written differently (a `..` through a missing folder is not resolved, a `.` is).
+        assert!(uses_live_db_with(
+            Some(home.join("./.hive/hive.db").into_os_string()),
+            h.clone()
+        ));
+        assert!(!uses_live_db_with(os("/tmp/other.db"), h.clone()));
+        assert!(!uses_live_db_with(
+            Some(home.join("hive.db").into_os_string()),
+            h
+        ));
+        assert!(!uses_live_db_with(os("/tmp/other.db"), None));
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn live_db_through_dot_dot_in_a_missing_folder() {
+        let home = std::env::temp_dir().join(format!("hived-livedb-dotdot-{}", std::process::id()));
+        let via = home.join(".hive/nope/../hive.db");
+        assert!(uses_live_db_with(Some(via.into()), Some(home.into())));
     }
 }
