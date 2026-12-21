@@ -18,7 +18,7 @@ git_dir="$(git -C "$PROJECT_DIR" rev-parse --absolute-git-dir 2>/dev/null)"
 # field <name>: a top-level string field of the hook input (empty if missing or no jq).
 field() { command -v jq >/dev/null && printf '%s' "$input" | jq -r --arg k "$1" '.[$k] // empty | strings' 2>/dev/null; }
 
-event="$(field hook_event_name)"; event="${event:-Stop}"
+event="$(field hook_event_name)"; [[ "$event" =~ ^[A-Za-z]+$ ]] || event=Stop   # it names a file below
 
 # Keep the last input of each event, so a person can see what Claude Code actually sends.
 if [ -n "$git_dir" ]; then
@@ -78,10 +78,20 @@ cmd="$(hive_get on_stop)"
 [ -n "$cmd" ] || allow
 max="$(hive_get max_stop_retries)"; [[ "$max" =~ ^[0-9]+$ ]] || max=3
 
-session="$(field session_id)"; agent="$(field agent_id)"
-counter="${TMPDIR:-/tmp}/hive-gate-${session:-unknown}${agent:+-$agent}"
+# The retry counter: one file per session (and subagent). Ids are cut to 100 bytes of
+# [A-Za-z0-9._-] so the name is always a valid file name. Where TMPDIR can't hold it, it goes in
+# the git dir; where neither can, the gate lets the stop through rather than block forever.
+safe_id() { printf '%s' "$1" | LC_ALL=C tr -c 'A-Za-z0-9._-' '_' | LC_ALL=C cut -c1-100; }
+session="$(safe_id "$(field session_id)")"; agent="$(safe_id "$(field agent_id)")"
+name="hive-gate-${session:-unknown}${agent:+-$agent}"
+tmp="${TMPDIR:-/tmp}"; tmp="${tmp%/}"
+counter="$tmp/$name"
+if [ -d "$counter" ] || { [ -e "$counter" ] && [ ! -w "$counter" ]; } || { [ ! -e "$counter" ] && [ ! -w "$tmp" ]; }; then
+  counter="$git_dir/hive-hooks/$name"
+fi
 
-tries=$(( $(cat "$counter" 2>/dev/null || echo 0) + 1 ))
+prev="$(cat "$counter" 2>/dev/null)"; [[ "$prev" =~ ^[0-9]+$ ]] || prev=0   # never evaluate its contents
+tries=$(( prev + 1 ))
 started=$(date +%s)
 if out="$(cd "$PROJECT_DIR" && bash -c "$cmd" 2>&1)"; then
   rm -f "$counter"
@@ -90,7 +100,10 @@ if out="$(cd "$PROJECT_DIR" && bash -c "$cmd" 2>&1)"; then
 fi
 
 gate_event fail "$tries"
-echo "$tries" > "$counter"
+if ! { printf '%s\n' "$tries" > "$counter"; } 2>/dev/null; then
+  echo "hive gate: checks failed, but the retry count can't be saved ($counter); letting the stop through." >&2
+  allow
+fi
 if [ "$tries" -gt "$max" ]; then
   rm -f "$counter"
   hive_event needs-you '{"reason":"gate-exhausted"}' "$agent_name" "$agent_level"

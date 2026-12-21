@@ -55,12 +55,13 @@ hive_is_scratch() {
 # Scratch projects (see hive_is_scratch) are not sent, so they stay out of the live hived's
 # projects list: hive_post fails and the event goes to the file. Setting HIVE_PORT (non-empty)
 # explicitly overrides that. HIVE_DEFAULT_PORT replaces only the 7473 default (tests use it to
-# aim at a dummy listener); it does not count as setting HIVE_PORT.
+# aim at a dummy listener); it does not count as setting HIVE_PORT. HIVE_DEFAULT_PORT set but
+# empty means no default at all: nothing is POSTed and the event goes to the file.
 hive_post() {
   local port code
   if [ -z "${HIVE_PORT:-}" ]; then
     hive_is_scratch "$PROJECT_DIR" && return 1
-    port="${HIVE_DEFAULT_PORT:-7473}"
+    port="${HIVE_DEFAULT_PORT-7473}"   # set but empty: no default, so no POST (the event goes to the file)
   else
     port="$HIVE_PORT"
   fi
@@ -84,6 +85,7 @@ hive_event() {
     project="$(hive_project_name)"
     [ -n "$project" ] || exit 0
     session="$(printf '%s' "${input:-}" | jq -r '.session_id // empty | strings' 2>/dev/null)"
+    session="${session:0:200}"   # a huge session_id must not overflow jq's argument limit
     branch="$(git -C "$PROJECT_DIR" symbolic-ref --quiet --short HEAD 2>/dev/null)"
     task="${5:-$(hive_branch_task "$branch")}"
     line="$(jq -cn \
@@ -99,7 +101,14 @@ hive_event() {
        + (if $data != null and $data != {} then {data: $data} else {} end)' 2>/dev/null)" || exit 0
     [ -n "$line" ] || exit 0
     hive_post "$line" && exit 0
-    mkdir -p "$PROJECT_DIR/.hive" 2>/dev/null && printf '%s\n' "$line" >> "$PROJECT_DIR/.hive/events.jsonl"
+    mkdir -p "$PROJECT_DIR/.hive" 2>/dev/null || exit 0
+    # A write that fails partway (disk full) is cut back off, so no half line is left for the
+    # next event to be glued onto. XFSZ ignored: past a file-size limit the write fails instead.
+    f="$PROJECT_DIR/.hive/events.jsonl"; size=0
+    [ -f "$f" ] && size="$(wc -c < "$f" | tr -d ' ')"
+    trap '' XFSZ
+    printf '%s\n' "$line" >> "$f" && exit 0
+    [ -f "$f" ] && [[ "$size" =~ ^[0-9]+$ ]] && dd if=/dev/null of="$f" bs=1 seek="$size" count=0
   ) 2>/dev/null
   return 0
 }
