@@ -28,7 +28,7 @@
 | **Reports** | Each child ends with a [report](handover.md#report). The organiser checks it against the branch (head commit, diff inside `files`) before applying it, and compares it with hived's state |
 | **The needs-you queue** | One list across every child: manual checks with the child's steps, merges, answers, failed gates, ordered by how many tasks each unblocks. The same list is on the [dashboard](dashboard.md) and panel; you answer in either place or in the organiser session |
 | **Merge order** | `/hive:merge`: serial-file tasks first, then one branch at a time (rebase, merge, gate on the default branch, `done`). A conflict or a red gate goes back to `building` |
-| **Housekeeping** | After a merge, with your yes, archives the child's session (and so its worktree). Never clears or reuses one: a fresh context per task is the point |
+| **Housekeeping** | After a merge, archives the child's session (and so its worktree) by itself; with `archive_after_merge = "no"` it asks first. Never clears or reuses one: a fresh context per task is the point |
 | **Friction** | Anything a child reports about hive itself becomes an `about: hive` question |
 
 ## Command: `/hive:organise`
@@ -37,7 +37,7 @@
 | `/hive:organise` | The needs-you queue, the children (stage, branch, session state), what's ready and how many slots are free; offers to start the ready set |
 | `/hive:organise start T3 T5` | Checks each against the limits above, writes each brief with `/hive:handover T<n>`, starts each child (no ids: the ready set) |
 | `/hive:organise report` | Applies children's reports: checks each against its branch, updates the board (files only), queues manual checks, turns friction into questions |
-| `/hive:organise merge [T<n>]` | Runs `/hive:merge`, commits the board, offers to archive the merged children, shows what became ready |
+| `/hive:organise merge [T<n>]` | Runs `/hive:merge`, commits the board, archives the merged children (asks first under `archive_after_merge = "no"`), shows what became ready |
 
 A child counts from when its brief is written (`.hive/briefs/T<n>.md`), not from its claim, so two starts in a row can't overrun `max_children` or overlap before the first child has claimed.
 

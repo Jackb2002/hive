@@ -207,12 +207,12 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [x] A test does each action against a scratch hived and sees it delivered once
 
 ## T18: Dashboard card polish
-- status: building
+- status: review
 - depends: T17
 - owner: claude/t18-card-polish-79ba18
 - role: designer
 - files: hived/assets/dashboard.js, hived/assets/*.css
 - spec: docs/components/dashboard.md
 - done-when:
-  - [ ] A merge card doesn't repeat the bare word "merge" under its title; a question card doesn't show the question twice; a ticked manual check doesn't show its text twice
-  - [ ] Cards don't redraw while the person is mid-click or typing (seen: buttons moved and went stale between clicks during the T7 check)
+  - [x] A merge card doesn't repeat the bare word "merge" under its title; a question card doesn't show the question twice; a ticked manual check doesn't show its text twice
+  - [x] Cards don't redraw while the person is mid-click or typing (seen: buttons moved and went stale between clicks during the T7 check)
