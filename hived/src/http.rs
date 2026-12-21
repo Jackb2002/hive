@@ -1077,18 +1077,15 @@ pub async fn pause(
         Ok(b) => b,
         Err(r) => return r,
     };
-    let by: String =
-        b.by.map(|s| {
-            s.chars()
-                .filter(|c| c.is_ascii_alphanumeric() || "-_ .".contains(*c))
-                .take(40)
-                .collect()
-        })
-        .filter(|s: &String| !s.trim().is_empty())
-        .unwrap_or_else(|| "dashboard".into());
+    let by = pause_by(b.by);
     act(&store, move |s| -> Result<Value, ActionError> {
         let root = project_root(s, &p)?;
-        let (state, changed) = crate::pause::pause(std::path::Path::new(&root), &by)?;
+        let _one = PAUSE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (state, changed) =
+            crate::pause::pause(std::path::Path::new(&root), &by).map_err(|e| match e {
+                crate::pause::PauseError::NoGit => ActionError::BadInput(e.to_string()),
+                crate::pause::PauseError::Other(e) => ActionError::Other(e),
+            })?;
         if changed {
             s.append_event(&pause_event(&p, EventKind::ProjectPaused, &state.by))?;
         }
@@ -1108,17 +1105,32 @@ pub async fn resume(
         Ok(b) => b,
         Err(r) => return r,
     };
-    let by =
-        b.by.filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "dashboard".into());
+    let by = pause_by(b.by);
     act(&store, move |s| -> Result<Value, ActionError> {
         let root = project_root(s, &p)?;
+        let _one = PAUSE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         if crate::pause::resume(std::path::Path::new(&root))? {
             s.append_event(&pause_event(&p, EventKind::ProjectResumed, &by))?;
         }
         Ok(json!({ "paused": null }))
     })
     .await
+}
+
+/// Holds a pause or resume and its event together, so concurrent calls send events in the
+/// order the marker changed.
+static PAUSE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Who paused or resumed: up to 40 of `[A-Za-z0-9 ._-]`, `dashboard` when empty.
+fn pause_by(by: Option<String>) -> String {
+    by.map(|s| {
+        s.chars()
+            .filter(|c| c.is_ascii_alphanumeric() || "-_ .".contains(*c))
+            .take(40)
+            .collect::<String>()
+    })
+    .filter(|s| !s.trim().is_empty())
+    .unwrap_or_else(|| "dashboard".into())
 }
 
 fn project_root(s: &dyn Store, p: &str) -> Result<String, ActionError> {

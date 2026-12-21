@@ -434,6 +434,7 @@ function showStale(on) {
   main.hidden = on;
   if (on) main.dataset.stale = "1";
   else delete main.dataset.stale;
+  renderPauseCtl();   // its button is off while the paused state may be out of date
   if (on) {
     $("drawer").hidden = true;
     $("scrim").hidden = true;
@@ -540,8 +541,8 @@ function kindClass(e) {
 // ---------- actions ----------
 
 function redraw() {
-  renderPauseCtl();
   keepFocus(() => {
+    renderPauseCtl();
     if (S.mode === "project" && $("board")) { renderNeeds(); renderBoard(); }
     renderDrawer();
   });
@@ -791,7 +792,7 @@ function renderPauseCtl() {
     p ? h("span", { class: "badge warn", title: `Paused by ${p.by}: gates skip on_stop, build and organise start nothing` },
       `Paused${p.since ? ` since ${p.since.replace("T", " ").replace(/:\d\dZ$/, "Z")}` : ""}`) : null,
     h("button", {
-      class: "btn", type: "button", "data-fk": "pause:btn", disabled: busy,
+      class: "btn", type: "button", "data-fk": "pause:btn", disabled: busy || isStale(),
       title: p ? "Turn the stop gates back on" : "Skip the stop gates, and start no builds, until resumed",
       onclick: () => act(key, p ? "Resumed" : "Paused", "POST",
         `/api/projects/${enc(S.name)}/${p ? "resume" : "pause"}`, { by: "dashboard" }),

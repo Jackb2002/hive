@@ -261,36 +261,12 @@ impl Store for SqliteStore {
     }
 
     fn project(&self, name: &str) -> anyhow::Result<Option<ProjectState>> {
-        let mut conn = self.lock();
-        let tx = conn.transaction()?;
-        let root: Option<String> = tx
-            .query_row("SELECT root FROM projects WHERE name = ?1", [name], |r| {
-                r.get(0)
-            })
-            .optional()?;
-        let Some(root) = root else { return Ok(None) };
-        let tasks = task_views(&tx, name)?;
-        let open_questions = load_questions(&tx, name, true)?;
-        let needs_you = needs_you(&tx, name, &tasks, &open_questions)?;
-        let mut events: Vec<Event> = tx
-            .prepare(&format!(
-                "SELECT {EVENT_COLUMNS} FROM events WHERE project = ?1 AND {} ORDER BY id DESC LIMIT ?2",
-                known_kinds()
-            ))?
-            .query_map(params![name, RECENT_EVENTS as i64], event_from_row)?
-            .collect::<rusqlite::Result<_>>()?;
-        events.reverse();
-        let paused = crate::pause::read(std::path::Path::new(&root));
-        Ok(Some(ProjectState {
-            name: name.to_string(),
-            root,
-            paused,
-            agents: agents(&tx, name)?,
-            tasks,
-            needs_you,
-            open_questions,
-            events,
-        }))
+        // The pause marker is read after the store's lock is let go: it runs git.
+        let Some(mut state) = self.project_locked(name)? else {
+            return Ok(None);
+        };
+        state.paused = crate::pause::read(std::path::Path::new(&state.root));
+        Ok(Some(state))
     }
 
     fn append_event(&self, event: &Event) -> anyhow::Result<i64> {
@@ -389,5 +365,40 @@ impl Store for SqliteStore {
 
     fn act_give_back(&self, project: &str, event: i64, session: String) -> Result<(), ActionError> {
         self.give_back(project, event, session)
+    }
+}
+
+impl SqliteStore {
+    /// `project` without the pause state, all under the store's lock.
+    fn project_locked(&self, name: &str) -> anyhow::Result<Option<ProjectState>> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let root: Option<String> = tx
+            .query_row("SELECT root FROM projects WHERE name = ?1", [name], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let Some(root) = root else { return Ok(None) };
+        let tasks = task_views(&tx, name)?;
+        let open_questions = load_questions(&tx, name, true)?;
+        let needs_you = needs_you(&tx, name, &tasks, &open_questions)?;
+        let mut events: Vec<Event> = tx
+            .prepare(&format!(
+                "SELECT {EVENT_COLUMNS} FROM events WHERE project = ?1 AND {} ORDER BY id DESC LIMIT ?2",
+                known_kinds()
+            ))?
+            .query_map(params![name, RECENT_EVENTS as i64], event_from_row)?
+            .collect::<rusqlite::Result<_>>()?;
+        events.reverse();
+        Ok(Some(ProjectState {
+            name: name.to_string(),
+            root,
+            paused: None,
+            agents: agents(&tx, name)?,
+            tasks,
+            needs_you,
+            open_questions,
+            events,
+        }))
     }
 }

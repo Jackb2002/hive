@@ -319,7 +319,7 @@ function pauseRow(ui: UI, s: ProjectState, pending: Pending, hs: Handlers) {
       <Box flexDirection="row" gap={1}>
         {p && (
           <Text color="warning" bold wrap="truncate-end">
-            {`Paused since ${p.since.replace('T', ' ').replace(/:\d\dZ$/, '')}: gates skip, nothing starts`}
+            {`Paused${p.since ? ` since ${p.since.replace('T', ' ').replace(/:\d\dZ$/, '')}` : ''}: gates skip, nothing starts`}
           </Text>
         )}
         <Button key={key} label={buttonLabel(p ? 'Resume' : 'Pause', key, pending)} onPress={() => hs.act(a)} />
