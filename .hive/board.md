@@ -159,7 +159,7 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [x] Dropping on Done is refused with "Merges go through the organiser"; approving stays a button
   - [x] Dragging a ready Planned card to Building asks "Start T3 now?" and, on yes, asks the organiser to start it: hived records a `start.requested` event (new kind, with its migration), the organiser's `/hive:organise` and the panel's band list it, and in the desktop app the panel runs `/hive:organise start T3` in the organiser session. The card shows "starting…" until the child claims it. A task that isn't ready (dependencies not done, or files overlapping a running task) refuses the drop and says why
   - [x] Works with the keyboard too (pick up, arrow to a column, Enter), and on `?demo`
-  - [ ] Manual check: drag a needs-you card to Building on `?demo` and see it move, then try Done and see it refused
+  - [x] Manual check: drag a needs-you card to Building on `?demo` and see it move, then try Done and see it refused
 
 ## T14: A pause switch that stops every build and test
 - status: done
