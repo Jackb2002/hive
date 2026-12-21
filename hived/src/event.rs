@@ -239,6 +239,9 @@ pub struct SettingsData {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeliveredData {
     pub event: i64,
+    /// The session gave the action back (it couldn't hand it in): pending again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub returned: bool,
 }
 
 /// `data` decoded for its kind.

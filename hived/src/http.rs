@@ -333,6 +333,12 @@ pub trait Store: Send + Sync + 'static {
         let _ = (project, event, session);
         Err(read_only())
     }
+
+    /// `session` gives back action `event` it took but couldn't hand in: pending again.
+    fn act_give_back(&self, project: &str, event: i64, session: String) -> Result<(), ActionError> {
+        let _ = (project, event, session);
+        Err(read_only())
+    }
 }
 
 fn read_only() -> ActionError {
@@ -420,6 +426,10 @@ pub fn router(store: SharedStore, guard: Guard) -> Router {
         .route(&format!("{project}/questions/{{id}}/answer"), post(answer))
         .route(&format!("{project}/deliveries"), get(list_deliveries))
         .route(&format!("{project}/deliveries/{{event}}"), post(deliver))
+        .route(
+            &format!("{project}/deliveries/{{event}}/return"),
+            post(give_back),
+        )
         .layer(middleware::from_fn_with_state(state.clone(), check_host))
         .with_state(state)
 }
@@ -703,6 +713,9 @@ pub async fn post_event(State(store): State<SharedStore>, body: String) -> Respo
         );
     }
     event.id = None;
+    // Hooks have no token: an event that claims to be the person's is kept for the log but
+    // never taken for a dashboard action (T17).
+    crate::store::mark_unverified(&mut event);
     match blocking(&store, move |s| s.append_event(&event)).await {
         Ok(id) => (StatusCode::ACCEPTED, Json(json!({ "id": id }))).into_response(),
         Err(e) => internal(e),
@@ -964,6 +977,29 @@ pub async fn deliver(
         return error(StatusCode::BAD_REQUEST, "`session` is empty");
     }
     act(&store, move |s| s.act_deliver(&p, event, session)).await
+}
+
+/// `POST /api/projects/{p}/deliveries/{event}/return` `{session}`: the session that took the
+/// action couldn't hand it in; it's pending again. `{"returned": event}`.
+pub async fn give_back(
+    _: Authorized,
+    State(store): State<SharedStore>,
+    Path((p, event)): Path<(String, i64)>,
+    body: String,
+) -> Response {
+    let b: DeliverBody = match parse_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let session = b.session.trim().to_string();
+    if session.is_empty() {
+        return error(StatusCode::BAD_REQUEST, "`session` is empty");
+    }
+    act(&store, move |s| {
+        s.act_give_back(&p, event, session)
+            .map(|()| json!({ "returned": event }))
+    })
+    .await
 }
 
 /// The events route's query, checked: `after` and `limit` numbers, `kind` a comma list of

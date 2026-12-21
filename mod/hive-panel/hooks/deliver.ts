@@ -4,7 +4,7 @@
 import type { EngineInterface } from 'claude-code'
 
 import type { Delivery } from '../types'
-import { deliver } from './api'
+import { deliver, giveBack } from './api'
 
 /** The pending actions this session should take: its own by id, and the organiser's if it is one. */
 export function mine(list: Delivery[], me: string, organiser: boolean): Delivery[] {
@@ -50,10 +50,19 @@ export async function deliverMine(
       continue
     }
     sent++
-    // Queued now; the turn starts once the session is idle.
-    void $.prompt.submit({ text: d.text }).catch((err: unknown) => {
-      $.ui.toast(`hive · couldn't hand ${d.task ?? d.question ?? 'an action'} to this session: ${String(err).slice(0, 120)}`)
-    })
+    // Queued now; the turn starts once the session is idle. If the engine refuses it, give the
+    // action back to hived so it stays pending (and shows as waiting) instead of being lost.
+    const failed = async (why: string) => {
+      await giveBack($, project, d.event, me).catch(() => undefined)
+      taking.delete(d.event)
+      $.ui.toast(`hive · couldn't hand ${d.task ?? d.question ?? 'an action'} to this session (${why.slice(0, 120)}); it stays waiting`)
+    }
+    void $.prompt
+      .submit({ text: d.text })
+      .then(res => {
+        if (res && typeof res === 'object' && 'drop' in res && res.drop) void failed('a hook dropped it')
+      })
+      .catch((err: unknown) => void failed(String(err)))
   }
 
   return sent

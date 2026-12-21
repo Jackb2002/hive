@@ -85,7 +85,7 @@ impl SqliteStore {
             if line.trim().is_empty() {
                 continue;
             }
-            let event = match serde_json::from_str::<Event>(line) {
+            let mut event = match serde_json::from_str::<Event>(line) {
                 Ok(e) => e,
                 Err(e) => {
                     report.rejected.push(format!("line {}: {e}", i + 1));
@@ -96,6 +96,8 @@ impl SqliteStore {
                 report.rejected.push(format!("line {}: {e}", i + 1));
                 continue;
             }
+            // A file anyone can write can't speak for the person or take their actions (T17).
+            super::deliveries::mark_unverified(&mut event);
             if is_stored(&tx, &event)? {
                 report.duplicates += 1;
             } else {

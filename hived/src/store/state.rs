@@ -384,4 +384,8 @@ impl Store for SqliteStore {
     ) -> Result<Delivery, ActionError> {
         self.deliver(project, event, session)
     }
+
+    fn act_give_back(&self, project: &str, event: i64, session: String) -> Result<(), ActionError> {
+        self.give_back(project, event, session)
+    }
 }

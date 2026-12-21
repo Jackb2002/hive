@@ -182,6 +182,11 @@ export function deliver($: EngineInterface, p: string, event: number, session: s
   return call($, 'POST', `${proj(p)}/deliveries/${event}`, { session })
 }
 
+/** This session couldn't hand action `event` in: give it back so it's pending again. */
+export function giveBack($: EngineInterface, p: string, event: number, session: string): Promise<Answer<{ returned: number }>> {
+  return call($, 'POST', `${proj(p)}/deliveries/${event}/return`, { session })
+}
+
 /** The stream URL for a project, after an event id (0: only new ones). */
 export async function streamUrl($: EngineInterface, p: string, after: number): Promise<string> {
   return `${await baseUrl($)}${proj(p)}/stream${after > 0 ? `?after=${after}` : ''}`
