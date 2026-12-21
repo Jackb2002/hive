@@ -205,3 +205,14 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [ ] Send back, a manual-check tick or No, and an answer to a question reach the task's own session, which picks them up without the person saying anything there
   - [ ] Works for both hive and kiln organisers; a session that's gone shows the action as waiting on the card rather than losing it
   - [ ] A test does each action against a scratch hived and sees it delivered once
+
+## T18: Dashboard card polish
+- status: planned
+- depends: T17
+- owner: none
+- role: designer
+- files: hived/assets/dashboard.js, hived/assets/*.css
+- spec: docs/components/dashboard.md
+- done-when:
+  - [ ] A merge card doesn't repeat the bare word "merge" under its title; a question card doesn't show the question twice; a ticked manual check doesn't show its text twice
+  - [ ] Cards don't redraw while the person is mid-click or typing (seen: buttons moved and went stale between clicks during the T7 check)
