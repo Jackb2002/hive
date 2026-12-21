@@ -194,9 +194,9 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [ ] A test checks the message
 
 ## T17: Dashboard actions reach the session they're for
-- status: needs-you
+- status: done
 - depends: none
-- owner: claude/t17-actions-reach-sessions-d77131
+- owner: none
 - role: architect
 - files: hived/src/**, hived/migrations/**, hived/assets/dashboard.js, mod/hive-panel/**, skills/organise/**, skills/build/**, docs/components/**
 - spec: docs/components/dashboard.md
