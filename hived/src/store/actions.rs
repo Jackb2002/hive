@@ -6,7 +6,10 @@ use super::*;
 use crate::event::EventKind;
 use crate::http::{ActionError, EventFilter, YOU};
 use crate::model::Question;
-use crate::tools::{AnswerInput, HiveTools, MoveTaskInput, TaskIdInput, TickInput};
+use crate::tools::{
+    AddTaskInput, AnswerInput, BoardRules, EditTaskInput, HiveTools, MoveTaskInput, SetRulesInput,
+    TaskIdInput, TickInput,
+};
 use rusqlite::TransactionBehavior;
 use serde_json::json;
 
@@ -181,6 +184,39 @@ impl SqliteStore {
     pub(crate) fn release_as_you(&self, project: &str, id: &str) -> Result<TaskView, ActionError> {
         let input = TaskIdInput { id: id.to_string() };
         Ok(self.acting_for(project)?.release_task(input)?)
+    }
+
+    pub(crate) fn add_task_as_you(
+        &self,
+        project: &str,
+        input: AddTaskInput,
+    ) -> Result<TaskView, ActionError> {
+        Ok(self.acting_for(project)?.add_task(input)?)
+    }
+
+    pub(crate) fn edit_task_as_you(
+        &self,
+        project: &str,
+        input: EditTaskInput,
+    ) -> Result<TaskView, ActionError> {
+        Ok(self.acting_for(project)?.edit_task(input)?)
+    }
+
+    pub(crate) fn remove_task_as_you(
+        &self,
+        project: &str,
+        id: &str,
+    ) -> Result<TaskView, ActionError> {
+        let input = TaskIdInput { id: id.to_string() };
+        Ok(self.acting_for(project)?.remove_task(input)?)
+    }
+
+    pub(crate) fn set_rules_as_you(
+        &self,
+        project: &str,
+        input: SetRulesInput,
+    ) -> Result<BoardRules, ActionError> {
+        Ok(self.acting_for(project)?.set_rules(input)?)
     }
 
     pub(crate) fn answer_as_you(

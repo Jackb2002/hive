@@ -1,8 +1,8 @@
-//! Moving a v0 project in and keeping its files current: `.hive/board.md` both ways,
-//! `.hive/events.jsonl` in.
+//! Moving a project's files in: a board (tasks as a board file states them) and
+//! `.hive/events.jsonl`. The one-time import of `.hive/board.md` is in `board_edit.rs`.
 
 use super::*;
-use crate::board::{self, Board};
+use crate::board::Board;
 use rusqlite::TransactionBehavior;
 
 /// What [`SqliteStore::import_events_file`] did.
@@ -24,8 +24,8 @@ impl SqliteStore {
     /// The board wins for every task it lists: title, stage, depends, files, spec, done-when,
     /// and `owner`, which becomes the open claim (an `imported` agent, already stopped, holds
     /// it). Tasks missing from the board are kept, since ids are never reused. `stage_since`
-    /// changes only when the stage does. Rules are not stored ([`Self::write_board_file`]
-    /// keeps the file's own). No events are sent.
+    /// changes only when the stage does. Rules are not touched. No events are sent
+    /// (a stage the board changes sends `task.stage`).
     pub fn import_board(&self, project: &str, board: &Board) -> anyhow::Result<usize> {
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -37,39 +37,6 @@ impl SqliteStore {
         import_tasks(&tx, project, &board.tasks, &existing)?;
         tx.commit()?;
         Ok(board.tasks.len())
-    }
-
-    /// Parses `path` (a `.hive/board.md`) and imports it; see [`Self::import_board`].
-    pub fn import_board_file(&self, project: &str, path: &Path) -> anyhow::Result<usize> {
-        let board = board::parse(&read(path)?)?;
-        self.import_board(project, &board)
-    }
-
-    /// The project's board, board order, `owner` from open claims. `rules` is empty: hived
-    /// doesn't store them.
-    pub fn export_board(&self, project: &str) -> anyhow::Result<Board> {
-        let conn = self.lock();
-        anyhow::ensure!(
-            project_exists(&conn, project)?,
-            "project {project} is not registered"
-        );
-        Ok(Board {
-            project: project.to_string(),
-            rules: vec![],
-            tasks: load_tasks(&conn, project)?
-                .into_iter()
-                .map(|r| r.task)
-                .collect(),
-        })
-    }
-
-    /// Writes the board to `path`, keeping the `## Rules` (if it parses) and the sections
-    /// hived doesn't know of the board already there. Writes a temporary file and renames it,
-    /// so readers never see half a board.
-    pub fn write_board_file(&self, project: &str, path: &Path) -> anyhow::Result<()> {
-        let b = self.export_board(project)?;
-        let old = std::fs::read_to_string(path).unwrap_or_default();
-        write_atomic(path, &render_over(b, &old))
     }
 
     /// Imports a `.hive/events.jsonl` (one event per line, as v0 hooks write it). Bad lines are
@@ -196,27 +163,6 @@ pub(super) fn import_tasks(
             }
         }
     }
-    Ok(())
-}
-
-/// `board` as the file at hand should read: its rules and the sections hived doesn't know are
-/// taken from `old` (the file's current text, which need not parse).
-pub(super) fn render_over(mut board: Board, old: &str) -> String {
-    if let Ok(parsed) = board::parse(old) {
-        board.rules = parsed.rules;
-    }
-    board::render_keeping(&board, &board::extras(old))
-}
-
-/// Writes a temporary file next to `path` (named for this process, so two writers never share
-/// one) and renames it over `path`.
-pub(super) fn write_atomic(path: &Path, text: &str) -> anyhow::Result<()> {
-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension(format!("md.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
-    std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
     Ok(())
 }
 

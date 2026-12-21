@@ -43,10 +43,6 @@ impl Project {
         self.dir.join(".hive/board.md")
     }
 
-    fn read(&self) -> String {
-        std::fs::read_to_string(self.board()).unwrap()
-    }
-
     fn write(&self, text: &str) {
         std::fs::write(self.board(), text).unwrap();
     }
@@ -120,10 +116,8 @@ fn role_round_trips_through_the_store() {
     assert_eq!(roles(&s), expected_roles());
     // A fresh store over the same file reads them back too.
     assert_eq!(roles(&p.store()), expected_roles());
-    assert_eq!(s.export_board("kiln").unwrap().tasks, b.tasks);
-
-    s.write_board_file("kiln", &p.board()).unwrap();
-    assert_eq!(p.read(), board_with_every_role());
+    assert_eq!(s.export_board("kiln").unwrap().0.tasks, b.tasks);
+    assert_eq!(s.export_markdown("kiln").unwrap(), board_with_every_role());
 
     // Re-importing a board that changes or drops a role updates it.
     let mut changed = b.clone();
@@ -148,7 +142,7 @@ fn role_reaches_task_view_json() {
 }
 
 #[test]
-fn role_round_trips_through_sync() {
+fn role_comes_in_with_the_one_time_import_and_changes_with_edit_task() {
     let start = "# Board: kiln\n\n## T1: Design the menu\n- status: planned\n- depends: none\n\
                  - owner: none\n- role: designer\n- files: ui/**\n- spec: docs/ui.md\n\
                  - done-when:\n  - [ ] mock-up\n\n## T2: Docs\n- status: planned\n\
@@ -156,45 +150,22 @@ fn role_round_trips_through_sync() {
                  - done-when:\n  - [ ] written\n";
     let p = Project::new(start);
     let s = p.store();
-    let r = s.sync_board("kiln", &p.board()).unwrap();
-    assert!(r.imported);
-    assert!(!r.written, "a canonical board with roles is left alone");
-    assert_eq!(p.read(), start);
+    let r = s.import_board_once("kiln", &p.dir).unwrap().unwrap();
+    assert_eq!(r.added, ["T1", "T2"]);
     assert_eq!(
         roles(&s),
         [("T1".into(), Some(Role::Designer)), ("T2".into(), None)]
     );
-
-    // Adding a role to a known task in the file is a definition change.
-    let edited = start.replace(
-        "- owner: none\n- files: docs/**",
-        "- owner: none\n- role: writer\n- files: docs/**",
-    );
-    p.write(&edited);
-    let r = s.sync_board("kiln", &p.board()).unwrap();
-    assert_eq!(r.updated, ["T2"]);
+    s.edit_task(hived::tools::EditTaskInput {
+        id: "T2".into(),
+        role: Some(Role::Writer),
+        ..Default::default()
+    })
+    .unwrap();
     assert_eq!(roles(&s)[1].1, Some(Role::Writer));
-
-    // So is taking one away.
-    p.write(&edited.replace("- role: designer\n", ""));
-    let r = s.sync_board("kiln", &p.board()).unwrap();
-    assert_eq!(r.updated, ["T1"]);
-    assert_eq!(
-        roles(&s),
-        [("T1".into(), None), ("T2".into(), Some(Role::Writer))]
-    );
     // Stages are hived's; a role edit doesn't touch them.
     let views = s.list_tasks(ListTasksInput::default()).unwrap();
     assert!(views.iter().all(|v| v.task.stage == Stage::Planned));
-
-    // A board with a bad role is refused and changes nothing.
-    p.write(&edited.replace("- role: writer", "- role: poet"));
-    let r = s.sync_board("kiln", &p.board()).unwrap();
-    assert_eq!(
-        r.error.as_deref(),
-        Some("board.md line 17: unknown role `poet`")
-    );
-    assert_eq!(roles(&s)[1].1, Some(Role::Writer));
 }
 
 const TS: &str = "2026-12-21T10:42:07Z";

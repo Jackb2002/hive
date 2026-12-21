@@ -27,8 +27,8 @@ pub mod project;
 
 use crate::tools::{HiveTools, ToolError, ToolResult};
 use params::{
-    AnswerParams, AskParams, ClaimTaskParams, ListTasksParams, MoveTaskParams, TaskIdParams,
-    TickParams,
+    AddTaskParams, AnswerParams, AskParams, ClaimTaskParams, EditTaskParams, ListTasksParams,
+    MoveTaskParams, SetRulesParams, TaskIdParams, TickParams,
 };
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
@@ -143,11 +143,47 @@ impl<T: HiveTools + Send + Sync + 'static> HiveServer<T> {
     async fn roundup(&self) -> CallToolResult {
         self.run(|t| t.roundup()).await
     }
+
+    #[tool(
+        description = "Add a task to the board. hived gives it the next id (T<n>) and returns it. `depends` must name tasks already on the board; `stage` is planned unless you pass backlog or spec."
+    )]
+    async fn add_task(&self, Parameters(p): Parameters<AddTaskParams>) -> CallToolResult {
+        self.run(move |t| t.add_task(p.into())).await
+    }
+
+    #[tool(
+        description = "Change a task's title, spec, files, done-when items, depends or role; only the fields you pass change. A new done_when list keeps the tick of any item whose text is unchanged. Stage, claim and ticks change only through claim_task, move_task, release_task and tick."
+    )]
+    async fn edit_task(&self, Parameters(p): Parameters<EditTaskParams>) -> CallToolResult {
+        self.run(move |t| t.edit_task(p.into())).await
+    }
+
+    #[tool(
+        description = "Remove a task from the board: only an unclaimed task in backlog, spec, planned, blocked or done that no other task depends on. Its id is never given out again."
+    )]
+    async fn remove_task(&self, Parameters(p): Parameters<TaskIdParams>) -> CallToolResult {
+        self.run(move |t| t.remove_task(p.into())).await
+    }
+
+    #[tool(
+        description = "The board's rules (every task follows them) and its intro text.",
+        annotations(read_only_hint = true)
+    )]
+    async fn get_rules(&self) -> CallToolResult {
+        self.run(|t| t.get_rules()).await
+    }
+
+    #[tool(
+        description = "Replace the board's rules (one line each) and, when given, its intro text."
+    )]
+    async fn set_rules(&self, Parameters(p): Parameters<SetRulesParams>) -> CallToolResult {
+        self.run(move |t| t.set_rules(p.into())).await
+    }
 }
 
 #[tool_handler(
     name = "hive",
-    instructions = "hive's task board for the project in this session's folder (its hive.toml). Claim work with next_ready then claim_task; tick done-when items with tick; move it with move_task; ask the person with ask; roundup for status."
+    instructions = "hive's task board for the project in this session's folder (its hive.toml). The board lives only here: there is no board file. Claim work with next_ready then claim_task; tick done-when items with tick; move it with move_task; ask the person with ask; roundup for status. Plan with add_task, edit_task, remove_task, get_rules and set_rules."
 )]
 impl<T: HiveTools + Send + Sync + 'static> ServerHandler for HiveServer<T> {}
 
@@ -215,6 +251,21 @@ impl HiveTools for Unavailable {
         Err((self.error)())
     }
     fn roundup(&self) -> ToolResult<crate::tools::Roundup> {
+        Err((self.error)())
+    }
+    fn add_task(&self, _: crate::tools::AddTaskInput) -> ToolResult<crate::tools::TaskView> {
+        Err((self.error)())
+    }
+    fn edit_task(&self, _: crate::tools::EditTaskInput) -> ToolResult<crate::tools::TaskView> {
+        Err((self.error)())
+    }
+    fn remove_task(&self, _: crate::tools::TaskIdInput) -> ToolResult<crate::tools::TaskView> {
+        Err((self.error)())
+    }
+    fn get_rules(&self) -> ToolResult<crate::tools::BoardRules> {
+        Err((self.error)())
+    }
+    fn set_rules(&self, _: crate::tools::SetRulesInput) -> ToolResult<crate::tools::BoardRules> {
         Err((self.error)())
     }
 }

@@ -273,6 +273,22 @@ impl Store for SqliteStore {
         let data = event.validate()?;
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // The hooks no longer read a board file to find their branch's task (T24): an event
+        // with a branch and no task gets the task whose open claim is on that branch.
+        let mut event = event.clone();
+        if event.task.is_none()
+            && let Some(branch) = &event.branch
+        {
+            event.task = tx
+                .query_row(
+                    "SELECT task FROM assignments WHERE project = ?1 AND branch = ?2
+                     AND ended_at IS NULL ORDER BY id DESC LIMIT 1",
+                    params![event.project, branch],
+                    |r| r.get(0),
+                )
+                .optional()?;
+        }
+        let event = &event;
         let id = insert_event(&tx, event)?;
         track_agents(&tx, event, &data)?;
         tx.commit()?;
@@ -359,6 +375,42 @@ impl Store for SqliteStore {
         self.answer_as_you(project, id, text)
     }
 
+    fn rules(&self, project: &str) -> anyhow::Result<Option<crate::tools::BoardRules>> {
+        let conn = self.lock();
+        if !project_exists(&conn, project)? {
+            return Ok(None);
+        }
+        Ok(Some(super::board_edit::load_rules(&conn, project)?))
+    }
+
+    fn act_add_task(
+        &self,
+        project: &str,
+        input: crate::tools::AddTaskInput,
+    ) -> Result<TaskView, ActionError> {
+        self.add_task_as_you(project, input)
+    }
+
+    fn act_edit_task(
+        &self,
+        project: &str,
+        input: crate::tools::EditTaskInput,
+    ) -> Result<TaskView, ActionError> {
+        self.edit_task_as_you(project, input)
+    }
+
+    fn act_remove_task(&self, project: &str, id: &str) -> Result<TaskView, ActionError> {
+        self.remove_task_as_you(project, id)
+    }
+
+    fn act_set_rules(
+        &self,
+        project: &str,
+        input: crate::tools::SetRulesInput,
+    ) -> Result<crate::tools::BoardRules, ActionError> {
+        self.set_rules_as_you(project, input)
+    }
+
     fn deliveries(&self, project: &str) -> anyhow::Result<Option<Vec<Delivery>>> {
         self.pending_deliveries(project)
     }
@@ -404,6 +456,7 @@ impl SqliteStore {
             root,
             paused: None,
             agents: agents(&tx, name)?,
+            rules: super::board_edit::load_rules(&tx, name)?,
             tasks,
             needs_you,
             open_questions,

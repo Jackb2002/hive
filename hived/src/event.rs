@@ -47,10 +47,18 @@ pub enum EventKind {
     ProjectResumed,
     #[serde(rename = "start.requested")]
     StartRequested,
+    #[serde(rename = "task.added")]
+    TaskAdded,
+    #[serde(rename = "task.edited")]
+    TaskEdited,
+    #[serde(rename = "task.removed")]
+    TaskRemoved,
+    #[serde(rename = "rules.changed")]
+    RulesChanged,
 }
 
 impl EventKind {
-    pub const ALL: [EventKind; 20] = [
+    pub const ALL: [EventKind; 24] = [
         EventKind::SessionStart,
         EventKind::SessionEnd,
         EventKind::AgentStart,
@@ -71,6 +79,10 @@ impl EventKind {
         EventKind::ProjectPaused,
         EventKind::ProjectResumed,
         EventKind::StartRequested,
+        EventKind::TaskAdded,
+        EventKind::TaskEdited,
+        EventKind::TaskRemoved,
+        EventKind::RulesChanged,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -95,6 +107,10 @@ impl EventKind {
             EventKind::ProjectPaused => "project.paused",
             EventKind::ProjectResumed => "project.resumed",
             EventKind::StartRequested => "start.requested",
+            EventKind::TaskAdded => "task.added",
+            EventKind::TaskEdited => "task.edited",
+            EventKind::TaskRemoved => "task.removed",
+            EventKind::RulesChanged => "rules.changed",
         }
     }
 }
@@ -256,6 +272,25 @@ pub struct DeliveredData {
     pub returned: bool,
 }
 
+/// `task.added` and `task.removed` (T24): the task's title.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskTitleData {
+    pub title: String,
+}
+
+/// `task.edited` (T24): which fields changed (`title`, `depends`, `files`, `role`, `spec`,
+/// `done_when`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EditedData {
+    pub fields: Vec<String>,
+}
+
+/// `rules.changed` (T24): how many rules the board has now.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RulesData {
+    pub count: usize,
+}
+
 /// `data` decoded for its kind.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EventData {
@@ -273,6 +308,9 @@ pub enum EventData {
     Approval(ApprovalData),
     Settings(SettingsData),
     Delivered(DeliveredData),
+    TaskTitle(TaskTitleData),
+    Edited(EditedData),
+    Rules(RulesData),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -305,7 +343,15 @@ impl Event {
         // gate.run has a task only when the branch owns one; a main-session gate has none.
         if matches!(
             self.kind,
-            TaskClaim | TaskRelease | TaskStage | TaskTick | MergeApproved | StartRequested
+            TaskClaim
+                | TaskRelease
+                | TaskStage
+                | TaskTick
+                | MergeApproved
+                | StartRequested
+                | TaskAdded
+                | TaskEdited
+                | TaskRemoved
         ) && self.task.is_none()
         {
             return Err(EventError::NoTask { kind });
@@ -332,6 +378,9 @@ impl Event {
                 SettingsChanged => EventData::Settings(serde_json::from_value(d)?),
                 ActionDelivered => EventData::Delivered(serde_json::from_value(d)?),
                 ProjectPaused | ProjectResumed | StartRequested => EventData::None,
+                TaskAdded | TaskRemoved => EventData::TaskTitle(serde_json::from_value(d)?),
+                TaskEdited => EventData::Edited(serde_json::from_value(d)?),
+                RulesChanged => EventData::Rules(serde_json::from_value(d)?),
             })
         };
         decode(data).map_err(|source| EventError::BadData { kind, source })
@@ -448,6 +497,19 @@ mod tests {
                 .is_ok()
         );
         assert!(base("settings.changed", "{}").validate().is_err());
+        assert!(base("task.added", r#"{"title":"x"}"#).validate().is_ok());
+        assert!(base("task.added", "{}").validate().is_err());
+        let mut e = base("task.removed", r#"{"title":"x"}"#);
+        e.task = None;
+        assert!(e.validate().is_err());
+        assert!(
+            base("task.edited", r#"{"fields":["title"]}"#)
+                .validate()
+                .is_ok()
+        );
+        let mut e = base("rules.changed", r#"{"count":2}"#);
+        e.task = None;
+        assert!(e.validate().is_ok());
     }
 
     /// Lines exactly as scripts/lifecycle.sh, gate.sh and event.sh write them (docs/events.md).

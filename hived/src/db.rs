@@ -21,6 +21,8 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0006_project_paused.sql"),
     // T13: the `start.requested` event kind.
     include_str!("../migrations/0007_start_requested.sql"),
+    // T24: the `boards` table and the board-editing event kinds.
+    include_str!("../migrations/0008_board_in_hived.sql"),
 ];
 
 /// `~/.hive/hive.db`, or `$HIVE_DB` when set (tests, experiments).

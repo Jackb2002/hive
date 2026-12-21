@@ -81,31 +81,30 @@ fn store() -> SqliteStore {
 }
 
 #[test]
-fn board_round_trips_through_the_store() {
+fn board_round_trips_through_the_one_time_import_and_the_export() {
     let dir = TempDir::new();
     let path = dir.0.join(".hive/board.md");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, BOARD).unwrap();
 
     let s = store();
-    assert_eq!(s.import_board_file("kiln", &path).unwrap(), 4);
-    let exported = s.export_board("kiln").unwrap();
+    let r = s.import_board_once("kiln", &dir.0).unwrap().unwrap();
+    assert_eq!(r.added, ["T1", "T2", "T3", "T4"]);
+    assert!(r.rules);
+    let (exported, rules) = s.export_board("kiln").unwrap();
     let original = board::parse(BOARD).unwrap();
     assert_eq!(exported.tasks, original.tasks);
-    assert!(exported.rules.is_empty(), "rules are not stored");
-
-    // Writing keeps the file's rules, so the file comes back byte for byte.
-    s.write_board_file("kiln", &path).unwrap();
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), BOARD);
+    assert_eq!(rules.rules, original.rules, "the rules are held now");
+    // The export reads like the file did, byte for byte.
+    assert_eq!(s.export_markdown("kiln").unwrap(), BOARD);
     assert_eq!(
-        board::parse(&std::fs::read_to_string(&path).unwrap()).unwrap(),
+        board::parse(&s.export_markdown("kiln").unwrap()).unwrap(),
         original
     );
 }
 
 #[test]
-fn write_board_file_creates_the_file_and_tracks_changes() {
-    let dir = TempDir::new();
+fn export_follows_hived_changes() {
     let s = store();
     s.import_board("kiln", &board::parse(BOARD).unwrap())
         .unwrap();
@@ -122,11 +121,9 @@ fn write_board_file_creates_the_file_and_tracks_changes() {
         branch: "wt/procmon".into(),
     })
     .unwrap();
-    let path = dir.0.join("new/.hive/board.md");
-    s.write_board_file("kiln", &path).unwrap();
-    let b = board::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let b = board::parse(&s.export_markdown("kiln").unwrap()).unwrap();
     assert_eq!(b.project, "kiln");
-    assert!(b.rules.is_empty());
+    assert!(b.rules.is_empty(), "import_board doesn't take rules");
     assert_eq!(
         (b.tasks[1].stage, b.tasks[1].owner.as_deref()),
         (Stage::Done, None)
@@ -135,7 +132,6 @@ fn write_board_file_creates_the_file_and_tracks_changes() {
         (b.tasks[2].stage, b.tasks[2].owner.as_deref()),
         (Stage::Building, Some("wt/procmon"))
     );
-    assert!(!dir.0.join("new/.hive/board.md.tmp").exists());
 }
 
 #[test]
@@ -217,14 +213,17 @@ fn import_needs_a_registered_project_and_a_valid_board() {
     assert!(s.import_board("kiln", &b).is_err());
     assert!(s.export_board("kiln").is_err());
     s.register_project("kiln", "/k", "").unwrap();
-    let bad = dir.0.join("board.md");
+    std::fs::create_dir_all(dir.0.join(".hive")).unwrap();
+    let bad = dir.0.join(".hive/board.md");
     std::fs::write(&bad, "# Board: kiln\n## T1: a\n- status: doing\n").unwrap();
-    let e = s.import_board_file("kiln", &bad).unwrap_err();
-    assert!(e.to_string().contains("line 3"), "{e}");
+    let e = s.import_board_once("kiln", &dir.0).unwrap_err();
+    assert!(format!("{e:#}").contains("line 3"), "{e:#}");
     assert!(
-        s.import_board_file("kiln", &dir.0.join("missing.md"))
-            .is_err()
+        bad.exists(),
+        "a board that doesn't parse is left where it is"
     );
+    let empty = TempDir::new();
+    assert!(s.import_board_once("kiln", &empty.0).unwrap().is_none());
 }
 
 #[test]

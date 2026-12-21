@@ -41,7 +41,7 @@ impl Project {
         let s = p.store();
         s.register_project("kiln", &p.dir.to_string_lossy(), "")
             .unwrap();
-        s.sync_board("kiln", &p.dir.join(".hive/board.md")).unwrap();
+        s.import_board_once("kiln", &p.dir).unwrap();
         p
     }
 
