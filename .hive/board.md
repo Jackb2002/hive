@@ -135,16 +135,16 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [x] Hooks never write into `.hive` when it's a file, read-only, or full; they exit 0 and lose the event quietly
 
 ## T12: Start children in the project's own folder; give the writer a shell
-- status: building
+- status: needs-you
 - depends: none
 - owner: claude/t12-children-in-project-2433ba
 - role: architect
 - files: skills/organise/**, skills/handover/**, agents/writer.md, docs/components/handover.md
 - spec: docs/components/organiser.md
 - done-when:
-  - [ ] `/hive:organise start` passes the project root as the session's folder, so the worktree is cut from the project's repo even when the organiser runs elsewhere
-  - [ ] Every child brief starts with a check that `git rev-parse --git-common-dir` is the project's and stops if not
-  - [ ] The writer agent can run the commands its task's done-when names (Bash), still never changing behaviour
+  - [x] `/hive:organise start` passes the project root as the session's folder, so the worktree is cut from the project's repo even when the organiser runs elsewhere
+  - [x] Every child brief starts with a check that `git rev-parse --git-common-dir` is the project's and stops if not
+  - [x] The writer agent can run the commands its task's done-when names (Bash), still never changing behaviour
 
 ## T13: Drag cards between columns on the dashboard
 - status: planned
@@ -173,21 +173,21 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [ ] A test pauses a scratch project and sees the gate skip with exit 0
 
 ## T15: Questions about a spec task don't strand its plan
-- status: building
+- status: review
 - depends: none
 - owner: claude/t15-spec-questions-059ee5
 - files: hived/src/store/tools_impl.rs, hived/tests/store_plan_approval_edges.rs
 - spec: docs/components/stages.md
 - done-when:
-  - [ ] `ask()` with a `task` in `spec` records the question but leaves the task in `spec`, so it can still move to `planned`
-  - [ ] The two `#[ignore]`d tests in `hived/tests/store_plan_approval_edges.rs` are un-ignored and pass
-  - [ ] `roundup`'s `next_step` puts tasks ready to start ahead of plans waiting for approval
+  - [x] `ask()` with a `task` in `spec` records the question but leaves the task in `spec`, so it can still move to `planned`
+  - [x] The two `#[ignore]`d tests in `hived/tests/store_plan_approval_edges.rs` are un-ignored and pass
+  - [x] `roundup`'s `next_step` puts tasks ready to start ahead of plans waiting for approval
 
 ## T16: Scratch sessions get a clear "scratch project" error
 - status: needs-you
 - depends: none
 - owner: claude/t16-scratch-error-b1f051
-- files: hived/src/mcp/mod.rs, hived/src/tools.rs, hived/src/main.rs, hived/src/http.rs, hived/tests/scratch_error*.rs
+- files: hived/src/mcp/mod.rs, hived/src/tools.rs, hived/src/main.rs, hived/src/http.rs, hived/tests/scratch_error*.rs, hived/tests/scratch_edges.rs
 - spec: docs/events.md
 - done-when:
   - [ ] In a scratch project on the live database, hive's tools say "this is a scratch project, so hive is off; set HIVE_DB to use a test database", not "no hive.toml"
