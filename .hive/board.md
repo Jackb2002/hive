@@ -113,16 +113,16 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [x] T3's saved tests (`t3-store_plan_approval.rs`, `t3-board_spec_stage.rs` in the shared notes folder) are added and pass
 
 ## T10: Reconnect when the live stream goes quiet
-- status: building
+- status: needs-you
 - depends: none
 - owner: claude/t10-stream-reconnect-ace159
 - role: designer
 - files: hived/assets/dashboard.js, mod/hive-panel/hooks/live.ts, mod/hive-panel/tests/**
 - spec: docs/research/desktop-app.md
 - done-when:
-  - [ ] The dashboard and the panel drop the stream and reconnect (with `after=`) after 15 s with no event or ping
-  - [ ] A panel test feeds a stream that stops and sees a reconnect; the dashboard part is a manual check
-  - [ ] While reconnecting, both show "reconnecting…" instead of stale data
+  - [x] The dashboard and the panel drop the stream and reconnect (with `after=`) after 15 s with no event or ping
+  - [x] A panel test feeds a stream that stops and sees a reconnect; the dashboard part is a manual check
+  - [x] While reconnecting, both show "reconnecting…" instead of stale data
 
 ## T11: Fix the hook edge cases T4's tests found
 - status: done
@@ -173,7 +173,7 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [ ] A test pauses a scratch project and sees the gate skip with exit 0
 
 ## T15: Questions about a spec task don't strand its plan
-- status: review
+- status: needs-you
 - depends: none
 - owner: claude/t15-spec-questions-059ee5
 - files: hived/src/store/tools_impl.rs, hived/tests/store_plan_approval_edges.rs
@@ -190,8 +190,8 @@ hive building itself. The organiser is the main `Organiser` session; children ru
 - files: hived/src/mcp/mod.rs, hived/src/tools.rs, hived/src/main.rs, hived/src/http.rs, hived/tests/scratch_error*.rs, hived/tests/scratch_edges.rs
 - spec: docs/events.md
 - done-when:
-  - [ ] In a scratch project on the live database, hive's tools say "this is a scratch project, so hive is off; set HIVE_DB to use a test database", not "no hive.toml"
-  - [ ] A test checks the message
+  - [x] In a scratch project on the live database, hive's tools say "this is a scratch project, so hive is off; set HIVE_DB to use a test database", not "no hive.toml"
+  - [x] A test checks the message
 
 ## T17: Dashboard actions reach the session they're for
 - status: done
