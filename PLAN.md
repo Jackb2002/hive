@@ -1,6 +1,6 @@
 # hive: master plan
 
-[← index](../README.md)
+[← readme](README.md)
 
 **What:** a Claude Code plugin that turns a spec into a task board, then has agents build tasks in parallel worktrees, gated by checks you can run (tests, lint) and reviewed by a separate agent. It works with any language; checks are configured per project in `hive.toml`.
 
@@ -35,6 +35,7 @@
 | [docs/rules.md](docs/rules.md) | Rules for developing hive itself |
 | [docs/install.md](docs/install.md) | Loading the plugin locally |
 | [docs/lessons.md](docs/lessons.md) | Log of what went wrong and how hive changed |
+| [docs/dogfooding.md](docs/dogfooding.md) | How hive is developed by building kiln and itself |
 
 ## Plugin layout
 
