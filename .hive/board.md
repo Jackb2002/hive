@@ -147,18 +147,18 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [x] The writer agent can run the commands its task's done-when names (Bash), still never changing behaviour
 
 ## T13: Drag cards between columns on the dashboard
-- status: planned
+- status: needs-you
 - depends: T7, T10
-- owner: none
+- owner: claude/t13-drag-cards-eccba8
 - role: designer
 - files: hived/assets/dashboard.js, hived/assets/dashboard.css, hived/assets/demo.js, hived/src/**, hived/migrations/**, hived/tests/**, mod/hive-panel/**, skills/organise/**, docs/components/dashboard.md, docs/events.md
 - spec: docs/components/dashboard.md
 - done-when:
-  - [ ] A card can be dragged to another column; while dragging, only the columns hived allows (`Stage::can_move_to`) light up, and the rest are dimmed and refuse the drop
-  - [ ] A drop asks one short question before sending (for example "Send T3 back to building? What needs fixing?"), then posts the existing move route; hived's refusal text shows on the card if it says no
-  - [ ] Dropping on Done is refused with "Merges go through the organiser"; approving stays a button
-  - [ ] Dragging a ready Planned card to Building asks "Start T3 now?" and, on yes, asks the organiser to start it: hived records a `start.requested` event (new kind, with its migration), the organiser's `/hive:organise` and the panel's band list it, and in the desktop app the panel runs `/hive:organise start T3` in the organiser session. The card shows "starting…" until the child claims it. A task that isn't ready (dependencies not done, or files overlapping a running task) refuses the drop and says why
-  - [ ] Works with the keyboard too (pick up, arrow to a column, Enter), and on `?demo`
+  - [x] A card can be dragged to another column; while dragging, only the columns hived allows (`Stage::can_move_to`) light up, and the rest are dimmed and refuse the drop
+  - [x] A drop asks one short question before sending (for example "Send T3 back to building? What needs fixing?"), then posts the existing move route; hived's refusal text shows on the card if it says no
+  - [x] Dropping on Done is refused with "Merges go through the organiser"; approving stays a button
+  - [x] Dragging a ready Planned card to Building asks "Start T3 now?" and, on yes, asks the organiser to start it: hived records a `start.requested` event (new kind, with its migration), the organiser's `/hive:organise` and the panel's band list it, and in the desktop app the panel runs `/hive:organise start T3` in the organiser session. The card shows "starting…" until the child claims it. A task that isn't ready (dependencies not done, or files overlapping a running task) refuses the drop and says why
+  - [x] Works with the keyboard too (pick up, arrow to a column, Enter), and on `?demo`
   - [ ] Manual check: drag a needs-you card to Building on `?demo` and see it move, then try Done and see it refused
 
 ## T14: A pause switch that stops every build and test
@@ -216,3 +216,69 @@ hive building itself. The organiser is the main `Organiser` session; children ru
 - done-when:
   - [x] A merge card doesn't repeat the bare word "merge" under its title; a question card doesn't show the question twice; a ticked manual check doesn't show its text twice
   - [x] Cards don't redraw while the person is mid-click or typing (seen: buttons moved and went stale between clicks during the T7 check)
+
+## T19: Hand the dashboard port over to a newer hived
+- status: planned
+- depends: none
+- owner: none
+- role: architect
+- files: hived/src/main.rs, hived/src/http.rs, hived/src/upgrade.rs, hived/src/lib.rs, hived/tests/upgrade*.rs, hived/assets/dashboard.js, docs/components/hived.md, docs/hived-contract.md, docs/install.md
+- spec: docs/components/hived.md
+- done-when:
+  - [ ] A newer hived that finds the port held by an older one asks it to hand over (a token-guarded route); the older one stops serving HTTP and keeps its MCP session, so the newest build always serves the dashboard, never an older one that grabs the port back
+  - [ ] `hived upgrade` tries pending migrations on a copy of the database first, refuses with the error if they fail, then takes over the port
+  - [ ] The dashboard footer shows the serving build (version and git commit) and its start time
+  - [ ] Tests run two hived on a scratch port and see the newer one end up serving, and a failing migration leave the old one in place
+
+## T20: One gate test run at a time across sessions
+- status: planned
+- depends: none
+- owner: none
+- files: scripts/gate.sh, scripts/lib.sh, scripts/test-gate-queue*.sh, hived/src/**, hived/migrations/**, hived/tests/gate_queue*.rs, hived/assets/dashboard.js, mod/hive-panel/**, docs/components/hooks.md, docs/config.md, docs/events.md
+- spec: docs/components/hooks.md
+- done-when:
+  - [ ] The Stop and SubagentStop gates take a slot before running `on_stop` and give it back after; `[checks] max_parallel` in `hive.toml` sets the slots across every project on the machine (1 if unset)
+  - [ ] A gate waiting for a slot says so ("gate queued, 2nd in line") and the dashboard and panel show it on the task's card
+  - [ ] A slot whose session died is freed (by process id or a timeout), so one crash never blocks every gate
+  - [ ] Pause still skips the gate without taking a slot
+  - [ ] A test runs three gates at once on a scratch project with one slot and sees them run one after another
+
+## T21: Conveyor mode for the organiser
+- status: planned
+- depends: T19, T20
+- owner: none
+- role: architect
+- files: skills/organise/**, skills/merge/**, docs/components/organiser.md, docs/settings.md, docs/config.md, templates/**
+- spec: docs/components/organiser.md
+- done-when:
+  - [ ] `[organiser] conveyor = "on"` makes the organiser run without asking: start ready tasks up to `max_children` (files and serial rules as now), merge each task that reaches needs-you for `merge` when `needs_you` doesn't ask for merges, run the checks on main, roll out hived with `hived upgrade`, archive the child, start the next
+  - [ ] It stops and asks only for a manual check, a failing gate or check on main, a question, or a refused claim; Pause stops it starting or merging anything
+  - [ ] Each step it takes is one line in the chat, and the dashboard shows "conveyor on"
+  - [ ] Manual check: with conveyor on and two small ready tasks, both start, merge and archive with no question asked
+
+## T22: Children can ask for more files
+- status: planned
+- depends: none
+- owner: none
+- role: architect
+- files: hived/src/**, hived/migrations/**, hived/tests/widen_files*.rs, hived/assets/dashboard.js, mod/hive-panel/**, skills/build/**, skills/organise/**, docs/hived-contract.md, docs/components/hived.md, docs/events.md
+- spec: docs/hived-contract.md
+- done-when:
+  - [ ] A new MCP tool `widen_files(id, globs, why)` adds globs to a claimed task's `files`; hived grants it at once when no other building, verifying or review task's files overlap, and records `task.files` with the reason
+  - [ ] An overlapping request is refused with the overlapping task and files, and goes to the organiser as a question instead
+  - [ ] Granted globs show in `.hive/board.md` and on the card; `/hive:build` uses the tool instead of stopping when it needs a file outside `files`
+  - [ ] Tests cover a grant, an overlap refusal and a request on an unclaimed task
+
+## T23: Replay a run on the dashboard
+- status: planned
+- depends: none
+- owner: none
+- role: designer
+- files: hived/assets/**, hived/src/http.rs, hived/tests/http_timeline*.rs, docs/components/dashboard.md
+- spec: docs/components/dashboard.md
+- done-when:
+  - [ ] A Timeline view per project: one lane per task, coloured by stage over time, from the event log
+  - [ ] Gate runs show as dots (green pass, red fail), review findings as marks, and time waiting on you shaded; hovering one shows its event
+  - [ ] A time range picker (last day, last run since a date) and a play button that replays the events at speed
+  - [ ] Works on `?demo`, and stays responsive with 2,000 events
+  - [ ] Manual check: open the Timeline for hive and see T10 to T18 as lanes with their gate runs
