@@ -44,7 +44,7 @@ const S = {
   state: null,      // its ProjectState
   events: [],       // oldest first, by id
   lastId: 0,
-  es: null,         // EventSource
+  es: null,         // the open stream's AbortController
   refreshTimer: null,
   filter: { task: "", agent: "", kind: "" },
   // Actions in flight, inline forms open, typed text and results, by key ("need:T5:approve").
@@ -140,6 +140,8 @@ function errText(e) {
 
 function banner(msg) {
   const b = $("banner");
+  // While the stream reconnects the board is hidden: keep saying why rather than a blank page.
+  if (!msg && isStale()) msg = "reconnecting…";
   b.hidden = !msg;
   b.textContent = msg || "";
 }
@@ -147,7 +149,7 @@ function banner(msg) {
 function setLive(mode) {
   const el = $("live");
   el.className = "live " + (mode === "live" ? "on" : mode === "wait" ? "wait" : "");
-  el.querySelector("span").textContent = mode === "live" ? "live" : mode === "wait" ? "reconnecting" : "offline";
+  el.querySelector("span").textContent = mode === "live" ? "live" : mode === "wait" ? "reconnecting…" : "offline";
 }
 
 /** Runs a redraw, keeping focus and the caret in the control with the same data-fk. */
@@ -276,27 +278,126 @@ function mergeEvents(list, fresh) {
   return added;
 }
 
+// hived sends a `: ping` every 5 s on a quiet stream (T2). EventSource hides comments, so the
+// stream is read with fetch: 15 s with no event or ping means it is dead (a sleeping laptop, a
+// hung hived), and it is dropped and opened again from `after=` the last event.
+const QUIET_MS = 15000;
+const RETRY_MIN = 1000;
+const RETRY_MAX = 30000;
+
 function openStream() {
-  closeStream();
-  if (!S.state) return;
-  const url = `/api/projects/${enc(S.name)}/stream?after=${S.lastId}`;
-  const es = new EventSource(url);
-  S.es = es;
-  es.onopen = () => setLive("live");
-  es.onerror = () => setLive(es.readyState === EventSource.CLOSED ? "off" : "wait");
-  es.onmessage = (m) => {
-    let ev;
-    try { ev = JSON.parse(m.data); } catch (_) { return; }
-    if (mergeEvents([ev], true).length) {
-      renderLog();
-      keepFocus(renderDrawer);
-      scheduleRefresh();
-    }
-  };
-}
-function closeStream() {
-  if (S.es) S.es.close();
+  if (S.es) S.es.abort();
   S.es = null;
+  clearTimeout(S.retryTimer);
+  if (!S.state) return;
+  const name = S.name;
+  const ctl = new AbortController();
+  S.es = ctl;
+  let quiet = null;
+  let ended = false;
+  const drop = () => {
+    if (ended) return;
+    ended = true;
+    clearTimeout(quiet);
+    ctl.abort();
+    if (S.es === ctl) { S.es = null; reconnect(name); }
+  };
+  const alive = () => { clearTimeout(quiet); quiet = setTimeout(drop, QUIET_MS); };
+  alive();
+  fetch(`/api/projects/${enc(name)}/stream?after=${S.lastId}`, {
+    signal: ctl.signal,
+    headers: { accept: "text/event-stream" },
+  }).then(async (res) => {
+    if (S.es !== ctl) return;
+    if (res.status >= 400 && res.status < 500) {
+      // hived said no (no such project, say): retrying won't help, so show why and stop.
+      ended = true;
+      clearTimeout(quiet);
+      S.es = null;
+      showStale(false);
+      setLive("off");
+      let msg = `${res.status}`;
+      try { msg = (await res.json()).error || msg; } catch (_) { /* not JSON */ }
+      banner(`Live updates stopped: ${msg}`);
+      return;
+    }
+    if (!res.ok || !res.body) throw new Error(`${res.status}`);
+    setLive("live");
+    showStale(false);
+    // What changed between the refresh and the stream opening comes in by the stream, but a
+    // reconnect after a failed refresh may still hold old state.
+    scheduleRefresh();
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done || S.es !== ctl) break;
+      alive();
+      // Backoff starts over only once the stream has brought something, not on headers alone.
+      S.retryMs = RETRY_MIN;
+      buf += dec.decode(value, { stream: true });
+      // A `\r` at the end may be half of a `\r\n` split across pieces: keep it for the next one.
+      const cut = buf.endsWith("\r") ? buf.length - 1 : buf.length;
+      const blocks = buf.slice(0, cut).replace(/\r\n?/g, "\n").split("\n\n");
+      buf = blocks.pop() + buf.slice(cut);
+      const evs = [];
+      for (const block of blocks) {
+        const data = block.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).replace(/^ /, ""));
+        if (!data.length) continue; // a `: ping`
+        try { evs.push(JSON.parse(data.join("\n"))); } catch (_) { /* not JSON */ }
+      }
+      if (evs.length && mergeEvents(evs, true).length) {
+        renderLog();
+        keepFocus(renderDrawer);
+        scheduleRefresh();
+      }
+    }
+    drop();
+  }).catch(drop);
+}
+
+/** The stream ended or went quiet: hide the board, say so, and try again with backoff. */
+function reconnect(name) {
+  if (name !== S.name || S.mode !== "project") return;
+  setLive("wait");
+  showStale(true);
+  const wait = S.retryMs || RETRY_MIN;
+  S.retryMs = Math.min(RETRY_MAX, wait * 2);
+  clearTimeout(S.retryTimer);
+  S.retryTimer = setTimeout(async () => {
+    if (name !== S.name || S.mode !== "project") return;
+    await refresh();
+    if (name === S.name && S.mode === "project" && !S.es) openStream();
+  }, wait);
+}
+
+function isStale() { return !!$("main")?.dataset.stale; }
+
+/** While reconnecting the board may be out of date: show "reconnecting…" in its place. */
+function showStale(on) {
+  const main = $("main");
+  if (!main) return;
+  const was = isStale();
+  main.hidden = on;
+  if (on) main.dataset.stale = "1";
+  else delete main.dataset.stale;
+  if (on) {
+    $("drawer").hidden = true;
+    $("scrim").hidden = true;
+    banner("reconnecting…");
+  } else if (was) {
+    banner(null);
+    keepFocus(renderDrawer);
+  }
+}
+
+function closeStream() {
+  if (S.es) S.es.abort();
+  S.es = null;
+  clearTimeout(S.retryTimer);
+  S.retryMs = RETRY_MIN;
+  showStale(false);
   setLive("off");
 }
 
@@ -941,7 +1042,7 @@ function renderDrawer() {
   const scrim = $("scrim");
   const id = S.route.view === "project" ? S.route.task : null;
   const t = id && S.state ? tasksById().get(id) : null;
-  drawer.hidden = scrim.hidden = !id;
+  drawer.hidden = scrim.hidden = !id || isStale();
   if (!id) return;
   if (!t) {
     drawer.replaceChildren(h("button", { class: "close", type: "button", onclick: closeDrawer }, "Close"),
