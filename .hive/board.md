@@ -162,9 +162,9 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [ ] Manual check: drag a needs-you card to Building on `?demo` and see it move, then try Done and see it refused
 
 ## T14: A pause switch that stops every build and test
-- status: needs-you
+- status: done
 - depends: none
-- owner: claude/t14-pause-switch-b22769
+- owner: none
 - files: scripts/**, hooks/**, hived/src/**, hived/migrations/**, hived/tests/**, hived/assets/dashboard.js, mod/hive-panel/**, skills/pause/**, skills/resume/**, skills/build/**, skills/organise/**, docs/components/hooks.md
 - spec: docs/components/hooks.md
 - done-when:
