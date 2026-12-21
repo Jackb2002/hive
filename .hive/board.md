@@ -79,9 +79,9 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [x] README has the marketplace install lines for both plugins and links to `docs/install.md`
 
 ## T7: Make every needs-you prompt answerable on the spot
-- status: building
+- status: done
 - depends: none
-- owner: claude/t7-clear-prompts-3bee5c
+- owner: none
 - files: skills/**, agents/**, docs/components/handover.md, docs/components/organiser.md, hived/assets/dashboard.js, mod/hive-panel/hooks/**
 - spec: docs/components/dashboard.md
 - done-when:
@@ -89,10 +89,10 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [x] `ask` callers pass the short options in `context` and the dashboard and panel show them as buttons, with a free-text answer still possible
   - [x] Manual checks are written as numbered steps with what you should see, shown in full on the card
   - [x] After Approve merge, the card shows "Approved: the organiser merges it next" and hides Send back
-  - [ ] Fix the dashboard bug seen five times on 2026-12-20 (T1, T2, T3, T4, T6): each Approve merge was followed 1–4 s later by a Send back with reason "approved", and the approval's note was empty. A test reproduces it first (approve with a typed note, then check no move was sent)
+  - [x] Fix the dashboard bug seen five times on 2026-12-20 (T1, T2, T3, T4, T6): each Approve merge was followed 1–4 s later by a Send back with reason "approved", and the approval's note was empty. A test reproduces it first (approve with a typed note, then check no move was sent)
 
 ## T8: hived skips scratch projects too
-- status: needs-you
+- status: building
 - depends: none
 - owner: claude/t8-hived-skips-scratch-f003ea
 - files: hived/src/main.rs, hived/src/mcp/project.rs, hived/tests/scratch_*.rs
@@ -192,3 +192,17 @@ hive building itself. The organiser is the main `Organiser` session; children ru
 - done-when:
   - [ ] In a scratch project on the live database, hive's tools say "this is a scratch project, so hive is off; set HIVE_DB to use a test database", not "no hive.toml"
   - [ ] A test checks the message
+
+## T17: Dashboard actions reach the session they're for
+- status: planned
+- depends: none
+- owner: none
+- role: architect
+- files: hived/src/**, hived/migrations/**, hived/assets/dashboard.js, mod/hive-panel/**, skills/organise/**, skills/build/**, docs/components/**
+- spec: docs/components/dashboard.md
+- done-when:
+  - [ ] Approve merge on the dashboard or panel tells the organiser session at once, and it merges without being asked again in chat
+  - [ ] Send back, a manual-check tick or No, and an answer to a question reach the task's own session, which picks them up without the person saying anything there
+  - [ ] Works for both hive and kiln organisers; a session that's gone shows the action as waiting on the card rather than losing it
+  - [ ] A test does each action against a scratch hived and sees it delivered once
+
