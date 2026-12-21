@@ -162,15 +162,15 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [ ] Manual check: drag a needs-you card to Building on `?demo` and see it move, then try Done and see it refused
 
 ## T14: A pause switch that stops every build and test
-- status: planned
+- status: needs-you
 - depends: none
-- owner: none
+- owner: claude/t14-pause-switch-b22769
 - files: scripts/**, hooks/**, hived/src/**, hived/migrations/**, hived/tests/**, hived/assets/dashboard.js, mod/hive-panel/**, skills/pause/**, skills/resume/**, skills/build/**, skills/organise/**, docs/components/hooks.md
 - spec: docs/components/hooks.md
 - done-when:
-  - [ ] A paused state per project (a Pause / Resume button on the dashboard and in the panel, and `/hive:pause`, `/hive:resume`) that the Stop and SubagentStop gates honour: while paused they skip `on_stop` and let the session stop
-  - [ ] While paused, `/hive:organise` starts nothing and `/hive:build` refuses to start, each saying why
-  - [ ] A test pauses a scratch project and sees the gate skip with exit 0
+  - [x] A paused state per project (a Pause / Resume button on the dashboard and in the panel, and `/hive:pause`, `/hive:resume`) that the Stop and SubagentStop gates honour: while paused they skip `on_stop` and let the session stop
+  - [x] While paused, `/hive:organise` starts nothing and `/hive:build` refuses to start, each saying why
+  - [x] A test pauses a scratch project and sees the gate skip with exit 0
 
 ## T15: Questions about a spec task don't strand its plan
 - status: done

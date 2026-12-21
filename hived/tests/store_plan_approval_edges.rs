@@ -232,11 +232,7 @@ fn a_question_on_a_spec_task_leaves_the_plan_approvable_after_answer() {
         text: "split it".into(),
     })
     .unwrap();
-    assert_eq!(
-        stage_of(&s, "T1"),
-        Stage::Spec,
-        "question left T1 in spec"
-    );
+    assert_eq!(stage_of(&s, "T1"), Stage::Spec, "question left T1 in spec");
     s.move_task(MoveTaskInput {
         id: "T1".into(),
         to: Stage::Planned,
@@ -376,7 +372,10 @@ fn ask_on_spec_task_with_approve_plans_off_keeps_spec_and_shows_only_the_questio
     let s = f.store();
     ask_on(&s, Some("T1"), "why?");
     assert_eq!(stage_of(&s, "T1"), Stage::Spec);
-    assert!(f.decisions().is_empty(), "approve_plans is off: no plan items");
+    assert!(
+        f.decisions().is_empty(),
+        "approve_plans is off: no plan items"
+    );
     let items = f.items();
     assert!(
         items
@@ -485,7 +484,11 @@ fn empty_and_hostile_question_text_is_stored_verbatim_and_keeps_the_spec_task() 
     }
     let open = s.roundup().unwrap().open_questions;
     assert!(open.iter().all(|q| q.task.as_deref() == Some("T1")));
-    assert_eq!(f.decisions().len(), 2, "both plans still listed as decisions");
+    assert_eq!(
+        f.decisions().len(),
+        2,
+        "both plans still listed as decisions"
+    );
 }
 
 #[test]
@@ -563,8 +566,11 @@ fn approving_a_spec_task_with_an_open_question_turns_the_question_into_an_answer
         f.decisions().iter().all(|(t, _)| t != "T1"),
         "approved plan must not stay a decision"
     );
-    assert!(f.items().iter().any(|i| i.task.as_deref() == Some("T1")
-        && i.reason == NeedsYouReason::Answer));
+    assert!(
+        f.items()
+            .iter()
+            .any(|i| i.task.as_deref() == Some("T1") && i.reason == NeedsYouReason::Answer)
+    );
 }
 
 #[test]
@@ -605,7 +611,11 @@ fn a_needs_you_decision_still_beats_ready_tasks_and_plans() {
     let f = Fixture::new(Some(YES), NEEDS_DECISION);
     let r = f.store().roundup().unwrap();
     assert_eq!(r.ready, ["T3"]);
-    assert!(r.next_step.starts_with("T2 needs you"), "got: {}", r.next_step);
+    assert!(
+        r.next_step.starts_with("T2 needs you"),
+        "got: {}",
+        r.next_step
+    );
 }
 
 #[test]
@@ -791,7 +801,10 @@ fn ask_on_a_read_only_database_fails_cleanly_and_leaves_the_spec_task() {
                 about: None,
                 context: None,
             });
-            assert!(r.is_err(), "write on a read-only db must fail, not succeed silently");
+            assert!(
+                r.is_err(),
+                "write on a read-only db must fail, not succeed silently"
+            );
         }
     }
     set_mode(0o644);
