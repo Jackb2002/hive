@@ -165,7 +165,7 @@ hive building itself. The organiser is the main `Organiser` session; children ru
 - status: planned
 - depends: none
 - owner: none
-- files: scripts/**, hooks/**, hived/src/**, hived/assets/dashboard.js, mod/hive-panel/**, docs/components/hooks.md
+- files: scripts/**, hooks/**, hived/src/**, hived/migrations/**, hived/tests/**, hived/assets/dashboard.js, mod/hive-panel/**, skills/pause/**, skills/resume/**, skills/build/**, skills/organise/**, docs/components/hooks.md
 - spec: docs/components/hooks.md
 - done-when:
   - [ ] A paused state per project (a Pause / Resume button on the dashboard and in the panel, and `/hive:pause`, `/hive:resume`) that the Stop and SubagentStop gates honour: while paused they skip `on_stop` and let the session stop
