@@ -92,15 +92,15 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [x] Fix the dashboard bug seen five times on 2026-12-20 (T1, T2, T3, T4, T6): each Approve merge was followed 1–4 s later by a Send back with reason "approved", and the approval's note was empty. A test reproduces it first (approve with a typed note, then check no move was sent)
 
 ## T8: hived skips scratch projects too
-- status: building
+- status: done
 - depends: none
-- owner: claude/t8-hived-skips-scratch-f003ea
+- owner: none
 - files: hived/src/main.rs, hived/src/mcp/project.rs, hived/tests/scratch_*.rs
 - spec: docs/events.md#where-events-go
 - done-when:
   - [x] `hived --mcp` in a project under the system temp folder or a `scratchpad` path, with `HIVE_DB` unset, doesn't register it in `~/.hive/hive.db` or import its events (same rule as `hive_is_scratch` in `scripts/events.sh`)
   - [x] A test runs the check against temp and non-temp paths, and one starts hived in a temp project with `HIVE_DB` pointing at a test file and sees no project row
-  - [ ] Manual check: start a session in a scratch project; it doesn't appear on the live dashboard
+  - [x] Manual check: start a session in a scratch project; it doesn't appear on the live dashboard
 
 ## T9: List plans waiting for approval in the needs-you queue
 - status: done
@@ -205,4 +205,3 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [ ] Send back, a manual-check tick or No, and an answer to a question reach the task's own session, which picks them up without the person saying anything there
   - [ ] Works for both hive and kiln organisers; a session that's gone shows the action as waiting on the card rather than losing it
   - [ ] A test does each action against a scratch hived and sees it delivered once
-
