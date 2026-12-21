@@ -125,14 +125,14 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [ ] While reconnecting, both show "reconnecting…" instead of stale data
 
 ## T11: Fix the hook edge cases T4's tests found
-- status: planned
+- status: done
 - depends: none
 - owner: none
 - files: scripts/**, hooks/**
 - spec: docs/components/hooks.md
 - done-when:
-  - [ ] `bash scripts/test-scratch-events-edge.sh` passes all 70 checks, or a failing check is shown to expect the wrong thing and is corrected (F1 and F3 expect exit 0 from a failing gate, which should block with 2)
-  - [ ] Hooks never write into `.hive` when it's a file, read-only, or full; they exit 0 and lose the event quietly
+  - [x] `bash scripts/test-scratch-events-edge.sh` passes all 70 checks, or a failing check is shown to expect the wrong thing and is corrected (F1 and F3 expect exit 0 from a failing gate, which should block with 2)
+  - [x] Hooks never write into `.hive` when it's a file, read-only, or full; they exit 0 and lose the event quietly
 
 ## T12: Start children in the project's own folder; give the writer a shell
 - status: planned
@@ -194,17 +194,17 @@ hive building itself. The organiser is the main `Organiser` session; children ru
   - [ ] A test checks the message
 
 ## T17: Dashboard actions reach the session they're for
-- status: planned
+- status: needs-you
 - depends: none
-- owner: none
+- owner: claude/t17-actions-reach-sessions-d77131
 - role: architect
 - files: hived/src/**, hived/migrations/**, hived/assets/dashboard.js, mod/hive-panel/**, skills/organise/**, skills/build/**, docs/components/**
 - spec: docs/components/dashboard.md
 - done-when:
-  - [ ] Approve merge on the dashboard or panel tells the organiser session at once, and it merges without being asked again in chat
-  - [ ] Send back, a manual-check tick or No, and an answer to a question reach the task's own session, which picks them up without the person saying anything there
-  - [ ] Works for both hive and kiln organisers; a session that's gone shows the action as waiting on the card rather than losing it
-  - [ ] A test does each action against a scratch hived and sees it delivered once
+  - [x] Approve merge on the dashboard or panel tells the organiser session at once, and it merges without being asked again in chat
+  - [x] Send back, a manual-check tick or No, and an answer to a question reach the task's own session, which picks them up without the person saying anything there
+  - [x] Works for both hive and kiln organisers; a session that's gone shows the action as waiting on the card rather than losing it
+  - [x] A test does each action against a scratch hived and sees it delivered once
 
 ## T18: Dashboard card polish
 - status: planned
