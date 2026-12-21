@@ -172,6 +172,15 @@ export function answer($: EngineInterface, p: string, id: string, text: string):
   return call($, 'POST', `${proj(p)}/questions/${enc(id)}/answer`, { text })
 }
 
+/** The project's pause switch (T14): pausing a paused project, or resuming a running one, changes nothing. */
+export function pause($: EngineInterface, p: string): Promise<Answer<unknown>> {
+  return call($, 'POST', `${proj(p)}/pause`, { by: 'panel' })
+}
+
+export function resume($: EngineInterface, p: string): Promise<Answer<unknown>> {
+  return call($, 'POST', `${proj(p)}/resume`, { by: 'panel' })
+}
+
 /** The actions waiting for a session (T17); a 404 from an older hived reads as none. */
 export function getDeliveries($: EngineInterface, p: string): Promise<Answer<Delivery[]>> {
   return call($, 'GET', `${proj(p)}/deliveries`)

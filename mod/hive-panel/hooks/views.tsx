@@ -307,6 +307,30 @@ function columns(ui: UI, s: ProjectState, wide: boolean, now: number, hs: Handle
   )
 }
 
+/** The pause switch (T14): a Pause button, or while paused a line saying so and a Resume button. */
+function pauseRow(ui: UI, s: ProjectState, pending: Pending, hs: Handlers) {
+  const { Box, Text, Button } = ui
+  const p = s.paused
+  const a: Action = p ? { kind: 'resume' } : { kind: 'pause' }
+  const key = actionKey(a)
+
+  return (
+    <Box flexDirection="column">
+      <Box flexDirection="row" gap={1}>
+        {p && (
+          <Text color="warning" bold wrap="truncate-end">
+            {`Paused since ${p.since.replace('T', ' ').replace(/:\d\dZ$/, '')}: gates skip, nothing starts`}
+          </Text>
+        )}
+        <Button key={key} label={buttonLabel(p ? 'Resume' : 'Pause', key, pending)} onPress={() => hs.act(a)} />
+      </Box>
+      {/* What the last press said: the opposite key, since the button has already flipped. */}
+      {resultLine(ui, p ? 'pause' : 'resume', pending)}
+      {resultLine(ui, key, pending)}
+    </Box>
+  )
+}
+
 /** Merge next, Start ready (n), Dashboard: organiser session only. */
 function organiserRow(ui: UI, s: ProjectState, pending: Pending, hs: Handlers) {
   const { Box, Button } = ui
@@ -356,6 +380,7 @@ export function boardView(
         <Text bold wrap="truncate-end">{liveStatusLine(s)}</Text>
         <Text dimColor>{mark}</Text>
       </Box>
+      {pauseRow(ui, s, pending, hs)}
       {needsBox(ui, s, pending, drafts, hs)}
       {columns(ui, s, wide, now, hs)}
       {lv.organiser && organiserRow(ui, s, pending, hs)}

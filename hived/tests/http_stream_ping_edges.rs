@@ -44,6 +44,7 @@ impl Store for LogStore {
     }
     fn project(&self, name: &str) -> anyhow::Result<Option<ProjectState>> {
         Ok((name == "quiet").then(|| ProjectState {
+            paused: None,
             name: name.into(),
             root: "/nonexistent/quiet".into(),
             tasks: vec![],

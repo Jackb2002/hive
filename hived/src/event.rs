@@ -41,10 +41,14 @@ pub enum EventKind {
     SettingsChanged,
     #[serde(rename = "action.delivered")]
     ActionDelivered,
+    #[serde(rename = "project.paused")]
+    ProjectPaused,
+    #[serde(rename = "project.resumed")]
+    ProjectResumed,
 }
 
 impl EventKind {
-    pub const ALL: [EventKind; 17] = [
+    pub const ALL: [EventKind; 19] = [
         EventKind::SessionStart,
         EventKind::SessionEnd,
         EventKind::AgentStart,
@@ -62,6 +66,8 @@ impl EventKind {
         EventKind::MergeApproved,
         EventKind::SettingsChanged,
         EventKind::ActionDelivered,
+        EventKind::ProjectPaused,
+        EventKind::ProjectResumed,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -83,6 +89,8 @@ impl EventKind {
             EventKind::MergeApproved => "merge.approved",
             EventKind::SettingsChanged => "settings.changed",
             EventKind::ActionDelivered => "action.delivered",
+            EventKind::ProjectPaused => "project.paused",
+            EventKind::ProjectResumed => "project.resumed",
         }
     }
 }
@@ -319,6 +327,7 @@ impl Event {
                 MergeApproved => EventData::Approval(serde_json::from_value(d)?),
                 SettingsChanged => EventData::Settings(serde_json::from_value(d)?),
                 ActionDelivered => EventData::Delivered(serde_json::from_value(d)?),
+                ProjectPaused | ProjectResumed => EventData::None,
             })
         };
         decode(data).map_err(|source| EventError::BadData { kind, source })

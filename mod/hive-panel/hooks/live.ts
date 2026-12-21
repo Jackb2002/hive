@@ -203,6 +203,7 @@ export async function refreshSnapshot($: EngineInterface, project: string, first
     tasks: s.tasks,
     needs_you: s.needs_you,
     open_questions: s.open_questions,
+    paused: s.paused ?? null,
     deliveries,
   }
   await setLive($, { state, project, lastEvent })

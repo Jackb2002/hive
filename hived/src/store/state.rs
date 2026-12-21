@@ -280,9 +280,11 @@ impl Store for SqliteStore {
             .query_map(params![name, RECENT_EVENTS as i64], event_from_row)?
             .collect::<rusqlite::Result<_>>()?;
         events.reverse();
+        let paused = crate::pause::read(std::path::Path::new(&root));
         Ok(Some(ProjectState {
             name: name.to_string(),
             root,
+            paused,
             agents: agents(&tx, name)?,
             tasks,
             needs_you,

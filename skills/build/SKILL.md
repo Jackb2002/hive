@@ -6,6 +6,7 @@ Argument: a task id like `T3`, or nothing. First check whether hived is availabl
 
 **Events (without hived only):** each time this skill changes a task's `status`, run `${CLAUDE_PLUGIN_ROOT}/scripts/event.sh` `task.stage '{"from":"<old>","to":"<new>"}' <id>`; when it moves to `needs-you`, also `needs-you '{"reason":"manual-check"}' <id>`. See `${CLAUDE_PLUGIN_ROOT}/docs/events.md`. With hived, the tools send these.
 
+0. **Paused?** Run `${CLAUDE_PLUGIN_ROOT}/scripts/pause.sh status`. If it says `paused`, refuse: say "hive is paused (since <the `since` it printed>); /hive:resume to build" and stop, claiming and changing nothing.
 1. **Pick the task.**
    - With hived and no id: call `next_ready`. If it's empty, say nothing is ready (from `list_tasks`: what's in progress and what the planned tasks wait on) and stop. Otherwise take the first.
    - With hived and an id: take that id. Don't check readiness yourself; the claim does.
