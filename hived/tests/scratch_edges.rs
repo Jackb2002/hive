@@ -3,16 +3,14 @@
 //! HOME, and a `~/.hive` that is not a folder. Every spawned hived gets a temp HOME, a spare
 //! HIVE_PORT and a cleared environment, so the real `~/.hive`, port 7473 and the kiln are never used.
 
-// Symlinks, permission bits, `kill` and bash: Unix only.
-#![cfg(unix)]
+mod support;
 
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
-use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 
 const SCRATCH: &str = "this is a scratch project, so hive is off";
 
@@ -68,22 +66,30 @@ struct Run {
 /// Starts `hived --mcp` in `project` with a cleared environment: HOME is `home` (or unset),
 /// HIVE_DB is `hive_db` (or unset). Calls `list_tasks`, then kills hived.
 fn run(project: &Path, home: Option<&Path>, hive_db: Option<&Path>) -> Run {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hived"));
+    run_with(project, home, hive_db, &[])
+}
+
+/// [`run`] with more variables set.
+fn run_with(
+    project: &Path,
+    home: Option<&Path>,
+    hive_db: Option<&Path>,
+    vars: &[(&str, &Path)],
+) -> Run {
+    let mut cmd = support::hived();
+    support::clear_env(&mut cmd);
     cmd.arg("--mcp")
         .current_dir(project)
-        .env_clear()
         .env("HIVE_PORT", spare_port().to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    cmd.envs(vars.iter().copied());
     if let Some(h) = home {
         cmd.env("HOME", h);
     }
     if let Some(d) = hive_db {
         cmd.env("HIVE_DB", d);
-    }
-    if let Some(t) = std::env::var_os("TMPDIR") {
-        cmd.env("TMPDIR", t);
     }
     let mut child: Child = cmd.spawn().expect("start hived --mcp");
 
@@ -95,7 +101,7 @@ fn run(project: &Path, home: Option<&Path>, hive_db: Option<&Path>) -> Run {
             .recv_timeout(std::time::Duration::from_secs(60))
             .is_err()
         {
-            let _ = Command::new("kill").arg(pid.to_string()).status();
+            support::kill(pid);
         }
     });
 
@@ -208,7 +214,9 @@ fn hive_db_symlink_to_the_live_db_is_skipped() {
     std::fs::create_dir_all(&home).unwrap();
     let live = make_live_db(&home);
     let alias = tmp.0.join("alias.db");
-    symlink(&live, &alias).unwrap();
+    if !support::symlink_file(&live, &alias) {
+        return;
+    }
     let project = make_project(&tmp.0);
 
     let r = run(&project, Some(&home), Some(&alias));
@@ -226,7 +234,9 @@ fn dangling_symlink_to_the_live_db_is_skipped() {
     std::fs::create_dir_all(home.join(".hive")).unwrap();
     let live = home.join(".hive/hive.db");
     let alias = tmp.0.join("dangling.db");
-    symlink(&live, &alias).unwrap();
+    if !support::symlink_file(&live, &alias) {
+        return;
+    }
     let project = make_project(&tmp.0);
 
     let r = run(&project, Some(&home), Some(&alias));
@@ -287,4 +297,60 @@ fn empty_hive_db_does_not_create_the_live_folder() {
 
     let r = run(&project, Some(&home), Some(Path::new("")));
     assert!(!home.join(".hive").exists(), "{}", r.err);
+}
+
+// ---- Windows: other spellings of the live database ----
+
+/// HIVE_DB through a junction to `~/.hive`: the same folder under another name, whether or not
+/// the database is there yet.
+#[cfg(windows)]
+#[test]
+fn a_junction_to_the_live_folder_is_skipped() {
+    let tmp = TempDir::new("edge-junction");
+    let home = tmp.0.join("home");
+    std::fs::create_dir_all(home.join(".hive")).unwrap();
+    let alias = tmp.0.join("alias");
+    support::link_dir(&home.join(".hive"), &alias);
+    let project = make_project(&tmp.0);
+
+    let r = run(&project, Some(&home), Some(&alias.join("hive.db")));
+    let made = home.join(".hive/hive.db").exists();
+    support::unlink_dir(&alias);
+    assert_skipped(&r);
+    assert!(!made, "the live db was created through the junction");
+}
+
+/// Windows ignores case, so another case names the live file even before `~/.hive` exists.
+#[cfg(windows)]
+#[test]
+fn another_case_is_skipped_before_the_live_folder_exists() {
+    let tmp = TempDir::new("edge-case-new");
+    let home = tmp.0.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let project = make_project(&tmp.0);
+
+    let r = run(&project, Some(&home), Some(&home.join(".HIVE/Hive.DB")));
+    assert_skipped(&r);
+    assert!(!home.join(".hive").exists(), "the live folder was created");
+}
+
+/// Without HOME, `%USERPROFILE%` is the home folder, so its database is the live one, also
+/// written with `/`.
+#[cfg(windows)]
+#[test]
+fn userprofile_names_the_live_db_when_home_is_unset() {
+    let tmp = TempDir::new("edge-profile");
+    let home = tmp.0.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let project = make_project(&tmp.0);
+    let slashed = format!("{}/.hive/hive.db", home.display()).replace('\\', "/");
+
+    let r = run_with(
+        &project,
+        None,
+        Some(Path::new(&slashed)),
+        &[("USERPROFILE", &home)],
+    );
+    assert_skipped(&r);
+    assert!(!home.join(".hive").exists(), "the live folder was created");
 }

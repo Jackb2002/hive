@@ -4,13 +4,15 @@
 //! events through the HTTP API and the live stream.
 //! Nothing touches `~/.hive/hive.db` or port 7473: `HIVE_DB` and `HIVE_PORT` point elsewhere.
 
+mod support;
+
 use hived::mcp::project::real_path;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 use std::sync::{Arc, Barrier, mpsc};
 use std::time::{Duration, Instant};
 
@@ -38,7 +40,7 @@ struct Mcp {
 
 impl Mcp {
     fn start(project: &Path, db: &Path, port: u16) -> Mcp {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_hived"))
+        let mut child = support::hived()
             .arg("--mcp")
             .current_dir(project)
             .env("HIVE_DB", db)

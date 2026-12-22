@@ -9,6 +9,7 @@
 # - Projects live under mktemp (scratch) or $HOME/hive-t11-hostile.XXXXXX (real). Both are removed.
 # - Gate counters go to per-check folders under the mktemp root, never the system /tmp.
 here="$(cd "$(dirname "$0")" && pwd)"
+source "$here/testlib.sh"; need_python
 pass=0; fail=0; skipped=0
 ok()   { pass=$((pass+1)); echo "PASS: $1"; }
 bad()  { fail=$((fail+1)); echo "FAIL: $1"; }
@@ -29,7 +30,13 @@ LOCALE_UTF8=""
 for l in en_US.UTF-8 en_US.utf8 C.UTF-8; do
   locale -a 2>/dev/null | grep -qix "$l" && { LOCALE_UTF8="$l"; break; }
 done
-ROOT=""; [ "$(id -u)" = 0 ] && ROOT=1   # root ignores chmod, so read-only checks would prove nothing
+# What this system can do (testlib.sh): checks that need more are skipped with the reason.
+RO=""; can_readonly && RO=1
+LINKS=""; can_symlink && LINKS=1
+FSIZE=""; can_limit_file_size && FSIZE=1
+NO_RO="(chmod doesn't stop writes here: Windows, or running as root)"
+NO_LINKS="(this system can't make symlinks)"
+NO_FSIZE="(no file size limit here to stand in for a full disk)"
 
 # ---- stub curl ----------------------------------------------------------------
 stub="$work/bin"; CURL_LOG="$work/curl.log"; mkdir -p "$stub"; : > "$CURL_LOG"
@@ -58,7 +65,7 @@ run() {
   local cwd="$1" script="$2" json="$3"; shift 3
   local defport="HIVE_DEFAULT_PORT=9" tdir="${RUN_TMPDIR:-$work/tmp}" fsize=0 lim=()
   [ -n "${NO_DEFPORT:-}" ] && defport=""
-  [ -n "${ULIMIT_F:-}" ] && { fsize=$(( ULIMIT_F * 512 )); lim=(python3 -c "$RLIMIT_PY"); }
+  [ -n "${ULIMIT_F:-}" ] && { fsize=$(( ULIMIT_F * 512 )); lim=("$PY" -c "$RLIMIT_PY"); }
   mkdir -p "$tdir" 2>/dev/null
   : > "$CURL_LOG"
   (
@@ -99,7 +106,7 @@ verdict() {
   if [ -z "$probs" ]; then ok "$label"; else bad "$label:$probs"; fi
 }
 
-pysid() { PYTHONIOENCODING=utf-8 python3 -c "import sys; sys.stdout.write($1)"; }
+pysid() { PYTHONIOENCODING=utf-8 "$PY" -c "import sys; sys.stdout.write($1)"; }
 
 # ==== P. port selection (stub curl; nothing is sent) ==========================
 echo "== P. port selection =="
@@ -142,27 +149,32 @@ H2="$(mk_proj "$work/h2")"; printf 'keep\n' > "$H2/.hive"
 run "$H2" lifecycle.sh "$START" CLAUDE_PROJECT_DIR="$H2"
 verdict "H2 scratch, .hive is a regular file: exit 0, no attempt" 0 no no "$H2/.hive/events.jsonl"
 
-if [ -z "$ROOT" ]; then
+if [ -n "$RO" ]; then
   H3="$(mk_proj "$home_root/h3")"; mkdir "$H3/.hive"; chmod 555 "$H3/.hive"
   run "$H3" lifecycle.sh "$START" CLAUDE_PROJECT_DIR="$H3"
   verdict "H3 real, .hive read-only dir: exit 0, nothing written" 0 yes no "$H3/.hive/events.jsonl"
   [ -z "$(ls -A "$H3/.hive")" ] && ok "H3b read-only .hive still empty" || bad "H3b read-only .hive got files"
   chmod 755 "$H3/.hive"
-else skip "H3 read-only .hive (running as root)"; fi
+else skip "H3 read-only .hive $NO_RO"; fi
 
+if [ -n "$LINKS" ]; then   # where there is no /dev/full (macOS) the link dangles, and opening it fails
 H4="$(mk_proj "$home_root/h4")"; mkdir -p "$H4/.hive"; ln -s /dev/full "$H4/.hive/events.jsonl"
 run "$H4" lifecycle.sh "$START" CLAUDE_PROJECT_DIR="$H4"
 verdict "H4 real, events.jsonl -> /dev/full: exit 0" 0 yes no "$H4/.hive/events.jsonl"
+else skip "H4 events.jsonl -> /dev/full $NO_LINKS"; fi
 
 H5="$(mk_proj "$home_root/h5")"; mkdir -p "$H5/.hive/events.jsonl"
 run "$H5" lifecycle.sh "$START" CLAUDE_PROJECT_DIR="$H5"
 verdict "H5 real, events.jsonl is a directory: exit 0" 0 yes no "$H5/.hive/events.jsonl"
 
+if [ -n "$LINKS" ]; then
 H6="$(mk_proj "$home_root/h6")"; ln -s "$work/h6-dangle-target" "$H6/.hive"
 run "$H6" lifecycle.sh "$START" CLAUDE_PROJECT_DIR="$H6"
 if [ "$RC" = 0 ] && [ ! -e "$work/h6-dangle-target" ]; then ok "H6 .hive is a dangling symlink: exit 0, target not created"
 else bad "H6 dangling .hive: rc=$RC, target exists=$([ -e "$work/h6-dangle-target" ] && echo yes || echo no)"; fi
+else skip "H6 dangling .hive symlink $NO_LINKS"; fi
 
+if [ -n "$FSIZE" ]; then
 # H7: the disk is full. The Python-set limit (T11_FSIZE=512) makes writes past 512 bytes fail; the
 # event line is ~900 bytes. Written inline, three fresh projects; every run must be clean.
 BIGSRC="$(printf 'a%.0s' $(seq 800))"
@@ -170,7 +182,7 @@ h7_bad=""
 for i in 1 2 3; do
   H7="$(mk_proj "$home_root/h7-$i")"
   ( cd "$H7" && printf '%s' '{"hook_event_name":"SessionStart","session_id":"t11-h7","source":"'"$BIGSRC"'"}' \
-      | env -i PATH="$stub:$PATH" HOME="$HOME" TMPDIR="$work/tmp" HIVE_DEFAULT_PORT=9 CLAUDE_PROJECT_DIR="$H7" T11_FSIZE=512 python3 -c "$RLIMIT_PY" bash "$here/lifecycle.sh" ) >/dev/null 2>&1
+      | env -i PATH="$stub:$PATH" HOME="$HOME" TMPDIR="$work/tmp" HIVE_DEFAULT_PORT=9 CLAUDE_PROJECT_DIR="$H7" T11_FSIZE=512 "$PY" -c "$RLIMIT_PY" bash "$here/lifecycle.sh" ) >/dev/null 2>&1
   rc=$?
   if [ "$rc" != 0 ] || ! lines_valid "$H7/.hive/events.jsonl"; then h7_bad="$h7_bad run$i(rc=$rc,bytes=$(wc -c < "$H7/.hive/events.jsonl" 2>/dev/null | tr -d ' '))"; fi
 done
@@ -183,6 +195,7 @@ run "$H7" lifecycle.sh "$START" CLAUDE_PROJECT_DIR="$H7"
 if lines_valid "$H7/.hive/events.jsonl" && [ "$(wc -l < "$H7/.hive/events.jsonl" | tr -d ' ')" -ge 1 ]; then ok "H8 event after a full-disk run is a clean line"
 else bad "H8 next event was glued onto the partial line from H7"; fi
 rm -rf "$H7/.hive"
+else skip "H7/H8 disk full mid-write $NO_FSIZE"; fi
 
 # ==== G. gate.sh with a broken .hive, and a full disk ========================
 echo "== G. gate.sh and a broken .hive =="
@@ -191,17 +204,18 @@ run "$G1" gate.sh "$(STOP_JSON t11-g1)" CLAUDE_PROJECT_DIR="$G1"
 verdict "G1 real gate, failing, .hive is a file: blocks with exit 2, no events file" 2 yes no "$G1/.hive/events.jsonl"
 [ "$(cat "$G1/.hive")" = keep ] && ok "G1b .hive file content unchanged" || bad "G1b .hive file was modified"
 
-if [ -z "$ROOT" ]; then
+if [ -n "$RO" ]; then
   G2="$(mk_gate "$home_root/g2" "$GATE_TOML")"; mkdir "$G2/.hive"; chmod 555 "$G2/.hive"
   run "$G2" gate.sh "$(STOP_JSON t11-g2)" CLAUDE_PROJECT_DIR="$G2"
   verdict "G2 real gate, failing, .hive read-only: blocks with exit 2, nothing written" 2 yes no "$G2/.hive/events.jsonl"
   chmod 755 "$G2/.hive"
-else skip "G2 read-only .hive (running as root)"; fi
+else skip "G2 read-only .hive $NO_RO"; fi
 
 G3="$(mk_gate "$home_root/g3" $'[project]\nname = "t11-hostile"\non_stop = "true"\n')"; printf 'keep\n' > "$G3/.hive"
 run "$G3" gate.sh "$(STOP_JSON t11-g3)" CLAUDE_PROJECT_DIR="$G3"
 verdict "G3 real gate, passing, .hive is a file: exit 0" 0 yes no "$G3/.hive/events.jsonl"
 
+if [ -n "$FSIZE" ]; then
 # G4: gate.run line is long (long project name and branch), and the disk fills mid-write.
 # Same full-disk limit as H7. Each run has its own session id because the retry counter persists.
 LONGNAME="$(printf 'n%.0s' $(seq 150))"
@@ -210,24 +224,25 @@ for i in 1 2 3; do
   G4="$(mk_gate "$home_root/g4-$i" "$(printf '[project]\nname = "%s"\non_stop = "false"\nmax_stop_retries = 1\n' "$LONGNAME")")"
   ( cd "$G4" && git symbolic-ref HEAD "refs/heads/$(printf 'b%.0s' $(seq 200))" )
   ( cd "$G4" && printf '%s' "$(STOP_JSON "t11-g4-$i")" \
-      | env -i PATH="$stub:$PATH" HOME="$HOME" TMPDIR="$work/tmp" HIVE_DEFAULT_PORT=9 CLAUDE_PROJECT_DIR="$G4" T11_FSIZE=512 python3 -c "$RLIMIT_PY" bash "$here/gate.sh" ) >/dev/null 2>&1
+      | env -i PATH="$stub:$PATH" HOME="$HOME" TMPDIR="$work/tmp" HIVE_DEFAULT_PORT=9 CLAUDE_PROJECT_DIR="$G4" T11_FSIZE=512 "$PY" -c "$RLIMIT_PY" bash "$here/gate.sh" ) >/dev/null 2>&1
   rc=$?
   if [ "$rc" != 2 ] || ! lines_valid "$G4/.hive/events.jsonl"; then g4_bad="$g4_bad run$i(rc=$rc)"; fi
 done
 if [ -z "$g4_bad" ]; then ok "G4 disk full during gate.run write, 3 runs: still blocks (exit 2), no partial line"
 else bad "G4 disk full during gate.run:$g4_bad (want exit 2 and no partial line)"; fi
+else skip "G4 disk full during gate.run $NO_FSIZE"; fi
 
 # ==== PE. post-edit.sh: never posts, never touches .hive ======================
 echo "== PE. post-edit.sh =="
 PE1="$(mk_proj "$home_root/pe1")"; printf 'on_edit = "true"\n' >> "$PE1/hive.toml"; printf 'keep\n' > "$PE1/.hive"
 run "$PE1" post-edit.sh '{}' CLAUDE_PROJECT_DIR="$PE1"
 verdict "PE1 real, on_edit passes, .hive is a file: exit 0, no attempt" 0 no no "$PE1/.hive/events.jsonl"
-if [ -z "$ROOT" ]; then
+if [ -n "$RO" ]; then
   PE2="$(mk_proj "$home_root/pe2")"; printf 'on_edit = "false"\n' >> "$PE2/hive.toml"; mkdir "$PE2/.hive"; chmod 555 "$PE2/.hive"
   run "$PE2" post-edit.sh '{}' CLAUDE_PROJECT_DIR="$PE2"
   verdict "PE2 real, on_edit fails, .hive read-only: exit 2 (send to Claude), no attempt" 2 no no "$PE2/.hive/events.jsonl"
   chmod 755 "$PE2/.hive"
-else skip "PE2 read-only .hive (running as root)"; fi
+else skip "PE2 read-only .hive $NO_RO"; fi
 
 # ==== S. session and agent ids; gate counter paths ============================
 echo "== S. session ids and counter paths =="
@@ -283,14 +298,14 @@ if [ -n "$LOCALE_UTF8" ]; then
 else skip "S6 emoji counter names (no UTF-8 locale)"; fi
 
 # S7: TMPDIR is read-only: the retry counter can't be saved.
-if [ -z "$ROOT" ]; then
+if [ -n "$RO" ]; then
   S7T="$work/s7-ro"; S7P="$(mk_gate "$home_root/s7" "$GATE_TOML")"; mkdir -p "$S7T"; chmod 555 "$S7T"
   RUN_TMPDIR="$S7T" run "$S7P" gate.sh "$(STOP_JSON t11-s7)" CLAUDE_PROJECT_DIR="$S7P"; r1=$RC
   RUN_TMPDIR="$S7T" run "$S7P" gate.sh "$(STOP_JSON t11-s7)" CLAUDE_PROJECT_DIR="$S7P"; r2=$RC
   chmod 755 "$S7T"
   [ "$r1" = 2 ] && [ "$r2" = 0 ] && ok "S7 TMPDIR read-only: gate still gives up at max=1" \
     || bad "S7 TMPDIR read-only: rc1=$r1, rc2=$r2 (want 2 then 0): the stop is blocked forever"
-else skip "S7 read-only TMPDIR (running as root)"; fi
+else skip "S7 read-only TMPDIR $NO_RO"; fi
 
 # S8: the counter path is already a directory.
 S8T="$work/s8-tmp"; S8P="$(mk_gate "$home_root/s8" "$GATE_TOML")"; mkdir -p "$S8T/hive-gate-t11-s8"
@@ -374,14 +389,14 @@ c1_bad=""; for i in $(seq 20); do rc="$(cat "$work/c1-$i.rc" 2>/dev/null)"; case
 [ -z "$c1_bad" ] && ok "C1 20 parallel failing gates (same session): every exit is 0 or 2" \
   || bad "C1 parallel gates produced exit codes:$c1_bad"
 
-if [ -z "$ROOT" ]; then
+if [ -n "$RO" ]; then
   C2="$(mk_proj "$home_root/c2")"; mkdir "$C2/.hive"; chmod 555 "$C2/.hive"
   for i in $(seq 20); do ( run "$C2" lifecycle.sh "$START" CLAUDE_PROJECT_DIR="$C2"; echo "$RC" > "$work/c2-$i.rc" ) & done
   wait
   c2_bad=""; for i in $(seq 20); do [ "$(cat "$work/c2-$i.rc" 2>/dev/null)" = 0 ] || c2_bad="$c2_bad $i"; done
   [ -z "$c2_bad" ] && ok "C2 20 parallel lifecycle runs, .hive read-only: all exit 0" || bad "C2 parallel read-only .hive: non-zero exits for runs:$c2_bad"
   chmod 755 "$C2/.hive"
-else skip "C2 parallel read-only .hive (running as root)"; fi
+else skip "C2 parallel read-only .hive $NO_RO"; fi
 
 echo "---"
 echo "passed: $pass  failed: $fail  skipped: $skipped"

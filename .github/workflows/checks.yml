@@ -1,0 +1,79 @@
+# hive's checks on Linux, macOS and Windows.
+#
+# Runs only when a person starts it (Actions tab, "checks", "Run workflow"): the repository is
+# private, so every run uses paid-plan minutes, and macOS and Windows minutes count for more.
+# To run it by itself too, add triggers under `on:`, for example:
+#   on:
+#     workflow_dispatch:
+#     push:
+#       branches: [main]
+#     pull_request:
+name: checks
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: "1.100.1"
+  # The panel's tests need a Claude Code with `$.http.stream`.
+  CLAUDE_CODE_VERSION: "2.1.354"
+
+jobs:
+  checks:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        # On Windows this is Git's bash, the one the hooks run in.
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy
+          rustup default "$RUST_VERSION"
+
+      - name: Tools the runner should already have
+        run: |
+          git --version
+          jq --version
+          curl --version | head -n 1
+          python3 --version || python --version
+
+      - name: Shell syntax
+        run: for f in scripts/*.sh; do bash -n "$f" || exit 1; done
+
+      - name: Clippy
+        run: cargo clippy --manifest-path hived/Cargo.toml --locked --all-targets -- -D warnings
+
+      - name: hived tests
+        run: cd hived && cargo test --locked
+
+      - name: Hook script tests
+        if: ${{ !cancelled() }}
+        run: |
+          failed=""
+          for f in scripts/test-*.sh; do
+            echo "== $f"
+            bash "$f" || failed="$failed $f"
+          done
+          [ -z "$failed" ] || { echo "failed:$failed"; exit 1; }
+
+      - name: Claude Code
+        if: ${{ !cancelled() }}
+        run: npm install -g "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
+
+      - name: Panel and plugin
+        if: ${{ !cancelled() }}
+        run: |
+          claude plugin validate .
+          claude plugin validate mod/hive-panel
+          claude plugin test mod/hive-panel

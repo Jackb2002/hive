@@ -8,10 +8,12 @@
   "license": "MIT",
   "mcpServers": {
     "hive": {
-      "command": "sh",
+      "command": "git",
       "args": [
+        "--git-dir=.hive-no-git-dir",
         "-c",
-        "for b in \"$HIVED\" \"$(command -v hived)\" \"$CLAUDE_PLUGIN_ROOT/hived/target/release/hived\"; do if [ -n \"$b\" ] && [ -x \"$b\" ]; then exec \"$b\" --mcp; fi; done; echo 'hive: hived not found. Install it with `cargo install --path hived` from the hive repo, or set HIVED to its path.' >&2; exit 1"
+        "alias.hive-mcp=!unset GIT_DIR GIT_WORK_TREE GIT_PREFIX GIT_CONFIG_PARAMETERS; for b in \"$HIVED\" \"$(command -v hived)\" \"$CLAUDE_PLUGIN_ROOT/hived/target/release/hived\"; do if [ -n \"$b\" ] && [ -x \"$b\" ]; then exec \"$b\" --mcp; fi; done; echo 'hive: hived not found. Install it with `cargo install --path hived` from the hive repo, or set HIVED to its path.' >&2; exit 1",
+        "hive-mcp"
       ]
     }
   }

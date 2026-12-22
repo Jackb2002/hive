@@ -14,7 +14,7 @@ source "$(dirname "$0")/events.sh"
 input="$(cat)"
 [ -f "$HIVE_TOML" ] || exit 0
 
-git_dir="$(git -C "$PROJECT_DIR" rev-parse --absolute-git-dir 2>/dev/null)"
+git_dir="$(hive_git rev-parse --absolute-git-dir 2>/dev/null)"
 
 # field <name>: a top-level string field of the hook input (empty if missing or no jq).
 field() { command -v jq >/dev/null && printf '%s' "$input" | jq -r --arg k "$1" '.[$k] // empty | strings' 2>/dev/null; }
@@ -77,7 +77,7 @@ else
 fi
 
 # Nothing changed in the working tree: nothing to check. hive's own event log doesn't count.
-if [ -z "$(git -C "$PROJECT_DIR" status --porcelain -- . ':(exclude).hive/events.jsonl' 2>/dev/null)" ]; then
+if [ -z "$(hive_git status --porcelain -- . ':(exclude).hive/events.jsonl' 2>/dev/null)" ]; then
   allow
 fi
 

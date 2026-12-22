@@ -1,11 +1,10 @@
 //! `hived::mcp::project::is_scratch` must agree with `hive_is_scratch` in `scripts/events.sh`
-//! on the same paths, under the same $TMPDIR. Bash runs in one process for all paths; the Rust
+//! on the same paths, under the same `$TMPDIR`. Bash runs in one process for all paths; the Rust
 //! side is checked in-process, and once more in a child run of this test binary with a
 //! different $TMPDIR (the Rust side reads the environment, so the child is the only way to vary it
 //! without `set_var`). Nothing is written outside the system temp folder, and nothing under the repo.
 
-// Symlinks, permission bits, `kill` and bash: Unix only.
-#![cfg(unix)]
+mod support;
 
 use hived::mcp::project::is_scratch;
 use std::path::{Path, PathBuf};
@@ -16,6 +15,27 @@ fn repo() -> PathBuf {
         .parent()
         .unwrap()
         .to_path_buf()
+}
+
+/// The bash the hook scripts run in. On Windows that is Git's, not the WSL one in System32 that
+/// `Command::new("bash")` would find first: the one next to the `git` on PATH.
+fn bash() -> Command {
+    if !cfg!(windows) {
+        return Command::new("bash");
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let git = std::env::split_paths(&path)
+        .map(|d| d.join("git.exe"))
+        .find(|g| g.is_file())
+        .expect("git on PATH");
+    let found = git
+        .ancestors()
+        .skip(1)
+        .take(3)
+        .map(|d| d.join("bin").join("bash.exe"))
+        .find(|b| b.is_file())
+        .expect("Git's bash.exe");
+    Command::new(found)
 }
 
 struct TempDir(PathBuf);
@@ -34,23 +54,26 @@ impl TempDir {
 
 impl Drop for TempDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(self.0.join("link_out"));
-        let _ = std::fs::remove_file(self.0.join("dangling"));
+        support::unlink_dir(&self.0.join("link_out"));
+        support::unlink_dir(&self.0.join("dest_alias"));
+        support::unlink_dir(&self.0.join("dangling"));
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
-/// The paths both sides judge. Symlinks live in a temp folder, so they are removed by Drop.
+/// The paths both sides judge. Links live in a temp folder, so they are removed by Drop.
 fn paths(tmp: &Path) -> Vec<String> {
-    use std::os::unix::fs::symlink;
     let dest = tmp.join("dest");
     std::fs::create_dir_all(dest.join("proj")).unwrap();
     // Out of the temp folder: the literal path is under it, the resolved one is not.
-    symlink(repo(), tmp.join("link_out")).unwrap();
+    let outside = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    support::link_dir(outside, &tmp.join("link_out"));
     // Into the temp folder, reached through a name that is not under it.
-    symlink(&dest, tmp.join("dest_alias")).unwrap();
-    // Dangling: resolves nowhere, so the literal path is what counts.
-    symlink("/Users/nobody/gone", tmp.join("dangling")).unwrap();
+    support::link_dir(&dest, &tmp.join("dest_alias"));
+    // Dangling: resolves nowhere, so the literal path is what counts. (A junction can't be made
+    // to nothing, so on Windows there is no such path.)
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("/Users/nobody/gone", tmp.join("dangling")).unwrap();
     let t = tmp.display().to_string();
     let mut v: Vec<String> = [
         "/tmp",
@@ -90,6 +113,16 @@ fn paths(tmp: &Path) -> Vec<String> {
     .iter()
     .map(|s| s.to_string())
     .collect();
+    if cfg!(windows) {
+        // Git Bash's `cd` follows none of these the way Windows does (`/tmp/..`), takes `""` and
+        // `.` as the folder it is in, and can't stand in a folder that doesn't exist.
+        v.retain(|p| p.starts_with('/') && !p.contains("..") && p != "/");
+        v.push(format!(r"{t}\proj"));
+        v.push(t.replace('\\', "/"));
+        std::fs::create_dir_all(tmp.join(r"real\scratchpad\p")).unwrap();
+        v.push(repo().display().to_string());
+        v.push(outside.display().to_string());
+    }
     v.push(format!("{t}/proj"));
     v.push(format!("{t}/proj/"));
     v.push(t.clone());
@@ -98,15 +131,18 @@ fn paths(tmp: &Path) -> Vec<String> {
     v.push(format!("{t}/dest_alias/proj"));
     v.push(format!("{t}/dangling"));
     v.push(format!("{t}/héllo wörld/p"));
-    v.push(format!("/tmp/{}", "a/".repeat(3000)));
-    v.push(format!("/Users/nobody/{}", "a/".repeat(3000)));
+    // Longer than Windows lets one argument list be.
+    if cfg!(unix) {
+        v.push(format!("/tmp/{}", "a/".repeat(3000)));
+        v.push(format!("/Users/nobody/{}", "a/".repeat(3000)));
+    }
     v
 }
 
 /// The bash verdict for each path, run with `TMPDIR` as given (inherited, or unset when `None`).
 fn bash_verdicts(paths: &[String], tmpdir: Option<&Path>) -> Vec<bool> {
     let script = repo().join("scripts/events.sh");
-    let mut cmd = Command::new("bash");
+    let mut cmd = bash();
     cmd.arg("-c")
         .arg(r#"source "$1"; shift; for p in "$@"; do if hive_is_scratch "$p"; then echo yes; else echo no; fi; done"#)
         .arg("bash")

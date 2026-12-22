@@ -3,6 +3,8 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
+import { fixturePath } from '../hooks/testpath'
+
 const ROOT = '/Users/me/kiln'
 
 const STATE = {
@@ -75,11 +77,12 @@ function world(on: On) {
     throw new Error('no app session tools here')
   })
   on('fs.read', (_, e) => {
-    reads.push(e.path)
-    if (e.path === '/Users/me/.hive/token') return { value: 'tok1' }
+    const path = fixturePath(e.path)
+    reads.push(path)
+    if (path === '/Users/me/.hive/token') return { value: 'tok1' }
     // A stale board file is still there: reconnecting must not fall back to it.
-    if (e.path.endsWith('/.hive/board.md')) return { value: BOARD }
-    throw new Error(`ENOENT ${e.path}`)
+    if (path.endsWith('/.hive/board.md')) return { value: BOARD }
+    throw new Error(`ENOENT ${path}`)
   })
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('command.list', () => ({ value: [] }) as never)

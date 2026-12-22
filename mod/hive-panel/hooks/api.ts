@@ -37,6 +37,13 @@ export function pickTokenFile(set: string, hiveDb: string | undefined, home: str
   return `${home}/.hive/token`
 }
 
+/** The command that opens `url` in the browser: `os` is `$OS`, `kernel` what `uname -s` says. */
+export function browserCommand(os: string | undefined, kernel: string, url: string): string[] {
+  if (os === 'Windows_NT') return ['rundll32', 'url.dll,FileProtocolHandler', url]
+
+  return [kernel === 'Darwin' ? 'open' : 'xdg-open', url]
+}
+
 export async function baseUrl($: EngineInterface): Promise<string> {
   const c = await read($, connect)
 

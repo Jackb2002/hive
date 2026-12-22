@@ -2,6 +2,8 @@
 //! import of `.hive/board.md`, and `hived export`, on scratch databases in temp folders:
 //! nothing touches `~/.hive` or port 7473.
 
+mod support;
+
 use hived::board;
 use hived::event::EventKind;
 use hived::http::Store;
@@ -14,7 +16,7 @@ use hived::tools::{
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct TempDir(PathBuf);
@@ -536,7 +538,7 @@ fn spare_port() -> u16 {
 /// Starts `hived --mcp` in `project`, makes the calls, hangs up; returns the answers' JSON
 /// and stderr.
 fn mcp_session(project: &Path, db: &Path, calls: &[(&str, Value)]) -> (Vec<Value>, String) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hived"))
+    let mut child = support::hived()
         .arg("--mcp")
         .current_dir(project)
         .env("HIVE_DB", db)
@@ -624,7 +626,7 @@ fn a_scratch_hived_imports_once_then_export_prints_the_board() {
     assert_eq!(answers[0].as_array().unwrap().len(), 3);
 
     let before: Vec<_> = walk(&project.0);
-    let out = Command::new(env!("CARGO_BIN_EXE_hived"))
+    let out = support::hived()
         .args(["export", "kiln"])
         .current_dir(&project.0)
         .env("HIVE_DB", &db)
@@ -647,7 +649,7 @@ fn a_scratch_hived_imports_once_then_export_prints_the_board() {
     assert!(text.starts_with("# Board: kiln\n\nkiln, a desktop app."));
     assert_eq!(walk(&project.0), before, "export writes nothing");
 
-    let out = Command::new(env!("CARGO_BIN_EXE_hived"))
+    let out = support::hived()
         .args(["export", "nope"])
         .env("HIVE_DB", &db)
         .output()

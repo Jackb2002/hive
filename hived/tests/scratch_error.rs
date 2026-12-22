@@ -3,13 +3,15 @@
 //! hive.toml still gets the "no hive.toml" answer.
 //! Nothing touches the real `~/.hive` or port 7473: HOME, HIVE_DB and HIVE_PORT are all test ones.
 
+mod support;
+
 use hived::mcp::Unavailable;
 use hived::tools::{HiveTools, ListTasksInput, ToolError};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 
 const SCRATCH: &str =
     "this is a scratch project, so hive is off; set HIVE_DB to use a test database";
@@ -45,7 +47,7 @@ fn spare_port() -> u16 {
 /// Starts `hived --mcp` in `dir` with `HOME=home` and `HIVE_DB=db`, calls each tool in `calls`,
 /// then kills it. Returns each call's (isError, text).
 fn call_tools(dir: &Path, home: &Path, db: &Path, calls: &[(&str, Value)]) -> Vec<(bool, String)> {
-    let mut child: Child = Command::new(env!("CARGO_BIN_EXE_hived"))
+    let mut child: Child = support::hived()
         .arg("--mcp")
         .current_dir(dir)
         .env("HOME", home)

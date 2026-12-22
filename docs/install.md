@@ -2,56 +2,107 @@
 
 [← plan](../PLAN.md)
 
-**Installed and checked on 2026-12-20** for the kiln project, scope `local` (written to `kiln/.claude/settings.local.json`, which git ignores).
+hive runs on macOS, Linux and Windows. It is three things: a Claude Code plugin (skills, agents, hooks), the `hived` program it starts, and an optional [panel mod](components/panel-mod.md).
 
-## What was run (from the kiln folder)
+## What each system needs
+hive needs `git`, `bash`, `curl`, `jq`, a current stable Rust (from [rustup](https://rustup.rs)) and a C compiler to build `hived`, and Claude Code (the `claude` program; the desktop app bundles it). Running hive's own tests also needs Python 3, as `python3` or `python`.
+
+**macOS**
 ```bash
-claude plugin marketplace add /Users/jackpersonal/Projects/hive-kiln/hive --scope local
+xcode-select --install      # git and the C compiler
+brew install jq             # curl and bash come with macOS
 ```
+
+**Linux** (Debian and Ubuntu names)
 ```bash
+sudo apt install git curl jq build-essential xdg-utils
+```
+`xdg-utils` is what `/hive-dashboard` opens the browser with.
+
+**Windows** (PowerShell; no WSL needed)
+```powershell
+winget install Git.Git
+winget install jqlang.jq
+winget install Rustlang.Rustup   # with the Visual Studio C++ build tools when it asks
+```
+`git` must be on PATH, which Git's installer does by default. Nothing else of Git's has to be: the plugin starts `hived` through `git`, and the hooks run in Git's bash. After installing, quit and reopen the Claude app. For the tests, install Python from python.org or winget; the `python3` that only opens the Microsoft Store doesn't count. Run hive's scripts from Git Bash: in PowerShell, `bash` is WSL's.
+
+## Install
+Clone hive, then build `hived` once. In the commands below `HIVE` is the folder you cloned into (Git Bash on Windows).
+```bash
+HIVE="$HOME/hive"   # wherever you cloned it
+cargo install --path "$HIVE/hived"
+```
+Then, from the project you want hive in:
+```bash
+claude plugin marketplace add "$HIVE" --scope local
 claude plugin install hive@hive-local --scope local
 ```
-The desktop app bundles the `claude` program; if it isn't on your PATH, the same commands work in a session as `/plugin marketplace add …` and `/plugin install …`.
+If `claude` isn't on your PATH, `/plugin marketplace add …` and `/plugin install …` do the same in a session.
 
 ## How it loads
-- The plugin is read straight from `hive/`, so edits to it apply when you start a new session. No reinstall needed.
-- Scope `local` means hive is only on in sessions opened on the kiln folder. To use it elsewhere, run the same commands in that folder, or use `--scope user` for everywhere.
+- The plugin is read straight from the clone, so edits to it apply when you start a new session. No reinstall needed.
+- Scope `local` means hive is only on in sessions opened on that project (written to its `.claude/settings.local.json`). To use it elsewhere, run the same commands there, or use `--scope user` for everywhere.
 
 ## Checks
 ```bash
-claude plugin validate /Users/jackpersonal/Projects/hive-kiln/hive
-```
-```bash
+claude plugin validate "$HIVE"
 claude plugin details hive@hive-local
 ```
-`details` should list 10 skills, 8 agents and 6 hook events.
+`details` should list 12 skills, 8 agents and 6 hook events.
 
 ## Panel
-The [panel mod](components/panel-mod.md) is a second plugin in the same marketplace. From the project folder (for example kiln):
+The [panel mod](components/panel-mod.md) is a second plugin in the same marketplace. From the project folder:
 ```bash
 claude plugin install hive-panel@hive-local --scope local
 ```
-It loads in the next session opened on that folder (or after `/reload-plugins`); `/hive-board` opens the pane. Its actions need a hived with the v2 write routes, which reads its token from `~/.hive/token` (created by hived on first start). After `marketplace.json` or the mod changes, run `claude plugin marketplace update hive-local` first.
+It loads in the next session opened on that folder (or after `/reload-plugins`); `/hive-board` opens the pane. Its actions need a hived with the v2 write routes, which reads its token from `~/.hive/token` (created by hived on first start). It follows changes live on a Claude Code that can stream (`$.http.stream`; 2.1.354 can, 2.1.330 can't and polls instead). After `marketplace.json` or the mod changes, run `claude plugin marketplace update hive-local` first.
 
 ## Per project
 Add `.hive/events.jsonl` to the project's `.gitignore`: it's a local log ([events](events.md)). A project that had a `.hive/board.md` before T24 gets it imported into hived once, then renamed `.hive/board.md.imported`; ignore both (`/.hive/board.md` and `/.hive/board.md.imported*`) and don't commit either.
 
 ## hived (v1)
-hive needs hived: the board lives only in its database, and every skill reads and changes it through the plugin's MCP server ([skills](components/skills.md#hive-needs-hived)). If a skill says `hive needs hived: the hive MCP server isn't connected`, install or rebuild hived as below and start a new session. The plugin's MCP server needs the `hived` binary. Build and install it once, and again after hived changes:
+hive needs hived: the board lives only in its database, and every skill reads and changes it through the plugin's MCP server ([skills](components/skills.md#hive-needs-hived)). If a skill says `hive needs hived: the hive MCP server isn't connected`, install or rebuild hived as here and start a new session.
+
+The plugin starts `$HIVED` if set, else `hived` on PATH (`cargo install` puts it in `~/.cargo/bin`), else `hived/target/release/hived` in the clone. Details: [hived](components/hived.md#starting-it).
+
+## Updating hived
+Try the new build on your database first, and put it on PATH only once that has worked: any session you open starts the `hived` on PATH, which migrates the live database without a trial run. Sessions can stay open; they carry on with the old build until they end. Use a terminal of your own, not a session, so `hived upgrade` outlives the session.
+
+**1. Build** into a folder nothing runs from, and copy the result to a name of its own (Git Bash on Windows):
 ```bash
-cargo install --path /Users/jackpersonal/Projects/hive-kiln/hive/hived
+cargo build --release --manifest-path "$HIVE/hived/Cargo.toml" --target-dir "$HOME/.hive/target"
 ```
-Or set `HIVED` to a binary's path. Details: [hived](components/hived.md#starting-it).
-
-After rebuilding, roll the dashboard over to the new build without waiting for every session to end:
+Only once that has succeeded:
 ```bash
-nohup hived upgrade >> ~/.hive/upgrade.log 2>&1 &
+case "$(uname -s)" in MINGW* | MSYS*) exe=.exe ;; *) exe= ;; esac
+new="$HOME/.hive/builds/hived-$(date +%s)$exe"
+mkdir -p "$HOME/.hive/builds" && cp "$HOME/.hive/target/release/hived$exe" "$new"
 ```
-It runs the pending migrations on a copy of `~/.hive/hive.db` first and stops with the error if one fails, leaving everything as it was. Otherwise it migrates the database, asks the older hived serving port 7473 to hand over (that one keeps its MCP session) and serves the dashboard; the footer shows the serving build's version, commit and start time. A hived built before T19 can't hand over: the first time, `hived upgrade` waits (trying every 5 s) and serves once the old one's session ends.
+**2. Upgrade** with that copy, and read what it says:
+```bash
+nohup "$new" upgrade > ~/.hive/upgrade.log 2>&1 &
+sleep 5; cat ~/.hive/upgrade.log
+```
+You should see `ran cleanly on a copy` or `no migrations pending`. If you see `refusing to upgrade` or another error, stop here: PATH still has the old build, and a refusal has changed nothing.
 
-## On Windows
-hived and the hooks run natively, no WSL needed. Before installing hived as above:
-- Git for Windows (the hooks run in its bash), Rust with the Visual Studio C++ build tools, and `winget install jqlang.jq`.
-- Add `C:\Program Files\Git\bin` to the end of your user PATH: the plugin starts hived through `sh`, which Git's installer doesn't put there. Then quit and reopen the Claude app.
+`hived upgrade` runs the pending migrations on a copy of `~/.hive/hive.db`, then on the database itself, asks the older hived serving port 7473 to hand over (that one keeps its MCP session) and serves the dashboard; the footer shows the serving build's version, commit and start time. A hived built before T19 can't hand over: the first time, `hived upgrade` waits (trying every 5 s) and serves once the old one's session ends.
 
-Run hive's checks from Git Bash: in PowerShell `bash` is WSL's.
+**3. Put it on PATH.** The old one is moved aside, not overwritten: Windows refuses to overwrite a running `hived.exe` (which is why `cargo install` fails there with `Access is denied` while a session is open), but lets it be renamed.
+```bash
+bin="$HOME/.cargo/bin"
+mv "$bin/hived$exe" "$bin/hived.old-$(date +%s)$exe" && cp "$new" "$bin/hived$exe"
+```
+New sessions now start the new build. Files in `~/.hive/builds` and `hived.old-*` that nothing runs any more can be deleted; Windows refuses to delete one that is still running.
+
+**Going back:** move the current `hived` aside in the same way, then copy the `hived.old-…` file to `hived`. Only do this when the update had no migrations: the database stays migrated, and while an older `hived upgrade` refuses it, an older `hived` in a session doesn't, and would write to a database newer than it knows.
+
+## hive's own checks
+From the clone, in Git Bash on Windows:
+```bash
+for f in scripts/*.sh; do bash -n $f || exit 1; done
+(cd hived && cargo clippy --all-targets -- -D warnings && cargo test)
+for f in scripts/test-*.sh; do bash $f || echo "FAILED $f"; done
+claude plugin test mod/hive-panel
+```
+The script tests print `SKIP:` and the reason for what a system can't do (on Windows: read-only folders, symlinks, a full disk). The panel tests need a Claude Code that can stream (see [Panel](#panel)). `.github/workflows/checks.yml` runs all of this on the three systems, only when started by hand.

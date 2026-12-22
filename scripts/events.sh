@@ -38,7 +38,18 @@ hive_is_scratch() {
     [ -n "$t" ] && [ "$t" != / ] || continue
     [[ "$dir" == "${t%/}/"* ]] && return 0
   done
-  return 1
+  # Git Bash on Windows spells one folder both /tmp and /c/.../Temp: compare the Windows forms,
+  # ignoring case. One cygpath call for all of them: starting a program is slow there.
+  command -v cygpath >/dev/null 2>&1 || return 1
+  local -a forms win
+  forms=("$dir" /tmp); [ -n "$tmp" ] && forms+=("$tmp")
+  mapfile -t win < <(cygpath -m -l "${forms[@]}" 2>/dev/null)
+  [ "${#win[@]}" -eq "${#forms[@]}" ] || return 1
+  (
+    shopt -s nocasematch
+    for t in "${win[@]:1}"; do [[ "${win[0]%/}/" == "${t%/}/"* ]] && exit 0; done
+    exit 1
+  )
 }
 
 # hive_post <event-json>: send one event to hived (POST /events on 127.0.0.1, port $HIVE_PORT,
@@ -78,9 +89,10 @@ hive_event() {
     command -v jq >/dev/null || exit 0
     project="$(hive_project_name)"
     [ -n "$project" ] || exit 0
-    session="$(printf '%s' "${input:-}" | jq -r '.session_id // empty | strings' 2>/dev/null)"
-    session="${session:0:200}"   # a huge session_id must not overflow jq's argument limit
-    branch="$(git -C "$PROJECT_DIR" symbolic-ref --quiet --short HEAD 2>/dev/null)"
+    # Cut to 200 characters here, so a huge session_id can't overflow jq's argument limit below.
+    # jq does the cut: bash counts bytes without a UTF-8 locale, and UTF-16 units on Windows.
+    session="$(printf '%s' "${input:-}" | jq -r '.session_id // empty | strings | .[0:200]' 2>/dev/null)"
+    branch="$(hive_git symbolic-ref --quiet --short HEAD 2>/dev/null)"
     task="${5:-}"
     line="$(jq -cn \
       --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg project "$project" --arg kind "$1" --arg task "$task" \

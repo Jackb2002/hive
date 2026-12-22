@@ -4,8 +4,7 @@
 //! Every spawned hived gets a temp HOME, a spare HIVE_PORT and a cleared environment (PATH and
 //! TMPDIR kept), so the real `~/.hive` and port 7473 are never used.
 
-// Symlinks, permission bits, `kill` and bash: Unix only.
-#![cfg(unix)]
+mod support;
 
 use hived::http::ActionError;
 use hived::mcp::Unavailable;
@@ -18,9 +17,10 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
-use std::os::unix::fs::{PermissionsExt, symlink};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, ExitStatus, Stdio};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -62,11 +62,13 @@ impl TempDir {
 impl Drop for TempDir {
     fn drop(&mut self) {
         // Put back any permission a test took away, so the folder can be removed.
+        #[cfg(unix)]
         restore_tree(&self.0);
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
+#[cfg(unix)]
 fn restore_tree(dir: &Path) {
     let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
     if let Ok(entries) = std::fs::read_dir(dir) {
@@ -126,20 +128,15 @@ impl Session {
     /// Starts hived without a handshake.
     fn spawn(dir: &Path, home: &Path, db: Option<&Path>, stderr_path: &Path) -> Session {
         let err = std::fs::File::create(stderr_path).unwrap();
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_hived"));
+        let mut cmd = support::hived();
+        support::clear_env(&mut cmd);
         cmd.arg("--mcp")
             .current_dir(dir)
-            .env_clear()
             .env("HOME", home)
             .env("HIVE_PORT", spare_port().to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::from(err));
-        for key in ["PATH", "TMPDIR"] {
-            if let Some(v) = std::env::var_os(key) {
-                cmd.env(key, v);
-            }
-        }
         if let Some(db) = db {
             cmd.env("HIVE_DB", db);
         }
@@ -149,7 +146,7 @@ impl Session {
         let pid = child.id();
         std::thread::spawn(move || {
             if let Err(RecvTimeoutError::Timeout) = finished.recv_timeout(Duration::from_secs(90)) {
-                let _ = Command::new("kill").arg(pid.to_string()).status();
+                support::kill(pid);
             }
         });
         let stdin = child.stdin.take().unwrap();
@@ -339,6 +336,23 @@ fn temp_folders_are_scratch() {
     assert!(is_scratch(Path::new("/private/var/folders/ab/cd/T/proj")));
 }
 
+/// The Windows temp folder (`%TEMP%`), in either slash, and a scratchpad written with `\`.
+#[cfg(windows)]
+#[test]
+fn windows_temp_folders_are_scratch() {
+    let tmp = TempDir::new("win-temp");
+    let project = tmp.0.join("proj");
+    std::fs::create_dir_all(&project).unwrap();
+    assert!(is_scratch(&project));
+    let text = project.to_str().unwrap();
+    assert!(is_scratch(Path::new(&text.replace('\\', "/"))));
+    assert!(is_scratch(Path::new(&text.to_uppercase())));
+    assert!(is_scratch(Path::new(r"D:\nobody-here\scratchpad\proj")));
+    assert!(!is_scratch(Path::new(
+        r"D:\nobody-here\scratchpad-notes\proj"
+    )));
+}
+
 // ---- Spawned hived: the live database ----
 
 /// HIVE_DB unset: all nine tools answer the scratch error, and no ~/.hive is created.
@@ -394,7 +408,7 @@ fn live_db_named_through_a_symlinked_home_says_scratch() {
     let real_home = tmp.0.join("real-home");
     std::fs::create_dir_all(real_home.join(".hive")).unwrap();
     let link_home = tmp.0.join("link-home");
-    symlink(&real_home, &link_home).unwrap();
+    support::link_dir(&real_home, &link_home);
     let project = scratch_project(&tmp.0, "symlinkhome");
     let live_real = real_home.join(".hive/hive.db");
 
@@ -406,8 +420,10 @@ fn live_db_named_through_a_symlinked_home_says_scratch() {
     );
     let (is_error, text) = s.call("roundup", json!({}));
     s.finish();
+    let made = live_real.exists();
+    support::unlink_dir(&link_home);
     assert_scratch(is_error, &text);
-    assert!(!live_real.exists(), "the live db file was created");
+    assert!(!made, "the live db file was created");
 }
 
 /// A live database that another process holds an exclusive lock on does not change the answer:
@@ -553,8 +569,11 @@ fn unopenable_hive_db_exits_with_an_error_instead_of_hanging() {
     assert!(!err.is_empty(), "no error on stderr");
 }
 
+// Windows has no read-only folders (the attribute doesn't stop writes), so there is no Windows
+// version of this one.
 /// HIVE_DB is in a read-only folder: the database cannot be created, so hived exits with an
 /// error. (As root this would succeed, and the test would then fail.)
+#[cfg(unix)]
 #[test]
 fn read_only_hive_db_folder_exits_with_an_error() {
     let tmp = TempDir::new("readonly");
@@ -781,12 +800,23 @@ fn unreadable_hive_toml_in_a_scratch_project_says_scratch() {
     std::fs::create_dir_all(&home).unwrap();
     let project = scratch_project(&tmp.0, "unreadable");
     let toml = project.join("hive.toml");
+    #[cfg(unix)]
     std::fs::set_permissions(&toml, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // On Windows: held open by this test and shared with nobody, so hived can't read it.
+    #[cfg(windows)]
+    let held = {
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut open = std::fs::OpenOptions::new();
+        open.read(true).share_mode(0).open(&toml).unwrap()
+    };
 
     let mut s = Session::start(&project, &home, None, &tmp.0.join("err.log"));
     let (is_error, text) = s.call("list_tasks", json!({}));
     s.finish();
+    #[cfg(unix)]
     std::fs::set_permissions(&toml, std::fs::Permissions::from_mode(0o600)).unwrap();
+    #[cfg(windows)]
+    drop(held);
     assert_scratch(is_error, &text);
 }
 
