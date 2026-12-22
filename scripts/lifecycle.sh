@@ -12,6 +12,8 @@ command -v jq >/dev/null || exit 0
 field() { printf '%s' "$input" | jq -r --arg k "$1" '.[$k] // empty | strings' 2>/dev/null; }
 
 event="$(field hook_event_name | tr -d '\r')"
+# First, before the app's time limit for SessionEnd: a claim left behind would shut the next session out.
+[ "$event" != SessionEnd ] || hive_session_ended
 if [ "$event" = SessionStart ]; then hive_use_session_dir start; else hive_use_session_dir; fi
 
 case "$event" in
@@ -20,7 +22,6 @@ case "$event" in
       '{} + (if $s != "" then {source: $s} else {} end) + (if $m != "" then {model: $m} else {} end)')"
     ;;
   SessionEnd)
-    hive_session_ended
     hive_event session.end "$(jq -cn --arg r "$(field reason)" 'if $r != "" then {reason: $r} else {} end')"
     ;;
   SubagentStart)

@@ -47,8 +47,6 @@ hive_where() {
     { IFS= read -r prefix; IFS= read -r top; IFS= read -r gd; IFS= read -r common; } \
       < <(git rev-parse --show-prefix --show-toplevel --absolute-git-dir --git-common-dir 2>/dev/null)
     [ -n "$common" ] || exit
-    # A relative answer: work it out from the git dir instead.
-    case "$common" in /* | [A-Za-z]:[/\\]*) ;; *) common="${gd%/worktrees/*}" ;; esac
     cd "$common" >/dev/null 2>&1 && common="$(hive_here)" && cd "$gd" >/dev/null 2>&1 && gd="$(hive_here)" \
       && cd "$top" >/dev/null 2>&1 && printf '%s\n' "$common" "$gd" "$(hive_here)" "$prefix")
   [ -n "$w_common" ]
@@ -115,6 +113,8 @@ hive_use_session_dir() {
   fi
 
   began=""; at=""
+  # Ended, yet still sending hooks: a resume can start before the old process has ended.
+  [ -z "$file" ] || [ -f "$file" ] || file="$store/ended-$id"
   if [ -n "$file" ] && [ -f "$file" ]; then { IFS= read -r began; IFS= read -r at; } < "$file"; fi
   if [ -n "$env_dir" ]; then
     [ "$began" != "$env_dir" ] || hive_began_at="$at"
@@ -141,7 +141,8 @@ hive_session_ended() {
 
 # What the gate has checked: hive-hooks/passed in the checkout's git dir holds the id of the last
 # files that passed (a git tree), when, and the project's folder in the repo (two can share one).
-# A failure removes it. A commit of the same files has the same id.
+# A failure removes it and leaves hive-hooks/failed, so that a new session in the same checkout
+# doesn't take the failing commits for somebody else's. A commit of the same files has the same id.
 
 # hive_files_id: the id of the checkout's files as they are now, uncommitted ones included. Works on
 # a copy of the index and writes its objects to a temp folder, so the repo is left as it was.
@@ -156,12 +157,23 @@ hive_files_id() (
   git -c core.splitIndex=false add -A -- . ':(exclude).hive/events.jsonl' && git -c core.splitIndex=false write-tree
 ) 2>/dev/null
 
+# hive_failed_here: after hive_where, succeeds when this project's last run in the checkout failed.
+hive_failed_here() {
+  local prefix
+  [ -f "$w_git/hive-hooks/failed" ] && { IFS= read -r prefix < "$w_git/hive-hooks/failed"; [ "$prefix" = "$w_prefix" ]; }
+}
+
 # hive_set_passed <id>: these files have passed. With no id, nothing has.
 hive_set_passed() {
   hive_where "$PROJECT_DIR" || return 0
-  if [ -z "$1" ]; then rm -f "$w_git/hive-hooks/passed"; return 0; fi
-  mkdir -p "$w_git/hive-hooks" 2>/dev/null \
-    && printf '%s %s %s\n' "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$w_prefix" 2>/dev/null > "$w_git/hive-hooks/passed"
+  mkdir -p "$w_git/hive-hooks" 2>/dev/null || return 0
+  if [ -z "$1" ]; then
+    rm -f "$w_git/hive-hooks/passed"
+    printf '%s\n' "$w_prefix" 2>/dev/null > "$w_git/hive-hooks/failed"
+    return 0
+  fi
+  if hive_failed_here; then rm -f "$w_git/hive-hooks/failed"; fi
+  printf '%s %s %s\n' "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$w_prefix" 2>/dev/null > "$w_git/hive-hooks/passed"
 }
 
 # hive_passed_at <id>: prints when the gate passed these files; fails if it hasn't.
@@ -178,7 +190,8 @@ hive_passed_at() {
 hive_unchecked_commits() {
   local id head name ref known=""
   { read -r head; read -r id; } < <(hive_git rev-parse --verify --quiet HEAD 2>/dev/null; hive_git rev-parse --verify --quiet 'HEAD^{tree}' 2>/dev/null)
-  [ -n "$id" ] && [ "$head" != "$hive_began_at" ] || return 1
+  [ -n "$id" ] && hive_where "$PROJECT_DIR" || return 1
+  [ "$head" != "$hive_began_at" ] || hive_failed_here || return 1
   hive_passed_at "$id" >/dev/null && return 1
   name="$(hive_git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null)"; name="${name#origin/}"
   for name in "$name" main master; do

@@ -21,9 +21,9 @@ The hooks work on the session's own copy of the project. The desktop app gives a
 
 `checks.on_edit` runs in the copy the edited file is in. Settings come from that copy's `hive.toml`, and events carry its branch; events that can't be sent still go to the `.hive/events.jsonl` of the folder in `CLAUDE_PROJECT_DIR`, the one hived imports.
 
-**What has passed** is written to `hive-hooks/passed` in the worktree's git dir: the id of the files that were checked (a git tree, uncommitted ones included) and when. A failed run removes it. Committing those same files doesn't run the checks again; any other change does. `scripts/gate-passed.sh` answers whether the files as they are now have passed, and `/hive:build` asks it before it writes `gate passed` on a task.
+**What has passed** is written to `hive-hooks/passed` in the worktree's git dir: the id of the files that were checked (a git tree, uncommitted ones included) and when. A failed run removes it and leaves `hive-hooks/failed`, so a new session in that worktree still has to answer for the failing commits. Committing those same files doesn't run the checks again; any other change does. `scripts/gate-passed.sh` answers whether the files as they are now have passed, and `/hive:build` asks it before it writes `gate passed` on a task.
 
-`scripts/test-gate-worktree.sh` covers this with the input the app really sends.
+The `scripts/test-gate-worktree*.sh` tests cover this with the input the app really sends.
 
 ## One gate at a time
 Test runs from several sessions slow each other down, so the stop gates take turns: `[checks] max_parallel` in [`hive.toml`](../config.md) (1 if unset) says how many `on_stop` runs may go at once, counted across every project on the machine. Only real runs queue: every skip above (pause, background agents, nothing to check, no `on_stop`) comes first.
