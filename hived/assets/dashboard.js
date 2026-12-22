@@ -1,6 +1,7 @@
 // hive dashboard (docs/components/dashboard.md). No build step.
 // Routes: #/ projects · #/p/<project> board · #/p/<project>/t/<task> task detail ·
-// #/p/<project>/settings the project's hive.toml as a form.
+// #/p/<project>/settings the project's hive.toml as a form ·
+// #/p/<project>/timeline[/t/<task>] the event log as lanes over time (timeline.js).
 // Live: the project's state from GET /api/projects/{p}, then new events from the
 // server-sent stream; each event is added to the log and the state is fetched again.
 // Actions (tick, answer, approve, send back, release, save settings) go to hived's write
@@ -56,6 +57,8 @@ const S = {
   // Actions in flight, inline forms open, typed text and results, by key ("need:T5:approve").
   ui: { open: {}, text: {}, busy: {}, msg: {}, approved: {} },
   timeline: null,   // {task, events, loading, error}: GET .../events?task= for the open task
+  tab: null,        // the project view shown: "board" or "timeline"
+  tl: null,         // the Timeline view while it's open (timeline.js)
   settings: null,   // the settings screen; see loadSettings
   drag: null,       // the card held in a drag: {id, from, target, mode}
   dq: null,         // the open drop question: {id, from, to}
@@ -214,7 +217,7 @@ function flushHeld() {
   keepFocus(() => fns.forEach((f) => { try { f(); } catch (e) { console.error(e); } }));
 }
 
-const onCards = (e) => !!e.target?.closest?.("#needs, #decided, #board, #drawer, .project-card");
+const onCards = (e) => !!e.target?.closest?.("#needs, #decided, #board, #drawer, #timeline, .project-card");
 const release = () => { if (hands.down) { hands.down = 0; hands.moved = Date.now(); } };
 document.addEventListener("pointerdown", (e) => {
   // Only a plain left press: a right- or ctrl-click opens a menu that eats the release.
@@ -235,17 +238,25 @@ document.addEventListener("keydown", (e) => {
 function parseRoute() {
   const parts = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
   if (parts[0] === "p" && parts[1] && parts[2] === "settings") return { view: "settings", name: parts[1] };
-  if (parts[0] === "p" && parts[1]) return { view: "project", name: parts[1], task: parts[2] === "t" ? parts[3] : null };
+  if (parts[0] === "p" && parts[1]) {
+    const tab = parts[2] === "timeline" ? "timeline" : "board";
+    const at = tab === "timeline" ? 3 : 2;
+    return { view: "project", name: parts[1], tab, task: parts[at] === "t" ? parts[at + 1] : null };
+  }
   return { view: "projects" };
 }
 const projectHref = (name) => `#/p/${enc(name)}`;
 const settingsHref = (name) => `${projectHref(name)}/settings`;
-const taskHref = (name, id) => `${projectHref(name)}/t/${enc(id)}`;
+/** The open project view's own address: the board or the Timeline. */
+const viewHref = (name) => (S.route.tab === "timeline" ? tlHref(name) : projectHref(name));
+const taskHref = (name, id) => `${viewHref(name)}/t/${enc(id)}`;
 function openTask(id) { location.hash = taskHref(S.name, id); }
 
 function resetProject(name) {
   closeStream();
   clearDrag();
+  tlUnmount();
+  S.tab = null;
   S.name = name;
   S.state = null;
   S.events = [];
@@ -260,6 +271,7 @@ function resetProject(name) {
 async function onRoute() {
   S.route = parseRoute();
   if (S.route.view !== "project" || S.route.name !== S.name) clearDrag();
+  if (S.route.view !== "project") { tlUnmount(); S.tab = null; }
   if (S.route.view === "projects") {
     closeStream();
     S.name = null;
@@ -277,10 +289,17 @@ async function onRoute() {
   } else if (S.route.name !== S.name || S.mode !== "project") {
     if (S.route.name !== S.name) resetProject(S.route.name);
     S.mode = "project";
+    S.tab = S.route.tab;
     buildProjectSkeleton();
     loadProjects().then(renderHeader);
     await refresh();
     openStream();
+  } else if (S.route.tab !== S.tab) {
+    // Between the board and the Timeline: the same state and stream, another page.
+    clearDrag();
+    S.tab = S.route.tab;
+    buildProjectSkeleton();
+    renderProject();
   }
   if (S.route.view === "project" && S.route.task && (!S.timeline || S.timeline.task !== S.route.task)) {
     loadTimeline(S.route.task);
@@ -393,6 +412,7 @@ function openStream() {
     // What changed between the refresh and the stream opening comes in by the stream, but a
     // reconnect after a failed refresh may still hold old state.
     scheduleRefresh();
+    tlCatchUp();
     const reader = res.body.getReader();
     const dec = new TextDecoder();
     let buf = "";
@@ -415,6 +435,7 @@ function openStream() {
       }
       // The stop gates' queue changed (T20): no event to log, just read the project again.
       if (evs.some((e) => e.kind === "gate.queue")) scheduleRefresh();
+      tlStream(evs);
       if (evs.length && mergeEvents(evs, true).length) {
         renderLog();
         whenIdle(renderDrawer);
@@ -452,6 +473,8 @@ function showStale(on) {
   else delete main.dataset.stale;
   renderPauseCtl();   // its button is off while the paused state may be out of date
   if (on) {
+    tlPause();
+    tlHideTip();
     if (S.drag) cancelDrag("Lost the connection; nothing was sent.");
     if (S.dq) {
       // Its state may be out of date by the time hived answers again: ask again then.
@@ -847,17 +870,20 @@ function renderHeader() {
   const names = S.projects.map((p) => p.name);
   if (!names.includes(S.name)) names.push(S.name);
   const settings = S.route.view === "settings";
+  const tab = settings ? "settings" : S.route.tab;
+  const link = (key, href, label) => h("a", { href, class: tab === key ? "on" : "", "aria-current": tab === key ? "page" : null }, label);
   crumb.append(
     h("span", { class: "faint" }, "/"),
     h("select", {
       "aria-label": "Project",
-      onchange: (ev) => { location.hash = (settings ? settingsHref : projectHref)(ev.target.value); },
+      onchange: (ev) => { location.hash = (settings ? settingsHref : viewHref)(ev.target.value); },
     }, names.map((n) => h("option", { value: n, selected: n === S.name }, n))),
     h("nav", { class: "tabs", "aria-label": "Views" },
-      h("a", { href: projectHref(S.name), class: settings ? "" : "on", "aria-current": settings ? null : "page" }, "Board"),
-      h("a", { href: settingsHref(S.name), class: settings ? "on" : "", "aria-current": settings ? "page" : null }, "Settings")),
+      link("board", projectHref(S.name), "Board"),
+      link("timeline", tlHref(S.name), "Timeline"),
+      link("settings", settingsHref(S.name), "Settings")),
   );
-  document.title = `${S.name}${settings ? " settings" : ""} · hive`;
+  document.title = `${S.name}${tab === "board" ? "" : ` ${tab}`} · hive`;
   if (settings || !S.state) return;
   const agents = S.state.agents.length;
   const needs = needsSplit().yours.length;
@@ -911,6 +937,8 @@ function renderProjects() {
 // ---------- project view ----------
 
 function buildProjectSkeleton() {
+  if (S.tab === "timeline") { tlMount(); return; }
+  tlUnmount();
   $("main").replaceChildren(
     h("section", { id: "needs", class: "needs calm", "aria-label": "Needs you" }),
     h("section", { id: "decided", class: "panel decided", "aria-label": "Decided by organiser", hidden: true }),
@@ -934,6 +962,8 @@ function buildProjectSkeleton() {
 
 function renderProject() {
   renderHeader();
+  // The Timeline redraws itself, at most once a second, however often the state is read.
+  if (S.mode === "project" && S.tl) { tlSchedule(); keepFocus(renderDrawer); return; }
   if (S.mode !== "project" || !$("board")) return;
   keepFocus(() => {
     renderNeeds();
@@ -1679,7 +1709,7 @@ function renderLog() {
 
 // ---------- task detail ----------
 
-function closeDrawer() { location.hash = projectHref(S.name); }
+function closeDrawer() { location.hash = viewHref(S.name); }
 
 function renderDrawer() {
   const drawer = $("drawer");
@@ -2314,6 +2344,7 @@ function renderSettings() {
 function renderProjectsTick() { if (S.route.view === "projects") renderProjects(); }
 /** A held redraw may run after the view changed: only while the board is on the page. */
 function renderTimes() {
+  if (S.mode === "project" && S.tl) tlLive();
   if (S.mode === "project" && $("board")) { renderNeeds(); renderDecided(); renderBoard(); renderAgents(); }
 }
 

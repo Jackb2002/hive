@@ -490,3 +490,78 @@ body:has(.drag-ghost) { user-select: none; cursor: grabbing; }
 /* The serving build (T19): version, commit and start time, quiet at the foot of the page. */
 .build-foot { padding: 12px 16px 16px; font-size: 11px; text-align: right; }
 .build-foot[hidden] { display: none; }
+
+/* Timeline (T23, timeline.js). Marks are placed by `left` in px from the measured plot width. */
+.tl { --tl-label: 220px; min-width: 0; }
+@media (max-width: 1100px) { .tl { --tl-label: 140px; } }
+.tl-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 8px; }
+.tl-ranges { margin: 0; align-items: center; }
+.tl-ranges button { border: 0; background: none; color: var(--muted); padding: 1px 10px; border-radius: 5px; font-size: 13px; cursor: pointer; }
+.tl-ranges button.on { background: var(--panel); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgb(0 0 0 / .08); }
+.tl-ranges input, .tl-replay select { font: inherit; font-size: 12.5px; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 5px; padding: 1px 4px; }
+.tl-replay { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.tl-replay .btn { min-width: 64px; }
+.tl-replay input[type="range"] { width: 200px; }
+.tl-time { color: var(--muted); min-width: 118px; }
+.tl-new { color: var(--needs); font-size: 12.5px; }
+.tl-msg { margin: 0; }
+.tl-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-bottom: 8px; font-size: 12px; color: var(--muted); }
+.tl-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.tl-legend i { display: inline-block; width: 12px; height: 10px; }
+.tl-legend .k-bar { background: var(--stage); border-radius: 2px; }
+.tl-legend .k-line { height: 3px; background: var(--stage); }
+.tl-legend .k-wait, .tl-wait { background: repeating-linear-gradient(45deg, var(--needs-line) 0 2px, var(--needs-bg) 2px 7px); border-left: 1px solid var(--needs); border-right: 1px solid var(--needs); }
+.tl-legend .k-pass { width: 10px; border-radius: 50%; background: var(--ok); }
+.tl-legend .k-fail { width: 9px; height: 9px; background: var(--bad); transform: rotate(45deg); }
+.tl-legend .k-find { width: 0; height: 0; border: 5px solid transparent; border-top: 8px solid var(--muted); border-bottom: 0; }
+.tl-legend .k-quiet { width: 10px; height: 12px; border-left: 1px dashed var(--faint); border-right: 1px dashed var(--faint); }
+
+.tl-chart { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
+.tl-axis, .tl-lane { display: grid; grid-template-columns: var(--tl-label) minmax(0, 1fr); column-gap: 8px; padding-right: 10px; }
+.tl-axis { position: sticky; top: var(--tl-top, 0); z-index: 4; height: 58px; background: var(--panel); border-bottom: 1px solid var(--line); border-radius: var(--radius) var(--radius) 0 0; }
+.tl-axis .tl-plot { position: relative; height: 57px; }
+.tl-tick { position: absolute; bottom: 2px; white-space: nowrap; font-size: 11px; color: var(--muted); padding-left: 3px; border-left: 1px solid var(--faint); }
+.tl-break-label { position: absolute; top: 1px; height: 55px; overflow: hidden; display: flex; align-items: center; justify-content: center; writing-mode: vertical-rl; font-size: 9.5px; line-height: 1; white-space: nowrap; color: var(--faint); }
+.tl-lanes { position: relative; isolation: isolate; }
+.tl-breaks, .tl-over { position: absolute; top: 0; bottom: 0; left: calc(var(--tl-label) + 8px); right: 10px; pointer-events: none; }
+.tl-break { position: absolute; top: 0; bottom: 0; background: color-mix(in srgb, var(--panel-2) 60%, transparent); border-left: 1px dashed var(--faint); border-right: 1px dashed var(--faint); }
+.tl-lane { height: 33px; border-bottom: 1px solid var(--line); }
+.tl-lane:last-of-type { border-bottom: 0; }
+.tl-lane.loose { background: color-mix(in srgb, var(--panel-2) 50%, transparent); }
+.tl-name { position: sticky; left: 0; z-index: 2; min-width: 0; padding: 0 8px; line-height: 32px; overflow: hidden; white-space: pre; text-overflow: ellipsis; text-align: left; font-size: 12.5px; }
+button.tl-name { border: 0; background: none; cursor: pointer; }
+button.tl-name:hover { color: var(--link); }
+div.tl-name { color: var(--muted); }
+.tl-lane .tl-plot { position: relative; height: 32px; }
+.tl-item { position: absolute; cursor: pointer; }
+.tl-item:focus-visible { z-index: 6; outline-offset: 1px; }
+.tl-wait { top: 0; height: 32px; z-index: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.tl-wait span { font-size: 11px; font-weight: 600; white-space: nowrap; color: var(--needs); background: var(--needs-bg); padding: 0 4px; border-radius: 3px; }
+.tl-bar { top: 11px; height: 10px; z-index: 1; border-radius: 2px; background: var(--stage); overflow: hidden; }
+.tl-bar.short { z-index: 2; }
+.tl-bar.named { top: 9px; height: 14px; }
+.tl-bar span { display: block; padding: 0 4px; font-size: 10px; line-height: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #fff; }
+@media (prefers-color-scheme: dark) { .tl-bar span { color: #111; } }
+/* A done task is a 3px line, with a taller area to point at. */
+.tl-bar.done { top: 12px; height: 9px; z-index: 0; border-radius: 0; background: linear-gradient(transparent 3px, var(--stage) 3px 6px, transparent 6px); }
+.tl-gate { top: 0; width: 12px; height: 12px; z-index: 3; }
+.tl-gate i { display: flex; align-items: center; justify-content: center; font-style: normal; }
+.tl-gate.pass i { width: 10px; height: 10px; margin: 1px; border-radius: 50%; background: var(--ok); }
+.tl-gate.fail i { position: relative; width: 12px; height: 12px; font: 700 11px/1 system-ui, sans-serif; color: #fff; }
+.tl-gate.fail i::before { content: ""; position: absolute; inset: 1.75px; background: var(--bad); transform: rotate(45deg); z-index: -1; }
+.tl-gate.fail i { isolation: isolate; }
+.tl-gate b { position: absolute; top: 0; left: 0; width: 12px; font-size: 9px; line-height: 12px; text-align: center; color: #fff; }
+@media (prefers-color-scheme: dark) { .tl-gate b, .tl-gate.fail i { color: #111; } }
+.tl-finding { --sev: var(--muted); bottom: 0; height: 10px; min-width: 10px; z-index: 3; display: flex; align-items: center; gap: 1px; font-size: 9px; line-height: 10px; }
+.tl-finding.medium { --sev: var(--needs); }
+.tl-finding.high { --sev: var(--bad); }
+.tl-finding i { width: 0; height: 0; border: 5px solid transparent; border-top: 8px solid var(--sev); border-bottom: 0; }
+.tl-finding b { font-weight: 600; color: var(--text); }
+.tl-finding em { font-style: normal; font-weight: 800; color: var(--bad); }
+.tl-over { z-index: 5; overflow: hidden; }
+.tl-shade { position: absolute; inset: 0; background: var(--panel); opacity: .85; transform-origin: right; }
+.tl-head { position: absolute; top: 0; bottom: 0; left: -1px; width: 2px; background: var(--focus); }
+.tl-tip { position: fixed; z-index: 8; max-width: min(360px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow: auto; padding: 7px 10px; font-size: 12.5px; overflow-wrap: anywhere; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 20px rgb(0 0 0 / .18); }
+.tl-tip.pinned { border-color: var(--focus); }
+.tl-tip-head { font-weight: 600; }
+.tl-tip .btn { margin-top: 6px; }

@@ -822,7 +822,7 @@ where
 }
 
 /// The dashboard's files: (name, content type, embedded text).
-const ASSETS: [(&str, &str, &str); 4] = [
+const ASSETS: [(&str, &str, &str); 5] = [
     (
         "index.html",
         "text/html; charset=utf-8",
@@ -837,6 +837,12 @@ const ASSETS: [(&str, &str, &str); 4] = [
         "dashboard.js",
         "text/javascript; charset=utf-8",
         include_str!("../assets/dashboard.js"),
+    ),
+    // The dashboard's Timeline view (T23), loaded before dashboard.js.
+    (
+        "timeline.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../assets/timeline.js"),
     ),
     // Fakes the write routes in the page when the URL has `?demo` (W2); unused otherwise.
     (
