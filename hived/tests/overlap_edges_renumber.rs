@@ -794,6 +794,23 @@ fn a_failure_partway_through_a_large_branch_undoes_the_renames() {
     );
 }
 
+#[test]
+fn a_file_named_dash_does_not_stop_the_files_after_it() {
+    // grep reads standard input for a path of `-`, which used to end the loop over the files.
+    let r = collided(
+        "dash",
+        &[
+            ("db dir/migrations/0002_mine.sql", "m;\n"),
+            ("-", "0002_mine.sql\n"),
+            ("z.txt", "see 0002_mine.sql\n"),
+        ],
+    );
+    r.git(&["rebase", "-q", "main"]);
+    r.ok(&[]);
+    assert_eq!(r.read("-"), "0003_mine.sql\n");
+    assert_eq!(r.read("z.txt"), "see 0003_mine.sql\n");
+}
+
 // ---- after review -------------------------------------------------------------------------
 
 #[test]
