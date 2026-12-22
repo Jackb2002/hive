@@ -19,3 +19,7 @@ approve_plans = "no"
 [organiser]                   # v0.6
 max_children = 4
 archive_after_merge = "yes"
+overlap = "refuse"
+conveyor = "off"
+autonomy = "careful"
+push_after_merge = "no"

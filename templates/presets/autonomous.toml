@@ -1,0 +1,25 @@
+# hive preset: Autonomous. Settings: docs/settings.md
+[project]
+name = "my-project"
+spec = "PLAN.md"
+serial_files = ""
+
+[checks]
+on_edit = ""
+on_stop = ""                  # set this: nothing else checks a change before it is merged
+max_stop_retries = 3
+
+[roles]                       # v0.7
+enabled = "product, architect, designer, developer, tester, reviewer, analyst, writer"
+
+[workflow]                    # v0.6 / v0.7
+needs_you = "failures"
+approve_plans = "no"
+
+[organiser]                   # v0.6
+max_children = 4
+archive_after_merge = "yes"
+overlap = "rebase"
+conveyor = "on"
+autonomy = "hands-off"
+push_after_merge = "yes"

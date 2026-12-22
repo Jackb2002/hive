@@ -330,7 +330,7 @@ pub struct Preset {
 }
 
 /// The preset files, built in: (name, text). Same order as docs/settings.md.
-const PRESETS: [(&str, &str); 3] = [
+const PRESETS: [(&str, &str); 4] = [
     (
         "prototype",
         include_str!("../../templates/presets/prototype.toml"),
@@ -342,6 +342,11 @@ const PRESETS: [(&str, &str); 3] = [
     (
         "ui-heavy",
         include_str!("../../templates/presets/ui-heavy.toml"),
+    ),
+    // Last: the settings screen preselects the first, which must not be the unattended one.
+    (
+        "autonomous",
+        include_str!("../../templates/presets/autonomous.toml"),
     ),
 ];
 
@@ -357,6 +362,9 @@ fn known_summary(name: &str) -> &'static str {
         }
         "ui-heavy" => {
             "Apps like kiln: Designer on, design review on UI tasks, manual checks on; 3 in parallel"
+        }
+        "autonomous" => {
+            "Running unattended: every role; every task starts, merges, is pushed and archived without asking, apart from what always asks; up to 4 in parallel"
         }
         _ => "",
     }
@@ -421,7 +429,7 @@ mod tests {
         let ps = presets();
         assert_eq!(
             ps.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
-            ["prototype", "careful", "ui-heavy"]
+            ["prototype", "careful", "ui-heavy", "autonomous"]
         );
         assert_eq!(ps[1].title, "Careful");
         assert!(ps.iter().all(|p| !p.summary.is_empty()));
