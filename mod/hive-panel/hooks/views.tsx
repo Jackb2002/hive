@@ -264,6 +264,29 @@ function waitingFor(s: ProjectState, id: string): Delivery[] {
   return (s.deliveries ?? []).filter(d => d.task === id)
 }
 
+function ordinal(n: number): string {
+  const tail = n % 100 > 10 && n % 100 < 14 ? 'th' : (['th', 'st', 'nd', 'rd'][n % 10] ?? 'th')
+  return `${n}${tail}`
+}
+
+/** A task's stop gate in the live queue (T20): "gate running" or "gate queued, 2nd in line". */
+function gateLine(ui: UI, s: ProjectState, id: string) {
+  const { Text } = ui
+  // hived lists running gates first.
+  const g = (s.gates ?? []).find(x => x.task === id)
+  if (!g) return null
+
+  return g.state === 'running' ? (
+    <Text color="success" wrap="truncate-end">
+      gate running
+    </Text>
+  ) : (
+    <Text color="warning" wrap="truncate-end">
+      gate queued, {ordinal(g.position)} in line
+    </Text>
+  )
+}
+
 /** The board from hived: one column per stage in route order, empty stages left out. */
 function columns(ui: UI, s: ProjectState, wide: boolean, now: number, hs: Handlers) {
   const { Box, Text, Button } = ui
@@ -292,6 +315,7 @@ function columns(ui: UI, s: ProjectState, wide: boolean, now: number, hs: Handle
                   <Text dimColor wrap="truncate-end">
                     {roleLevel(t)}
                   </Text>
+                  {gateLine(ui, s, t.id)}
                   {waitingFor(s, t.id).map(d => (
                     <Text color="warning" wrap="wrap">
                       {waitingLine(d)}
@@ -441,6 +465,7 @@ export function taskView(ui: UI, s: ProjectState, id: string, events: HiveEvent[
           .join(' · ')}
       </Text>
       {t.blocked_reason && <Text color="warning">blocked: {t.blocked_reason}</Text>}
+      {gateLine(ui, s, t.id)}
       {waitingFor(s, t.id).map(d => (
         <Text color="warning" wrap="wrap">
           {waitingLine(d)}
