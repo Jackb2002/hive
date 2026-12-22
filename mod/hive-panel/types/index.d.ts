@@ -26,6 +26,8 @@ export type TaskView = {
   approved?: boolean
   /** Planned and the person asked to start it (T13): when. Cleared by a claim or any stage change. */
   start_requested?: string | null
+  /** 'low' or 'high' once set; none counts as high. Absent from an older hived. */
+  risk?: 'low' | 'high' | null
 }
 
 export type HiveQuestion = {
@@ -84,6 +86,12 @@ export type ProjectState = {
   deliveries?: Delivery[]
   /** Present while a stop gate of this project runs or is queued (T20); running ones first. */
   gates?: Gate[]
+  /** Conveyor mode: present while it is on or has decisions to show. */
+  conveyor?: {
+    on: boolean
+    /** Needs-you items the organiser has first, by question id (else task id). */
+    with_organiser?: string[]
+  }
 }
 
 /** An action the person took that a session hasn't taken yet (hived's `Delivery`, T17). */

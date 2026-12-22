@@ -6,7 +6,7 @@ import type { EngineInterface, Register } from 'claude-code'
 import { back, openTask, parseCommand, run, runSkill, setDraft } from './actions'
 import type { Action } from './actions'
 import { baseUrl, browserCommand, forgetToken } from './api'
-import { kickLive, startLive } from './live'
+import { kickLive, startLive, splitNeeds } from './live'
 import { BOARD_VIEW, EMPTY_LIVE, NO_CONNECT, NO_DRAFTS, NO_PENDING } from './values'
 import { bandText, boardView, offlineView, startRequested, taskView } from './views'
 import type { Handlers, UI } from './views'
@@ -163,11 +163,11 @@ export const register: Register = on => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const lv = await read($, live)
     const s = lv.state
-    if (!lv.organiser || !s || (s.needs_you.length === 0 && startRequested(s).length === 0) || lv.mode === 'offline' || e.props.hasSurvey) {
+    if (!lv.organiser || !s || (splitNeeds(s).yours.length === 0 && startRequested(s).length === 0) || lv.mode === 'offline' || e.props.hasSurvey) {
       return next(e)
     }
     const { Box, Text, Button } = $.ui.resolve(e) as UI
-    const merge = s.needs_you.find(n => n.reason === 'merge' && n.task)
+    const merge = splitNeeds(s).yours.find(n => n.reason === 'merge' && n.task)
     const approve: Action | undefined = merge?.task
       ? { kind: 'approve', task: merge.task }
       : undefined

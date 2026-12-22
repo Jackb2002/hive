@@ -69,6 +69,14 @@ export function nextBackoff(ms: number): number {
 
 // ---- What the snapshot means (pure) ----
 
+/** Needs-you items: the person's, and those the organiser has first (conveyor mode). */
+export function splitNeeds(s: ProjectState): { yours: NeedsYouItem[]; organiser: NeedsYouItem[] } {
+  const first = new Set(s.conveyor?.with_organiser ?? [])
+  const has = (n: NeedsYouItem) => first.has(n.question ?? n.task ?? '')
+
+  return { yours: s.needs_you.filter(n => !has(n)), organiser: s.needs_you.filter(has) }
+}
+
 /** "kiln · 1 building · 1 in review · 2 needs you · 3 ready" from hived's state. */
 export function liveStatusLine(s: ProjectState): string {
   const count = (st: string) => s.tasks.filter(t => t.stage === st).length
@@ -76,7 +84,8 @@ export function liveStatusLine(s: ProjectState): string {
   const building = count('building') + count('verifying')
   if (building) parts.push(`${building} building`)
   if (count('review')) parts.push(`${count('review')} in review`)
-  if (s.needs_you.length) parts.push(`${s.needs_you.length} need${s.needs_you.length === 1 ? 's' : ''} you`)
+  const needs = splitNeeds(s).yours.length
+  if (needs) parts.push(`${needs} need${needs === 1 ? 's' : ''} you`)
   const ready = s.tasks.filter(t => t.ready).length
   if (ready) parts.push(`${ready} ready`)
   if (parts.length === 1) parts.push(`${count('done')}/${s.tasks.length} done`)
@@ -137,8 +146,10 @@ export async function isOrganiser($: EngineInterface, main: string): Promise<boo
 /** Toast (and notify, if they've left) each needs-you item not seen before. First load only records. */
 async function raiseNew($: EngineInterface, s: ProjectState, first: boolean): Promise<void> {
   const known = new Set(await read($, seen))
-  const now = s.needs_you.map(itemKey)
-  const fresh = s.needs_you.filter(n => !known.has(itemKey(n)))
+  // Those the organiser has first aren't recorded, so one it passes on is raised then.
+  const { yours } = splitNeeds(s)
+  const now = yours.map(itemKey)
+  const fresh = yours.filter(n => !known.has(itemKey(n)))
   // Keep only what still needs you, so an item that comes back is raised again.
   await update($, seen, () => now)
   if (first || fresh.length === 0) return
@@ -174,6 +185,7 @@ export async function refreshSnapshot($: EngineInterface, project: string, first
     paused: s.paused ?? null,
     deliveries,
     ...(s.gates ? { gates: s.gates } : {}),
+    ...(s.conveyor ? { conveyor: s.conveyor } : {}),
   }
   await setLive($, { state, project, lastEvent })
   $.ui.status(liveStatusLine(state))

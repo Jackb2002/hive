@@ -6,7 +6,7 @@ import type { Delivery, HiveEvent, HiveQuestion, Live, NeedsYouItem, Pending, Pr
 import type { Action } from './actions'
 import { actionKey } from './actions'
 import { waitingLine } from './deliver'
-import { itemLine, liveStatusLine } from './live'
+import { itemKey, itemLine, liveStatusLine, splitNeeds } from './live'
 
 export type UI = Elements['desktop']
 
@@ -248,13 +248,22 @@ function needsItem(ui: UI, n: NeedsYouItem, s: ProjectState, pending: Pending, d
 function needsBox(ui: UI, s: ProjectState, pending: Pending, drafts: Record<string, string>, hs: Handlers) {
   const { Box, Text } = ui
   if (s.needs_you.length === 0) return null
+  const { yours, organiser } = splitNeeds(s)
 
   return (
     <Box flexDirection="column" borderStyle="round" paddingX={1} gap={1}>
-      <Text bold color="warning">
-        Needs you · {s.needs_you.length}
-      </Text>
-      {s.needs_you.map(n => needsItem(ui, n, s, pending, drafts, hs))}
+      {yours.length > 0 && (
+        <Text bold color="warning">
+          Needs you · {yours.length}
+        </Text>
+      )}
+      {yours.map(n => needsItem(ui, n, s, pending, drafts, hs))}
+      {organiser.map(n => (
+        <Box key={`org:${itemKey(n)}`} flexDirection="column">
+          <Text dimColor>with the organiser</Text>
+          {needsItem(ui, n, s, pending, drafts, hs)}
+        </Box>
+      ))}
     </Box>
   )
 }
@@ -352,6 +361,7 @@ function pauseRow(ui: UI, s: ProjectState, pending: Pending, hs: Handlers) {
 
   return (
     <Box flexDirection="column">
+      {s.conveyor?.on && <Text dimColor>{p ? 'conveyor on, paused' : 'conveyor on'}</Text>}
       <Box flexDirection="row" gap={1}>
         {p && (
           <Text color="warning" bold wrap="truncate-end">
@@ -434,6 +444,10 @@ function eventLine(e: HiveEvent): string {
   else if (e.kind === 'task.tick') what = `ticked item ${d.item ?? ''}`
   else if (e.kind === 'gate.run') what = `gate ${d.passed === false || d.ok === false ? 'failed' : 'ran'}`
   else if (e.kind === 'merge.approved') what = `merge approved${d.note ? `: ${d.note}` : ''}`
+  else if (e.kind === 'organiser.decided') {
+    const did = d.action === 'pass' ? 'passed it to you' : `decided (${d.action ?? '?'})`
+    what = `organiser ${did}${d.reason ? `: ${d.reason}` : ''}`
+  } else if (e.kind === 'decision.returned') what = `decision sent back (${d.action ?? '?'})${d.note ? `: ${d.note}` : ''}`
 
   return `${time}  ${what}${who}`
 }
@@ -556,8 +570,9 @@ export function startRequested(s: ProjectState): string[] {
 
 /** The band's row: "hive · 2 need you · T4 ready to merge", plus "▶ T3 start requested" while one waits. */
 export function bandText(s: ProjectState): string {
-  const n = s.needs_you.length
-  const top = s.needs_you.find(x => x.reason === 'merge') ?? s.needs_you[0]
+  const { yours } = splitNeeds(s)
+  const n = yours.length
+  const top = yours.find(x => x.reason === 'merge') ?? yours[0]
   const starts = startRequested(s)
   const start = starts.length === 0 ? '' : starts.length === 1 ? `▶ ${starts[0]} start requested` : `▶ start requested: ${starts.join(', ')}`
   const need = n === 0 && start ? '' : `${n} need${n === 1 ? 's' : ''} you${top ? ` · ${itemLine(top, s)}` : ''}`
