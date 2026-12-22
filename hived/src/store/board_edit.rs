@@ -622,7 +622,15 @@ impl SqliteStore {
             )?;
             tx.commit()?;
         }
-        match rename_imported(&path) {
+        // One process at a time, under the write lock: on Windows two renames of one file at once
+        // can both succeed, and each would say it had moved the file.
+        let renamed = {
+            let mut conn = self.lock();
+            conn.transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(anyhow::Error::from)
+                .and_then(|_lock| rename_imported(&path))
+        };
+        match renamed {
             Ok(to) => report.renamed_to = to,
             Err(e) => report.rename_error = Some(format!("{e:#}")),
         }
