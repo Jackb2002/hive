@@ -124,13 +124,13 @@ test('a new needs-you item is toasted with options the app accepts', async ($, o
   const w = world(on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await settle(w)
-  // Two items whose identities differ only in the reason.
   w.snap.needs_you = [ask('T1', 'Q1'), { ...ask('T1', 'Q1'), reason: 'merge' }]
   await poll(w)
+  // One toast for both: a second line waiting on the bar would be pushed out by a third.
   // The test runner drops a toast the app would refuse (ToastOptions), so it never gets here.
-  expect(w.shown.map(t => t.text)).toEqual(['hive · Q1 needs an answer', 'hive · T1 ready to merge'])
-  // The same key would replace the other item's line.
-  expect(new Set(w.shown.map(t => t.key)).size).toBe(2)
+  expect(w.shown.map(t => t.text)).toEqual(['hive · 2 new: Q1 needs an answer · T1 ready to merge'])
+  expect(w.shown[0]?.place).toBe('bar')
+  expect(w.shown[0]?.key).toMatch(/^[A-Za-z0-9_-]{1,64}$/)
 })
 
 test('a hived without conveyor shows no conveyor line and toasts as before', async ($, on) => {
