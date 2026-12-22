@@ -7,6 +7,8 @@ import { back, openTask, parseCommand, run, runSkill, setDraft } from './actions
 import type { Action } from './actions'
 import { baseUrl, browserCommand, forgetToken } from './api'
 import { kickLive, startLive, splitNeeds } from './live'
+import { noteStart, startKey, startTasks } from './starts'
+import type { StartAnswer } from './starts'
 import { BOARD_VIEW, EMPTY_LIVE, NO_CONNECT, NO_DRAFTS, NO_PENDING } from './values'
 import { bandText, boardView, offlineView, startRequested, taskView } from './views'
 import type { Handlers, UI } from './views'
@@ -47,7 +49,7 @@ function handlers($: EngineInterface): Handlers {
     back: () => void back($).catch(() => undefined),
     // The skills run as if the person typed them: the organiser's model does the work.
     mergeNext: id => void runSkill($, 'hive:merge', id ?? '').catch(() => undefined),
-    startReady: ids => void runSkill($, 'hive:organise', ['start', ...ids].join(' ')).catch(() => undefined),
+    start: ids => startTasks($, ids).catch(() => undefined),
     dashboard: () => void openDashboard($).catch(() => undefined),
   }
 }
@@ -159,6 +161,18 @@ export const register: Register = on => {
     return boardView(ui, lv, p, await read($, drafts), wide, now, h)
   })
 
+  // The app's answer to a child's start goes on its card. Only watches: the result is untouched. A
+  // session card to click (`own_initiative`) is no answer, so a refusal before it stays up.
+  on('tool.call', { tool: 'mcp__ccd_session__start_session' }, async ($, e, next) => {
+    const r = await next(e)
+    const { title, initiation } = e as { title?: unknown; initiation?: unknown }
+    if (typeof title === 'string' && initiation === 'user_asked') {
+      void noteStart($, title, r as StartAnswer).catch(() => undefined)
+    }
+
+    return r
+  })
+
   // One row above the prompt when the project needs you: organiser session only.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const lv = await read($, live)
@@ -171,6 +185,9 @@ export const register: Register = on => {
     const approve: Action | undefined = merge?.task
       ? { kind: 'approve', task: merge.task }
       : undefined
+    const starts = startRequested(s)
+    const p = await read($, pending)
+    const unsent = s.tasks.filter(t => starts.includes(t.id) && !p.result[startKey(t)]?.ok).map(t => t.id)
     const approved = merge?.task ? s.tasks.find(t => t.id === merge.task)?.approved : false
 
     return (
@@ -179,6 +196,13 @@ export const register: Register = on => {
         <Box flexDirection="row" gap={1}>
           {approve && !approved && (
             <Button key="band:approve" label={`Approve ${merge?.task}`} onPress={() => void run($, approve).catch(() => undefined)} />
+          )}
+          {unsent.length > 0 && (
+            <Button
+              key="band:start"
+              label={unsent.length === 1 ? `Start ${unsent[0]}` : `Start ${unsent.length} tasks`}
+              onPress={() => startTasks($, unsent).catch(() => undefined)}
+            />
           )}
           <Button key="band:open" label="Open" onPress={() => void openPane($).catch(() => undefined)} />
         </Box>

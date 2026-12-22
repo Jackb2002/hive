@@ -6,14 +6,18 @@ import type { EngineInterface } from 'claude-code'
 import type { Delivery } from '../types'
 import { deliver, giveBack } from './api'
 
-/** The pending actions this session should take: its own by id, and the organiser's if it is one. */
+/**
+ * The pending actions this session should take: its own by id, and the organiser's if it is one.
+ * Never a start request: it waits for the person's press on Start (starts.ts).
+ */
 export function mine(list: Delivery[], me: string, organiser: boolean): Delivery[] {
-  return list.filter(d => (d.to.session ? d.to.session === me : d.to.organiser && organiser))
+  return list.filter(d => d.kind !== 'start.requested' && (d.to.session ? d.to.session === me : d.to.organiser && organiser))
 }
 
 /** One line for a card while its action waits. */
 export function waitingLine(d: Delivery): string {
   const whose = d.task ? `${d.task}'s session` : 'the session that asked'
+  if (d.kind === 'start.requested') return "press Start in the organiser session's hive panel"
   if (d.gone) return `${whose} has ended: this waits until it's back`
   if (!d.to.session) return 'waiting for the organiser session to pick this up'
 

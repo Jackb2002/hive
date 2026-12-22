@@ -37,6 +37,8 @@ Checked 2026-12-22 on Claude Code 2.1.354, from the mod API types (`claude-code.
 
 **What is open:** the app refuses `start_session` on a turn an event began ([organiser](../components/organiser.md#when-it-stops)). Whether it holds a mod's own call to that rule isn't written anywhere. If it does, the panel can't open the session from a dashboard request, and the fallback is a session card to click (`initiation: "own_initiative"`). If the app refuses, that is the answer: the panel mustn't look for another way in.
 
+**Decided (Q8, 2026-12-22):** a dashboard start waits for one press on `Start` in the panel. That press is the person's own act in the app, so the turn it submits with `consent` is theirs, and the organiser's model opens the session in it as it always has ([panel](../components/panel-mod.md)). `$.command.run`, which `Start ready` used before, takes no `consent`. The live try wasn't needed; it stays here for anyone who wants starts with no press.
+
 **The live try:** in a scratch project, a mod submits a prompt nobody asked for, waits for that turn to end, then makes the call once with `initiation: "user_asked"` and no `cwd`. That is the order a dashboard start would follow. It settles whether the session opens, whether it is linked to its starter, and the refusal's words if not.
 
 ## Recommended design
