@@ -10,7 +10,12 @@ on_stop = "for f in scripts/*.sh; do bash -n $f || exit 1; done && cd hived && c
 max_stop_retries = 3
 
 [organiser]
-max_children = 7
+max_children = 4
+archive_after_merge = "yes"
 
 [workflow]
 needs_you = "manual-checks"
+approve_plans = "yes"
+
+[roles]
+enabled = "product, architect, developer, tester, reviewer, analyst, writer"
