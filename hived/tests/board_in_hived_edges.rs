@@ -7,6 +7,8 @@
 // Raw v7 event rows are tuples, as they are in SQL.
 #![allow(clippy::type_complexity)]
 
+mod support;
+
 use hived::board::{self, Board};
 use hived::db;
 use hived::event::{Event, EventKind};
@@ -22,7 +24,9 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+#[cfg(unix)]
+use std::process::Command;
+use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Barrier, Mutex};
 
@@ -1796,7 +1800,7 @@ fn a_bad_board_file_does_not_stop_mcp_and_is_reported_and_kept() {
         "# Board: kiln\n\n## T1: A\n- status: sleeping\n",
     );
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hived"))
+    let mut child = support::hived()
         .arg("--mcp")
         .current_dir(&project.0)
         .env("HIVE_DB", &db)
@@ -1856,7 +1860,7 @@ fn the_export_command_prints_the_board_and_fails_for_an_unknown_project() {
         s.export_markdown("kiln").unwrap()
     };
     let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_hived"))
+        support::hived()
             .args(args)
             .current_dir(&project.0)
             .env("HIVE_DB", &db)

@@ -6,6 +6,8 @@
 // Symlinks, permission bits, `kill` and bash: Unix only.
 #![cfg(unix)]
 
+mod support;
+
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -68,7 +70,7 @@ struct Run {
 /// Starts `hived --mcp` in `project` with a cleared environment: HOME is `home` (or unset),
 /// HIVE_DB is `hive_db` (or unset). Calls `list_tasks`, then kills hived.
 fn run(project: &Path, home: Option<&Path>, hive_db: Option<&Path>) -> Run {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hived"));
+    let mut cmd = support::hived();
     cmd.arg("--mcp")
         .current_dir(project)
         .env_clear()

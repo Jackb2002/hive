@@ -7,6 +7,8 @@
 // Symlinks, permission bits, `kill` and bash: Unix only.
 #![cfg(unix)]
 
+mod support;
+
 use hived::http::ActionError;
 use hived::mcp::Unavailable;
 use hived::mcp::project::is_scratch;
@@ -126,7 +128,7 @@ impl Session {
     /// Starts hived without a handshake.
     fn spawn(dir: &Path, home: &Path, db: Option<&Path>, stderr_path: &Path) -> Session {
         let err = std::fs::File::create(stderr_path).unwrap();
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_hived"));
+        let mut cmd = support::hived();
         cmd.arg("--mcp")
             .current_dir(dir)
             .env_clear()

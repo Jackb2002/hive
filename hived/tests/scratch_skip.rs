@@ -2,12 +2,14 @@
 //! no project row, no imported events. With `HIVE_DB` pointing at another file it registers as before.
 //! Nothing touches the real `~/.hive` or port 7473: HOME, HIVE_DB and HIVE_PORT are all test ones.
 
+mod support;
+
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 
 struct TempDir(PathBuf);
 
@@ -54,7 +56,7 @@ fn make_project(root: &Path) -> PathBuf {
 /// Starts `hived --mcp` in `project`, talks MCP until a tool call answers, then kills it.
 /// Returns the tool's answer text and what hived said on stderr.
 fn run(project: &Path, home: &Path, db: &Path) -> (String, String) {
-    let mut child: Child = Command::new(env!("CARGO_BIN_EXE_hived"))
+    let mut child: Child = support::hived()
         .arg("--mcp")
         .current_dir(project)
         .env("HOME", home)

@@ -2,6 +2,8 @@
 //! scratch database and a spare port, made "older" and "newer" with `HIVED_TEST_BUILT`.
 //! Nothing touches `~/.hive` or port 7473: HOME, HIVE_DB and HIVE_PORT are all test ones.
 
+mod support;
+
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -48,7 +50,7 @@ impl Scratch {
     }
 
     fn cmd(&self, built: u64) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_hived"));
+        let mut c = support::hived();
         c.env("HOME", self.dir.join("home"))
             .env("HIVE_DB", self.db())
             .env("HIVE_PORT", self.port.to_string())

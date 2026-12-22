@@ -4,6 +4,8 @@
 //! else might hold the port. HOME, HIVE_DB and HIVE_PORT are always temp values, so ~/.hive and
 //! port 7473 are never touched.
 
+mod support;
+
 use hived::db;
 use hived::upgrade::{Build, check_migrations_on_copy};
 use serde_json::{Value, json};
@@ -70,7 +72,7 @@ impl Scratch {
     }
 
     fn cmd(&self, built: u64) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_hived"));
+        let mut c = support::hived();
         c.env("HOME", self.dir.join("home"))
             .env("HIVE_DB", self.db())
             .env("HIVE_PORT", self.port.to_string())
