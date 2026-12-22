@@ -14,10 +14,11 @@ max_children = 4
 archive_after_merge = "yes"
 conveyor = "on"
 push_after_merge = "yes"
+overlap = "rebase"
 
 [workflow]
 needs_you = "manual-checks"
-approve_plans = "yes"
+approve_plans = "no"
 
 [roles]
-enabled = "product, architect, developer, tester, reviewer, analyst, writer"
+enabled = "product, architect, designer, developer, tester, reviewer, analyst, writer"
