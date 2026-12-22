@@ -976,7 +976,7 @@ fn rate_records_what_it_did_and_can_be_sent_back() {
         "to rate T1 medium risk",
         "Don't rate it again",
         "stop anything started because of that level",
-        "asks the person about everything from now on, until they settle its risk.",
+        "asks the person about everything from now on, until they settle its risk on the dashboard.",
     ] {
         assert!(text.contains(part), "{part}: {text}");
     }
