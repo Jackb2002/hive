@@ -11,6 +11,7 @@
 
 mod actions;
 mod board_edit;
+mod conveyor;
 mod deliveries;
 #[cfg(test)]
 mod deliveries_edges;
@@ -26,8 +27,8 @@ pub use import::EventImport;
 
 use crate::db;
 use crate::event::Event;
-use crate::model::{CheckItem, Level, Stage, Task};
-use crate::tools::{Claim, Overlap, Overlaps, TaskView, ToolError};
+use crate::model::{CheckItem, Level, Risk, Stage, Task};
+use crate::tools::{Claim, Overlap, Overlaps, Risks, TaskView, ToolError};
 use anyhow::Context;
 use overlap::Pattern;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -46,6 +47,9 @@ pub struct SqliteStore {
     /// Who the tools' events name instead of the claim's agent: `you` for actions taken in
     /// the dashboard or app (docs/v2-plan.md#new-routes). Those events carry no level or session.
     actor: Option<String>,
+    /// This process was started in a linked worktree, so it serves a child session, which
+    /// may not `decide`.
+    worktree: bool,
 }
 
 impl SqliteStore {
@@ -56,7 +60,14 @@ impl SqliteStore {
             project: None,
             session: None,
             actor: None,
+            worktree: false,
         }
+    }
+
+    /// Says whether the session this store serves works in a linked worktree (a child).
+    pub fn with_worktree(mut self, worktree: bool) -> Self {
+        self.worktree = worktree;
+        self
     }
 
     /// Opens (creating if needed) the database at `path`; see [`db::open`].
@@ -187,6 +198,7 @@ pub(crate) struct TaskRow {
     pub blocked_from: Option<Stage>,
     pub blocked_reason: Option<String>,
     pub stage_since: String,
+    pub risk: Option<Risk>,
 }
 
 /// `T12` → 12, for board order. Other ids sort after, by text.
@@ -216,7 +228,7 @@ where
 /// Every task of a project in board order, with `owner` from open assignments.
 pub(crate) fn load_tasks(conn: &Connection, project: &str) -> rusqlite::Result<Vec<TaskRow>> {
     let mut stmt = conn.prepare(
-        "SELECT id, title, stage, depends, files, spec, done_when, blocked_from, blocked_reason, stage_since, role
+        "SELECT id, title, stage, depends, files, spec, done_when, blocked_from, blocked_reason, stage_since, role, risk
          FROM tasks WHERE project = ?1",
     )?;
     let mut rows = stmt
@@ -240,6 +252,10 @@ pub(crate) fn load_tasks(conn: &Connection, project: &str) -> rusqlite::Result<V
                 blocked_from: blocked_from.map(parse_name).transpose()?,
                 blocked_reason: r.get(8)?,
                 stage_since: r.get(9)?,
+                risk: r
+                    .get::<_, Option<String>>(11)?
+                    .map(parse_name)
+                    .transpose()?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -249,6 +265,15 @@ pub(crate) fn load_tasks(conn: &Connection, project: &str) -> rusqlite::Result<V
         r.task.owner = claims.get(&r.task.id).map(|c| c.branch.clone());
     }
     Ok(rows)
+}
+
+/// The risk levels of the project's tasks that have one.
+pub(crate) fn load_risks(conn: &Connection, project: &str) -> rusqlite::Result<Risks> {
+    conn.prepare("SELECT id, risk FROM tasks WHERE project = ?1 AND risk IS NOT NULL")?
+        .query_map([project], |r| {
+            Ok((r.get(0)?, parse_name::<Risk>(r.get(1)?)?))
+        })?
+        .collect()
 }
 
 /// Open assignments by task id.
@@ -316,7 +341,7 @@ pub(crate) fn waiting_on(row: &TaskRow, rows: &[TaskRow]) -> Vec<String> {
 /// What hived reads from the main checkout's `hive.toml` (docs/config.md): how tasks may run
 /// side by side, and whether plans wait for approval. The default, also when the file can't be
 /// read, refuses any overlap.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Policy {
     /// `[organiser] overlap = "rebase"`: overlapping files are allowed and rebased at merge.
     rebase: bool,
@@ -324,6 +349,16 @@ pub(crate) struct Policy {
     serial: Vec<String>,
     /// `[workflow] approve_plans = "yes"`: tasks in `spec` need you.
     pub(crate) approve_plans: bool,
+    /// `[organiser] conveyor = "on"`: the organiser may `decide`.
+    pub(crate) conveyor: bool,
+    /// Merges ask the person: unless `[workflow] needs_you` is `failures` or `manual-checks`.
+    pub(crate) merges_ask: bool,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Policy::NONE
+    }
 }
 
 /// The [`Policy`] of each project a transaction needs ([`SqliteStore::in_tx`]).
@@ -333,16 +368,21 @@ pub(crate) struct Policies(HashMap<String, Policy>);
 impl Policies {
     /// The project's, or the default when nothing in the transaction depends on it.
     pub(crate) fn get(&self, project: &str) -> &Policy {
-        static DEFAULT: Policy = Policy {
-            rebase: false,
-            serial: Vec::new(),
-            approve_plans: false,
-        };
+        static DEFAULT: Policy = Policy::NONE;
         self.0.get(project).unwrap_or(&DEFAULT)
     }
 }
 
 impl Policy {
+    /// Nothing turned on.
+    const NONE: Policy = Policy {
+        rebase: false,
+        serial: Vec::new(),
+        approve_plans: false,
+        conveyor: false,
+        merges_ask: true,
+    };
+
     /// Reads `hive.toml` in the project's main checkout: not `projects.config`, which may be a
     /// task worktree's older copy. Runs git.
     fn at(root: &Path) -> Policy {
@@ -358,20 +398,26 @@ impl Policy {
                 .map(|v| serial_entries(v))
                 .unwrap_or_default(),
             approve_plans: is("workflow.approve_plans", "yes"),
+            conveyor: is("organiser.conveyor", "on"),
+            merges_ask: !(is("workflow.needs_you", "failures")
+                || is("workflow.needs_you", "manual-checks")),
         }
     }
 }
 
 /// Whether anything a transaction answers can depend on the project's `hive.toml`: a task that
-/// holds files (running, or claimed and waiting), or, with `plans`, one waiting in `spec`.
-fn needs_policy(conn: &Connection, project: &str, plans: bool) -> rusqlite::Result<bool> {
+/// holds files (running, or claimed and waiting), or, with `waiting`, anything that could need
+/// you: a plan in `spec`, a task in `needs-you` or an open question.
+fn needs_policy(conn: &Connection, project: &str, waiting: bool) -> rusqlite::Result<bool> {
     conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM tasks t WHERE t.project = ?1 AND (
            t.stage IN ('building', 'verifying', 'review')
-           OR (?2 AND t.stage = 'spec')
+           OR (?2 AND t.stage IN ('spec', 'needs-you'))
            OR (t.stage IN ('needs-you', 'blocked') AND EXISTS (SELECT 1 FROM assignments a
-                 WHERE a.project = t.project AND a.task = t.id AND a.ended_at IS NULL))))",
-        params![project, plans],
+                 WHERE a.project = t.project AND a.task = t.id AND a.ended_at IS NULL))))
+           OR (?2 AND EXISTS (SELECT 1 FROM questions q
+                 WHERE q.project = ?1 AND q.status = 'open'))",
+        params![project, waiting],
         |r| r.get(0),
     )
 }
@@ -773,15 +819,17 @@ pub(crate) fn open_start_requests(
         .collect()
 }
 
-/// Tasks with a `merge.approved` newer than their latest `task.stage`: approved since they
-/// last moved. `TaskView.approved` also needs the task to still be in `needs-you`.
+/// Tasks with a `merge.approved` from you newer than their latest `task.stage`: approved since
+/// they last moved. One that came in over `POST /events` or an events file doesn't count. `TaskView.approved` also needs the task to still be in `needs-you`.
 pub(crate) fn approved_tasks(
     conn: &Connection,
     project: &str,
 ) -> rusqlite::Result<HashSet<String>> {
     let mut stmt = conn.prepare(
         "SELECT task FROM events WHERE project = ?1 AND task IS NOT NULL
-           AND kind IN ('task.stage', 'merge.approved')
+           AND (kind = 'task.stage'
+                OR (kind = 'merge.approved' AND agent = 'you'
+                    AND json_extract(data, '$.unverified') IS NULL))
          GROUP BY task
          HAVING MAX(CASE WHEN kind = 'merge.approved' THEN id END)
               > COALESCE(MAX(CASE WHEN kind = 'task.stage' THEN id END), 0)",

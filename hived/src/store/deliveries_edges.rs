@@ -67,6 +67,7 @@ fn as_session(s: &SqliteStore, session: Option<&str>) -> SqliteStore {
         project: Some("kiln".into()),
         session: session.map(String::from),
         actor: None,
+        worktree: false,
     }
 }
 

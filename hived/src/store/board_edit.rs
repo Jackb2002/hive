@@ -6,7 +6,7 @@ use super::import::import_tasks;
 use super::*;
 use crate::board::{self, Board, Extras};
 use crate::event::EventKind;
-use crate::model::Task;
+use crate::model::{Risk, Task};
 use crate::tools::{
     AddTaskInput, BoardRules, EditTaskInput, SetRulesInput, TaskIdInput, ToolResult,
 };
@@ -296,6 +296,16 @@ impl SqliteStore {
                 "a new task starts in backlog, spec or planned, not `{stage}`"
             )));
         }
+        if self.actor.is_none()
+            && input.risk == Some(Risk::Low)
+            && (self.worktree || self.holds_a_claim(tx, project).map_err(storage)?)
+        {
+            return Err(ToolError::BadTask(
+                "a task's own session can't add a low-risk task: add it without a \
+                 risk level, and the person can lower it on the dashboard"
+                    .into(),
+            ));
+        }
         let depends = check_depends(&rows, None, &input.depends)?;
         let spec = spec(&input.spec)?;
         let files = files(&input.files)?;
@@ -317,8 +327,8 @@ impl SqliteStore {
         let now = time::now();
         tx.execute(
             "INSERT INTO tasks (project, id, title, stage, depends, files, spec, done_when,
-                                stage_since, updated_at, role)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10)",
+                                stage_since, updated_at, role, risk)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11)",
             params![
                 project,
                 id,
@@ -329,7 +339,8 @@ impl SqliteStore {
                 spec,
                 serde_json::to_string(&done_when).map_err(storage)?,
                 now,
-                input.role.map(|r| r.as_str())
+                input.role.map(|r| r.as_str()),
+                input.risk.map(Risk::as_str)
             ],
         )
         .map_err(storage)?;
@@ -352,15 +363,20 @@ impl SqliteStore {
         tx: &Transaction<'_>,
         project: &str,
         input: EditTaskInput,
+        risk: Option<Option<Risk>>,
         policy: &Policy,
     ) -> ToolResult<TaskView> {
         let rows = load_tasks(tx, project).map_err(storage)?;
-        let old = rows
+        let found = rows
             .iter()
             .find(|r| r.task.id == input.id)
-            .ok_or_else(|| ToolError::UnknownTask(input.id.clone()))?
-            .task
-            .clone();
+            .ok_or_else(|| ToolError::UnknownTask(input.id.clone()))?;
+        let old = found.task.clone();
+        let old_risk = found.risk;
+        let new_risk = risk.unwrap_or(old_risk);
+        if new_risk != old_risk {
+            self.check_risk_change(tx, project, &input.id, new_risk)?;
+        }
         let mut new = old.clone();
         if let Some(t) = &input.title {
             new.title = title(t)?;
@@ -409,6 +425,7 @@ impl SqliteStore {
             ("depends", new.depends != old.depends),
             ("files", new.files != old.files),
             ("role", new.role != old.role),
+            ("risk", new_risk != old_risk),
             ("spec", new.spec != old.spec),
             ("done_when", new.done_when != old.done_when),
         ] {
@@ -421,7 +438,7 @@ impl SqliteStore {
         }
         tx.execute(
             "UPDATE tasks SET title = ?3, depends = ?4, files = ?5, spec = ?6, done_when = ?7,
-               role = ?8, updated_at = ?9
+               role = ?8, updated_at = ?9, risk = ?10
              WHERE project = ?1 AND id = ?2",
             params![
                 project,
@@ -432,7 +449,8 @@ impl SqliteStore {
                 new.spec,
                 serde_json::to_string(&new.done_when).map_err(storage)?,
                 new.role.map(|r| r.as_str()),
-                time::now()
+                time::now(),
+                new_risk.map(Risk::as_str)
             ],
         )
         .map_err(storage)?;
@@ -447,6 +465,52 @@ impl SqliteStore {
             ),
         )?;
         self.view(tx, project, &input.id, policy)
+    }
+
+    /// Whether the session this store serves holds an open claim in the project: a child.
+    pub(super) fn holds_a_claim(
+        &self,
+        conn: &Connection,
+        project: &str,
+    ) -> rusqlite::Result<bool> {
+        let Some(session) = &self.session else {
+            return Ok(false);
+        };
+        conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM assignments
+               WHERE project = ?1 AND session = ?2 AND ended_at IS NULL)",
+            params![project, session],
+            |r| r.get(0),
+        )
+    }
+
+    /// Who may change a task's risk: the person, anything. A session may only raise it to
+    /// `high`, and the one holding the task's claim may not change it at all.
+    fn check_risk_change(
+        &self,
+        conn: &Connection,
+        project: &str,
+        id: &str,
+        to: Option<Risk>,
+    ) -> ToolResult<()> {
+        if self.actor.is_some() {
+            return Ok(());
+        }
+        let claims = open_claims(conn, project).map_err(storage)?;
+        let own = self.session.is_some()
+            && claims.get(id).is_some_and(|c| c.session == self.session);
+        if own {
+            return Err(ToolError::BadTask(format!(
+                "you hold the claim on {id}, so you can't change its risk"
+            )));
+        }
+        if to != Some(Risk::High) {
+            return Err(ToolError::BadTask(format!(
+                "only the person can lower {id}'s risk, on the dashboard: a session may only \
+                 raise it to high"
+            )));
+        }
+        Ok(())
     }
 
     pub(super) fn remove_task_in(

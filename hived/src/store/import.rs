@@ -69,8 +69,10 @@ impl SqliteStore {
                 continue;
             }
             // A file anyone can write can't speak for the person or take their actions (T17).
+            // A line stored before its kind was marked is still the same line.
+            let as_written = is_stored(&tx, &event)?;
             super::deliveries::mark_unverified(&mut event);
-            if is_stored(&tx, &event)? {
+            if as_written || is_stored(&tx, &event)? {
                 report.duplicates += 1;
             } else {
                 insert_event(&tx, &event)?;

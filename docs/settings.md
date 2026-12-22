@@ -14,6 +14,8 @@ Each project tailors hive to its workflow in `hive.toml`. The settings screen (v
 | When to involve you | Every merge, only failures, or manual checks only. With `failures` or `manual-checks`, `/hive:merge` merges clean reviews without waiting for your approval | `[workflow] needs_you` | works (v2) |
 | Parallel limit | How many task sessions run at once | `[organiser] max_children` | works (v2) |
 | Overlapping tasks | Refuse (default): tasks that share files run one after another. Rebase: they run at once and are rebased at merge ([how](components/organiser.md#overlapping-tasks)) | `[organiser] overlap` | works (v2) |
+| Conveyor | Off (default): the organiser asks before it starts or merges. On: low-risk tasks go from planned to merged and archived without asking; high-risk ones, and those with no risk level, still ask ([how](components/organiser.md#conveyor-mode)). No preset turns it on | `[organiser] conveyor` | works (v2) |
+| Push after merge | No (default), or yes: conveyor pushes the default branch after each merge | `[organiser] push_after_merge` | works (v2) |
 | Session housekeeping | Naming format, archive after merge | `[organiser]` | works (v2) |
 
 ## Presets

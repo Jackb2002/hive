@@ -1675,7 +1675,7 @@ fn migration_0008_over_v7_keeps_event_ids_columns_and_the_counter() {
     let v: i64 = c
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(v, 8);
+    assert!(v >= 8, "0008 didn't run: schema {v}");
     c.execute(
         "INSERT INTO events (ts, project, kind) VALUES (?1, 'kiln', 'task.added')",
         [TS],
@@ -1776,7 +1776,7 @@ fn the_check_list_in_the_schema_matches_every_event_kind() {
         )
         .unwrap_or_else(|e| panic!("{}: {e}", k.as_str()));
     }
-    assert_eq!(EventKind::ALL.len(), 24);
+    assert!(EventKind::ALL.len() >= 24, "0008's kinds are gone");
 }
 
 // --- the MCP process and a bad file ---------------------------------------------------------

@@ -15,3 +15,5 @@ max_stop_retries = 3
 # [organiser]
 # max_children = 2       # task sessions at once
 # overlap = "refuse"     # "rebase": tasks sharing files may run at once and are rebased at merge
+# conveyor = "off"       # "on": low-risk tasks start, merge and archive without asking you
+# push_after_merge = "no" # "yes": conveyor also pushes the default branch after a merge

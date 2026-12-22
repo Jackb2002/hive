@@ -23,6 +23,8 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0007_start_requested.sql"),
     // T24: the `boards` table and the board-editing event kinds.
     include_str!("../migrations/0008_board_in_hived.sql"),
+    // T21: `tasks.risk` and the organiser's decision event kinds.
+    include_str!("../migrations/0009_conveyor.sql"),
 ];
 
 /// The home folder: `$HOME`, or on Windows `%USERPROFILE%` when `HOME` isn't set (it usually isn't).

@@ -5,8 +5,8 @@ use crate::event::{EventKind, NeedsYouReason};
 use crate::model::{Question, QuestionAbout, QuestionStatus};
 use crate::tools::{
     AddTaskInput, AnswerInput, AskInput, BoardRules, ClaimTaskInput, EditTaskInput, HiveTools,
-    ListTasksInput, Listed, MoveTaskInput, Roundup, SetRulesInput, TaskIdInput, TickInput,
-    ToolResult,
+    DecideInput, Decision, ListTasksInput, Listed, MoveTaskInput, Risks, Roundup, SetRulesInput,
+    TaskIdInput, TickInput, ToolResult,
 };
 use rusqlite::{Transaction, TransactionBehavior};
 use serde_json::{Value, json};
@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 
 impl SqliteStore {
     /// The bound project, which must be registered.
-    fn bound(&self, conn: &Connection) -> ToolResult<String> {
+    pub(super) fn bound(&self, conn: &Connection) -> ToolResult<String> {
         let p = self.project.as_deref().ok_or(ToolError::NoProject)?;
         if !project_exists(conn, p).map_err(storage)? {
             return Err(ToolError::NoProject);
@@ -295,7 +295,7 @@ pub(crate) fn load_questions(
     Ok(qs)
 }
 
-fn question(conn: &Connection, project: &str, id: &str) -> ToolResult<Question> {
+pub(super) fn question(conn: &Connection, project: &str, id: &str) -> ToolResult<Question> {
     load_questions(conn, project, false)
         .map_err(storage)?
         .into_iter()
@@ -384,7 +384,8 @@ impl HiveTools for SqliteStore {
             let view = self.view(tx, project, &input.id, policy)?;
             let mut overlaps =
                 super::overlaps(tx, project, policy, Some(&input.id)).map_err(storage)?;
-            Ok(Listed::new(view, &mut overlaps))
+            let risks = load_risks(tx, project).map_err(storage)?;
+            Ok(Listed::new(view, &mut overlaps).with_risk(&risks))
         })
     }
 
@@ -498,7 +499,7 @@ impl HiveTools for SqliteStore {
                     EventKind::TaskTick,
                     Some(&input.id),
                     claims.get(&input.id),
-                    json!({"item": input.item, "text": text, "done": input.done}),
+                    self.mark_worktree(json!({"item": input.item, "text": text, "done": input.done})),
                 ),
             )?;
             self.view(tx, project, &input.id, policy)
@@ -536,7 +537,7 @@ impl HiveTools for SqliteStore {
                     EventKind::QuestionOpen,
                     input.task.as_deref(),
                     claim,
-                    json!({"id": id, "text": input.question}),
+                    self.mark_worktree(json!({"id": id, "text": input.question})),
                 ),
             )?;
             if let Some(row) = row
@@ -589,6 +590,14 @@ impl HiveTools for SqliteStore {
         self.read(|tx, project, policy| super::overlaps(tx, project, policy, None))
     }
 
+    fn risks(&self) -> ToolResult<Risks> {
+        self.read(|tx, project, _| load_risks(tx, project))
+    }
+
+    fn decide(&self, input: DecideInput) -> ToolResult<Decision> {
+        self.decide_as_organiser(input)
+    }
+
     fn roundup(&self) -> ToolResult<Roundup> {
         self.bound_tx(
             TransactionBehavior::Deferred,
@@ -624,7 +633,15 @@ impl HiveTools for SqliteStore {
     }
 
     fn edit_task(&self, input: EditTaskInput) -> ToolResult<TaskView> {
-        self.write(|tx, project, policy| self.edit_task_in(tx, project, input, policy))
+        self.edit_task_risk(input, None)
+    }
+
+    fn edit_task_risk(
+        &self,
+        input: EditTaskInput,
+        risk: Option<Option<Risk>>,
+    ) -> ToolResult<TaskView> {
+        self.write(|tx, project, policy| self.edit_task_in(tx, project, input, risk, policy))
     }
 
     fn remove_task(&self, input: TaskIdInput) -> ToolResult<TaskView> {
