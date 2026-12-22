@@ -7,7 +7,7 @@ The interfaces of [hived](components/hived.md) that v1's build tasks code agains
 ## Code layout
 | File | Holds |
 |---|---|
-| `hived/migrations/0001_init.sql` | The SQLite schema; later migrations: `0002` `task.tick`, `0003` `merge.approved` and `settings.changed`, `0004` `tasks.role`, `0005` `action.delivered`, `0006` `project.paused`/`project.resumed`, `0007` `start.requested`, `0008` the `boards` table and `task.added`, `task.edited`, `task.removed`, `rules.changed`, `0009` `tasks.risk`, `organiser.decided` and `decision.returned`, `0010` `medium` risk (`tasks.risk_level`), `tasks.risk_reason`, `risk_person` and `asks`, and `delivery_floor.added` |
+| `hived/migrations/0001_init.sql` | The SQLite schema; later migrations: `0002` `task.tick`, `0003` `merge.approved` and `settings.changed`, `0004` `tasks.role`, `0005` `action.delivered`, `0006` `project.paused`/`project.resumed`, `0007` `start.requested`, `0008` the `boards` table and `task.added`, `task.edited`, `task.removed`, `rules.changed`, `0009` `tasks.risk`, `organiser.decided` and `decision.returned`, `0010` `medium` risk (`tasks.risk_level`), `tasks.risk_reason`, `risk_person` and `asks`, and `delivery_floor.added`, `0011` `task.files` |
 | `hived/src/db.rs` | Opening `~/.hive/hive.db` (or `$HIVE_DB`), WAL, running migrations |
 | `hived/src/model.rs` | `Stage`, `Level`, `Task`, `CheckItem`, `Question`; the stage-move table |
 | `hived/src/event.rs` | `Event`, `EventKind`, typed `data` per kind, `Event::validate` |
@@ -94,6 +94,7 @@ One `hived --mcp` per session, bound to the project whose `hive.toml` is in its 
 | `roundup()` | `Roundup {counts, ready, open_questions, next_step}` | | |
 | `add_task(title, spec, files, done_when, depends?, role?, stage?, risk?, risk_reason?)` | `TaskView` of the new task, id `T<n>`, with its `risk` | `BadTask` | `task.added {title}` |
 | `edit_task(id, title?, spec?, files?, done_when?, depends?, role?, risk?, risk_reason?)` | `TaskView` with its `risk` | `UnknownTask`, `BadTask`, `FilesOverlap`, `SerialFiles` | `task.edited {fields}` (none when nothing changed) |
+| `widen_files(id, globs, why)` | `Widened` ([asking for more files](#asking-for-more-files)) | `UnknownTask`, `NotClaimed`, `BadTask` | `task.files {added, why}` when granted, `question.open` when not |
 | `remove_task(id)` | `TaskView` as it was | `UnknownTask`, `CantRemove` | `task.removed {title}` |
 | `get_rules()` | `BoardRules {intro, rules}` | | |
 | `set_rules(rules, intro?)` | `BoardRules` | `BadTask` | `rules.changed {count}` |
@@ -110,6 +111,21 @@ A task is at work in `building`, `verifying` or `review`. `claim_task`, `ready`/
 - `edit_task` refuses only what the edit adds or widens: a task it didn't meet before, or a new pattern that reaches further than the old ones.
 - On Windows and macOS patterns are compared ignoring case.
 - `"rebase"`: meeting `files` are allowed. `list_tasks`, `next_ready` and `claim_task` answer each such task (planned with its dependencies done, or at work) with `overlaps: [{task, files}]`, the other task's patterns that meet its own; `GET /api/projects/{p}` carries the same on its `tasks`. A planned task that serial files hold back has none. The field is left out when there is nothing to list, so older readers see what they did before. No event or database change.
+
+### Asking for more files
+A session building a task that needs a file outside the task's `files` asks with `widen_files(id, globs, why)`. hived decides at once, in one transaction, and answers `Widened {granted, task, added, overlaps?, refused?, question?}`, where `task` is the task as `list_tasks` shows it.
+
+- **Who:** only the session holding the task's open claim, whatever stage the task is in. No claim is `NotClaimed`; a claim held by another session, or by one hived can't identify, is `BadTask`. A caller and a claim that both have no session id count as the same.
+- **Input:** `globs` follow the rules for `files` ([changing the board](#mcp-tools)), at least one; `why` is one non-empty line. Anything else is `BadTask`, and nothing changes. A glob the task's `files` already cover is dropped. When none are left the answer is `granted: true` with `added: []`, and there is no event.
+- **Granted:** the globs join the end of `files` and `task.files {added, why}` records them. The stage, claim, ticks and risk stay as they are.
+- **Refused:** `granted: false`, `added: []`, `files` unchanged. It is all or nothing: one refused glob refuses the request. `refused` is one line saying why, `overlaps: [{task, files}]` names each task in the way and its patterns that meet the globs (serial files name the `serial_files` entries), and `question` is the question hived opened for the organiser with the task, globs, `why` and refusal in it. A refusal is an answer, not a tool error, because the question is kept.
+- **The question** carries the task but doesn't move it to `needs-you`, so the session goes on with what isn't blocked. While a question from the same request is open, asking again answers with that one. After a yes, the organiser adds the globs with `edit_task`, or the session asks again once the other task is out of the way.
+
+What is refused, in this order:
+1. **hive's own rules**, under every setting: globs that could match `hive.toml`, `.claude/settings.json`, `.claude/settings.local.json`, anything in the root `hooks/`, or a root `scripts/` file starting `gate`, `pause` or `lib`, and any glob with a `..` in it. A broad glob such as `**` or `*.toml` counts. hived never grants these itself.
+2. **Files another task has,** decided as `claim_task` decides ([overlap and serial files](#overlap-and-serial-files)), counting only the new globs. With `overlap = "refuse"`, a task at work whose `files` meet them, unless one depends on the other. With `"rebase"` that is granted, with the same `overlaps` as a warning to rebase at merge. Serial files are refused under either setting.
+
+**`widened`:** `[{files, why, ts}]`, oldest first, the grants on a task whose globs are still in its `files`. It is on the answers that carry `overlaps` and on the project route's `tasks`, and left out when empty. The dashboard and panel cards show it. `task.files` posted to `POST /events` is marked `unverified` and never counts.
 
 ### Conveyor: risk and decisions
 What it is for: [conveyor mode](components/organiser.md#conveyor-mode).
@@ -144,7 +160,7 @@ The refusal (`NotDecided`) says which, with the task's reason. What hived can't 
 
 **Sending one back** (`POST …/decisions/{event}/return`) writes `decision.returned` from you, sets the task's `risk` to `high` and its `asks` to `sent-back`, unless it already has `asks` for what the task does, which stays (so nothing on it is allowed until you set or clear its risk, or for those clear it), reopens the question of an `answer`, and unticks the item of a `tick` unless the task is done. It is an [action](components/dashboard.md#actions-reach-the-session-theyre-for) for the organiser, delivered even when the task is done. A `pass` can't be sent back.
 
-Only `decide` and that route write trusted events of these two kinds. One that comes in over `POST /events` or an events file is marked `unverified`, and is never listed, returned or delivered. `merge.approved`, `task.tick` and `needs-you` are marked the same way: a posted approval approves nothing, and `decide("merge")` ignores a posted tick or reason (a posted `needs-you` still changes the reason shown).
+Only `decide` and that route write trusted events of these two kinds. One that comes in over `POST /events` or an events file is marked `unverified`, and is never listed, returned or delivered. `merge.approved`, `task.tick`, `task.files` and `needs-you` are marked the same way: a posted approval approves nothing, and `decide("merge")` ignores a posted tick or reason (a posted `needs-you` still changes the reason shown).
 
 ## HTTP
 Binds 127.0.0.1 only, port 7473; `HIVE_PORT` overrides it, matching the hooks. Errors are `{"error": "<message>"}`.
@@ -159,7 +175,7 @@ Binds 127.0.0.1 only, port 7473; `HIVE_PORT` overrides it, matching the hooks. E
 | `GET /api/projects` | `[ProjectSummary {name, root, agents_active, counts, needs_you}]` |
 | `GET /api/build` | `Build {version, commit, built, schema, started, pid}`: the serving hived (T19). `built` is Unix seconds, `started` a timestamp; the dashboard footer shows it |
 | `POST /api/handover` | Body: the asking hived's `Build`. If it is newer (higher `schema`, then later `built`), `200 {"handed_over": true, "from": Build}` and this web server stops (streams end; an `--mcp` keeps its MCP session, a plain `hived` exits); else `409` and nothing changes. Token. [Starting it](components/hived.md#starting-it) |
-| `GET /api/projects/{p}` | `ProjectState {name, root, tasks, rules, agents, needs_you, open_questions, events}` (`rules` is `BoardRules`) or `404`. `events` = latest 100, oldest first. Also `gates: [{branch?, agent?, state, position, task?}]` while a stop gate of this project runs or waits (left out otherwise; [the gate queue](#the-gate-queue)), and `overlaps`, `risk`, `risk_reason`, `risk_by` and `asks` on tasks that have them. `conveyor: {on, autonomy?, decisions, with_organiser, yours?}` (`autonomy` only while on; `yours` maps a task's id to why it is yours when its rating doesn't say, 2 and 5 in the [list](#conveyor-risk-and-decisions)) while conveyor is on or there are decisions: the newest 30 decisions (`pass` left out), and the ids of the needs-you items the organiser has first, until the task moves, it passes them on or you send one back (an item counts by its question's id, else its task's). `needs_you` on `GET /api/projects` leaves those out |
+| `GET /api/projects/{p}` | `ProjectState {name, root, tasks, rules, agents, needs_you, open_questions, events}` (`rules` is `BoardRules`) or `404`. `events` = latest 100, oldest first. Also `gates: [{branch?, agent?, state, position, task?}]` while a stop gate of this project runs or waits (left out otherwise; [the gate queue](#the-gate-queue)), and `overlaps`, `widened`, `risk`, `risk_reason`, `risk_by` and `asks` on tasks that have them. `conveyor: {on, autonomy?, decisions, with_organiser, yours?}` (`autonomy` only while on; `yours` maps a task's id to why it is yours when its rating doesn't say, 2 and 5 in the [list](#conveyor-risk-and-decisions)) while conveyor is on or there are decisions: the newest 30 decisions (`pass` left out), and the ids of the needs-you items the organiser has first, until the task moves, it passes them on or you send one back (an item counts by its question's id, else its task's). `needs_you` on `GET /api/projects` leaves those out |
 | `GET /api/projects/{p}/rules` | `BoardRules {intro, rules}` |
 | `PUT /api/projects/{p}/rules` | Body `{rules, intro?}`: `set_rules` as you. Token |
 | `POST /api/projects/{p}/tasks` | Body as `add_task`: the new `TaskView`. Token |
