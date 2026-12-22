@@ -4,6 +4,9 @@
 //! different $TMPDIR (the Rust side reads the environment, so the child is the only way to vary it
 //! without `set_var`). Nothing is written outside the system temp folder, and nothing under the repo.
 
+// Symlinks, permission bits, `kill` and bash: Unix only.
+#![cfg(unix)]
+
 use hived::mcp::project::is_scratch;
 use std::path::{Path, PathBuf};
 use std::process::Command;

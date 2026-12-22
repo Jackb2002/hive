@@ -48,3 +48,10 @@ After rebuilding, roll the dashboard over to the new build without waiting for e
 nohup hived upgrade >> ~/.hive/upgrade.log 2>&1 &
 ```
 It runs the pending migrations on a copy of `~/.hive/hive.db` first and stops with the error if one fails, leaving everything as it was. Otherwise it migrates the database, asks the older hived serving port 7473 to hand over (that one keeps its MCP session) and serves the dashboard; the footer shows the serving build's version, commit and start time. A hived built before T19 can't hand over: the first time, `hived upgrade` waits (trying every 5 s) and serves once the old one's session ends.
+
+## On Windows
+hived and the hooks run natively, no WSL needed. Before installing hived as above:
+- Git for Windows (the hooks run in its bash), Rust with the Visual Studio C++ build tools, and `winget install jqlang.jq`.
+- Add `C:\Program Files\Git\bin` to the end of your user PATH: the plugin starts hived through `sh`, which Git's installer doesn't put there. Then quit and reopen the Claude app.
+
+Run hive's checks from Git Bash: in PowerShell `bash` is WSL's.

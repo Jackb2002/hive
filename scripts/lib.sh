@@ -27,7 +27,7 @@ hive_paused_file() {
   d="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR \
     git -C "$PROJECT_DIR" rev-parse --git-common-dir 2>/dev/null)" || return 0
   [ -n "$d" ] || return 0
-  case "$d" in /*) ;; *) d="$PROJECT_DIR/$d" ;; esac
+  case "$d" in /* | [A-Za-z]:[/\\]*) ;; *) d="$PROJECT_DIR/$d" ;; esac
   printf '%s\n' "$d/hive-paused"
 }
 

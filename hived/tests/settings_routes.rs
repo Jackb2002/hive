@@ -385,6 +385,7 @@ fn preset_values_apply_cleanly() {
 
 // ---------- the token file ----------
 
+#[cfg(unix)]
 #[test]
 fn token_file_is_made_once_with_mode_0600() {
     use std::os::unix::fs::PermissionsExt;

@@ -32,7 +32,7 @@ export function pickPort(set: number, env: string | undefined): number {
 /** Where hived keeps its token: next to `$HIVE_DB` when set, else `~/.hive/token`. */
 export function pickTokenFile(set: string, hiveDb: string | undefined, home: string): string {
   if (set) return set
-  if (hiveDb) return `${hiveDb.replace(/\/[^/]*$/, '')}/token`
+  if (hiveDb) return `${hiveDb.replace(/[\\/][^\\/]*$/, '')}/token`
 
   return `${home}/.hive/token`
 }
@@ -45,7 +45,7 @@ export async function baseUrl($: EngineInterface): Promise<string> {
 
 async function tokenFile($: EngineInterface): Promise<string> {
   const c = await read($, connect)
-  const home = (await $.env.get('HOME')) ?? ''
+  const home = (await $.env.get('HOME')) || (await $.env.get('USERPROFILE')) || ''
 
   return pickTokenFile(c.tokenFile, await $.env.get('HIVE_DB'), home)
 }

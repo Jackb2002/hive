@@ -4,6 +4,7 @@
 //! events through the HTTP API and the live stream.
 //! Nothing touches `~/.hive/hive.db` or port 7473: `HIVE_DB` and `HIVE_PORT` point elsewhere.
 
+use hived::mcp::project::real_path;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -319,7 +320,7 @@ fn parallel_claimers_never_claim_a_task_twice() {
     let state = get_json(port, &format!("/api/projects/{PROJECT}"));
     assert_eq!(
         state["root"],
-        json!(project.canonicalize().unwrap().to_string_lossy()),
+        json!(real_path(&project).unwrap().to_string_lossy()),
         "root recorded"
     );
     for t in state["tasks"].as_array().unwrap() {

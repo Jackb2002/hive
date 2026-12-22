@@ -592,15 +592,19 @@ fn valid_token(t: &str) -> bool {
 }
 
 /// Reads the token at `path`, making it first if there is none (or it is not a token):
-/// 32 random bytes from `/dev/urandom` as hex, mode 0600. Made in a side file then linked
+/// 32 random bytes from the system as hex, mode 0600 (on Windows the user folder's own access rules
+/// keep other users out). Made in a side file then linked
 /// into place, so two processes starting at once agree on one token.
 pub fn load_or_create_token(path: &std::path::Path) -> anyhow::Result<String> {
     use anyhow::Context;
-    use std::os::unix::fs::PermissionsExt;
     for _ in 0..3 {
         match std::fs::read_to_string(path) {
             Ok(text) if valid_token(text.trim()) => {
-                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+                }
                 return Ok(text.trim().to_string());
             }
             Ok(_) => write_token(path, true)?,
@@ -615,15 +619,13 @@ pub fn load_or_create_token(path: &std::path::Path) -> anyhow::Result<String> {
 
 fn write_token(path: &std::path::Path, replace: bool) -> anyhow::Result<()> {
     use anyhow::Context;
-    use std::io::{Read, Write};
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::io::Write;
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
     let mut bytes = [0u8; 32];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut bytes))
-        .context("reading /dev/urandom")?;
+    getrandom::fill(&mut bytes)
+        .map_err(|e| anyhow::anyhow!("getting random bytes from the system: {e}"))?;
     let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -633,10 +635,14 @@ fn write_token(path: &std::path::Path, replace: bool) -> anyhow::Result<()> {
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = path.with_file_name(format!(".token.{}.{nanos}.{seq}", std::process::id()));
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts
         .open(&tmp)
         .with_context(|| format!("creating {}", tmp.display()))?;
     f.write_all(hex.as_bytes())?;
