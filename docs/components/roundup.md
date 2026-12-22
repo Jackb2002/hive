@@ -34,7 +34,6 @@ When a tool for publishing pages is available (the Claude desktop app's artifact
 | `/hive:roundup` skill | Generates `ROUNDUP.md`, optionally publishes the page | v0 |
 | `/hive:ask` skill | Opens a question in hived ("I'm not sure about X"); a `.hive/questions.md` file in v0 | v0 |
 | hived | `roundup()` tool returning the status part as data, so it's always current | v1 |
-| Panel mod | A Roundup tab: status, open questions, next step | v2 |
 
 ## Questions
 Questions live in [hived](hived.md): `ask(question, task?, about?, context?)` opens one (`Q<n>`), `answer(id, text)` records the decision and why, and `roundup()` lists the open ones ([contract](../hived-contract.md#mcp-tools)). Answered questions stay in hived as a record of decisions.

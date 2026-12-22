@@ -24,10 +24,9 @@ Each role is a subagent with its own short prompt and **only the tools its job n
 | Stage | Role |
 |---|---|
 | `spec` | Product (what and why), Architect (how it splits) |
-| design step (when a task has UI) | Designer |
-| `building` | Developer |
-| `verifying` | the gate, then Tester |
-| `review` | Reviewer, plus Designer for UI tasks |
+| design step, and the check of the built UI (UI tasks, with `[workflow] design_review = "ui-tasks"`) | Designer, run inside `/hive:build` |
+| `building` | Developer (or the task's own role), then the gate |
+| `review` | Reviewer and Tester, run by `/hive:review` |
 | measurement tasks | Analyst |
 | docs tasks | Writer |
 
@@ -41,7 +40,7 @@ A task names its role with an optional `role` field on the board (one of the eig
 | **Senior** | `sonnet` | Build and design inside a task's limits |
 | **Junior** | `haiku` | Tests, measurements, docs, formatting |
 
-A project can move any role to another level in its settings (`[roles] <role> = "lead"`), for example running the Developer at Lead for a hard project; `/hive:build` then runs that role's agent on the level's model. `[roles] enabled` switches roles off: `/hive:plan` uses only the roles listed. With `[workflow] design_review = "ui-tasks"`, `/hive:build` runs the Designer before a UI task is built and has it check the result. Events and the dashboard always show both: `Designer · Senior · T6`.
+A project can move any role to another level in its settings (`[roles] <role> = "lead"`), for example running the Developer at Lead for a hard project; `/hive:build` then runs that role's agent on the level's model. `[roles] enabled` switches roles off: `/hive:plan` uses only the roles listed. With `[workflow] design_review = "ui-tasks"`, `/hive:build` runs the Designer before a UI task is built and has it check the result. The dashboard shows a claimed task's level, and its role when one is set.
 
 ## Keep it lean
 Every hand-off between roles costs time and context. Projects switch roles on or off ([settings](settings.md)); a new role is added only when a real gap shows up, and logged in [lessons](lessons.md).

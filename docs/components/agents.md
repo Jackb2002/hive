@@ -2,7 +2,7 @@
 
 [← plan](../../PLAN.md)
 
-The full model of roles and levels, including the roles coming in v0.7 (Product, Designer, Analyst, Writer), is in [roles](../roles.md). This page covers the four agents that exist today: `planner` is the Architect's planning job, `implementer` the Developer.
+The full model of roles and levels is in [roles](../roles.md). This page lists the eight agents, one per role. `planner` is the Architect's planning job, and `implementer` is the Developer.
 
 ## Levels
 The level sets the model and what an agent is trusted to do.
@@ -11,7 +11,7 @@ The level sets the model and what an agent is trusted to do.
 |---|---|---|
 | **Lead** | `opus` | Plan, change contracts, approve plans for you to sign off, review |
 | **Senior** | `sonnet` | Build tasks inside their `files` limits |
-| **Junior** | `haiku` | Tests, docs and formatting only |
+| **Junior** | `haiku` | Tests, measurements, docs and formatting only |
 
 ## Roles
 | Agent | Level | Job | Tools | Never |
@@ -29,10 +29,11 @@ Each agent plays one [role](../roles.md); `planner` is the Architect and `implem
 
 Source: `agents/<name>.md`; the level is set by the `model:` line. Keep each prompt short: the job, what to read first, what "done" means, what to return.
 
-## Per project (v1; v2 prefers `[roles]`)
-`hive.toml` can override levels, for example to run the implementer on `opus` for a hard project:
+## Per project
+`hive.toml` can override a role's level, for example to run the Developer on `opus` for a hard project:
 ```toml
-[agents]
-implementer = "lead"
+[roles]
+developer = "lead"
 ```
-The dashboard shows each agent with its level, and every event carries `agent` and `level`.
+The older `[agents] <agent>` key (for example `implementer = "lead"`) still works, but `[roles]` is preferred.
+The dashboard shows each agent with its level, and events from hive's agents carry `agent` and `level`.

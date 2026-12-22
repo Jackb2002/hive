@@ -2,6 +2,8 @@
 
 [← plan](../PLAN.md) · [roadmap](roadmap.md)
 
+**Built (by 2026-12-20). Kept as history; for how hive works now see [architecture](architecture.md) and [the organiser](components/organiser.md).**
+
 **Goal:** you can run a whole parallel build without leaving the Claude desktop app: see it, answer it, approve it, tune it. v2 also takes in the two milestones that were skipped: the organiser (v0.6) and roles (v0.7).
 
 **Done when:** a kiln milestone runs with one organiser session starting and merging children, tasks carrying roles, and you acting only through the dashboard or the app (answers, manual checks, merge approvals, settings).

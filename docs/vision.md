@@ -16,5 +16,5 @@ Make multi-agent development in Claude Code repeatable: any project with a spec 
 
 ## Non-goals
 - Replacing human review of merges.
-- Running fully unattended. A person merges branches and makes the decisions.
+- Running fully unattended. A person makes the decisions. By default a person approves every merge; a project can let clean reviews merge without it (`[workflow] needs_you`).
 - Calling the Claude API directly. hive runs inside Claude Code and uses whatever plan it's logged into.

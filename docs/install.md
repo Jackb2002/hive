@@ -2,7 +2,7 @@
 
 [← plan](../PLAN.md)
 
-hive runs on macOS, Linux and Windows. It is three things: a Claude Code plugin (skills, agents, hooks), the `hived` program it starts, and an optional [panel mod](components/panel-mod.md).
+hive is written for macOS, Linux and Windows. The current version has only been run on Windows (2026-12-22); macOS and Linux are still to be checked (T29). It is three things: a Claude Code plugin (skills, agents, hooks), the `hived` program it starts, and an optional [panel mod](components/panel-mod.md).
 
 ## What each system needs
 hive needs `git`, `bash`, `curl`, `jq`, a current stable Rust (from [rustup](https://rustup.rs)) and a C compiler to build `hived`, and Claude Code (the `claude` program; the desktop app bundles it). Running hive's own tests also needs Python 3, as `python3` or `python`.
@@ -61,7 +61,7 @@ It loads in the next session opened on that folder (or after `/reload-plugins`);
 ## Per project
 Add `.hive/events.jsonl` to the project's `.gitignore`: it's a local log ([events](events.md)). A project that had a `.hive/board.md` before T24 gets it imported into hived once, then renamed `.hive/board.md.imported`; ignore both (`/.hive/board.md` and `/.hive/board.md.imported*`) and don't commit either.
 
-## hived (v1)
+## hived
 hive needs hived: the board lives only in its database, and every skill reads and changes it through the plugin's MCP server ([skills](components/skills.md#hive-needs-hived)). If a skill says `hive needs hived: the hive MCP server isn't connected`, install or rebuild hived as here and start a new session.
 
 The plugin starts `$HIVED` if set, else `hived` on PATH (`cargo install` puts it in `~/.cargo/bin`), else `hived/target/release/hived` in the clone. Details: [hived](components/hived.md#starting-it).

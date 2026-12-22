@@ -5,12 +5,17 @@
 | Skill | Input | Does | Output |
 |---|---|---|---|
 | `/hive:plan` | `project.spec` from `hive.toml` | Runs the planner agent: contract tasks first, then tasks that can run in parallel with no overlapping `files` | Tasks on hived's board (`add_task`, `edit_task`, `remove_task`) and its rules (`set_rules`) |
-| `/hive:build [T<n>]` | A task id; none claims the next ready task | Claims the task (hived checks dependencies and file overlap) on the task's own worktree branch, hands it to the implementer, ticks `done-when` items as they're met | Code on the task's branch; task → `review`, or `needs-you` while manual checks are unticked |
+| `/hive:build [T<n>]` | A task id; none claims the next ready task | Claims the task (hived checks dependencies, file overlap and serial files) on the task's own worktree branch, then hands it to the agent for the task's role (implementer by default), and ticks the `done-when` items it reports as met | Code on the task's branch; task → `review`, or `needs-you` while manual checks are unticked |
 | `/hive:review` | Current branch | Runs reviewer and tester agents on the diff against the main branch, sorts findings by severity | Findings list; fixes on request; task → `building` (blocking findings) or `needs-you` (merge) |
+| `/hive:merge [T<n>]` | A task id; none merges every task ready to merge | Merges reviewed branches into the main checkout one at a time, serial-file tasks first. Rebases each branch, re-runs the checks on main, marks the task `done`. It merges the tasks you approved; with `[workflow] needs_you` set to `failures` or `manual-checks`, clean reviews merge without approval too | Local merges; task → `done`. Never pushes |
+| `/hive:organise [start T<n>… \| report \| merge [T<n>]]` | none, or a form | Runs the project as its organiser session: starts one child session per ready task in its own worktree, applies children's reports, merges in order, archives merged children ([details](organiser.md)) | Child sessions; merges; the needs-you queue |
 | `/hive:roundup` | none | Builds the project summary from its docs, board, questions and git ([details](roundup.md)) | `ROUNDUP.md`; optionally a published page |
 | `/hive:ask <question>` | A question | Records something you're unsure about | A question in hived (`ask`) |
-| `/hive:handover [focus]` | Optional task id, milestone or area | Writes a brief for a new session from the docs, board, questions, git and this conversation ([details](handover.md)) | `docs/handovers/<focus>.md` |
+| `/hive:handover [T<n> or focus]` | A task id, or an optional focus: a milestone or area | With a task id, writes the child brief the organiser starts that task's session with. Otherwise writes a brief for a new session from the docs, board, questions, git and this conversation ([details](handover.md)) | `.hive/briefs/T<n>.md`, or `docs/handovers/<focus>.md` |
+| `/hive:retro [start]` | Optional start: a date or UTC time | Writes a short retro of a run from its events: time in each stage, gate attempts, findings, waiting on you, friction with hive | `.hive/retro-<date>.md`, plus proposed lessons. It doesn't write `lessons.md` |
 | `/hive:status` | none | Reads the board (`list_tasks`): what's ready, in progress, blocked, and what can start in parallel | Summary in chat |
+| `/hive:pause` | none | Turns this project's checks off: the stop gates skip `on_stop`, `/hive:build` won't start, `/hive:organise` starts no child. Works without hived | The pause switch (see [hooks](hooks.md#pause)) |
+| `/hive:resume` | none | Turns the checks back on for this project. Works without hived | The pause switch cleared |
 
 Source: `skills/<name>/SKILL.md`.
 
@@ -24,13 +29,9 @@ The board (tasks and the project's rules) lives only in [hived](hived.md)'s data
 **When they're missing**, the session reports the `hive` server failed, or that first call fails with `no hive project here` (`NoProject`) or `storage: …` (`Storage`), the command says in one line `hive needs hived: the hive MCP server isn't connected; see docs/install.md` (with the error's text, if there was one) and stops. Skills that don't touch the board (`/hive:pause`, `/hive:resume`) work without it.
 
 **Working with the board:**
-- Read tasks, stages, claims and ticks from `list_tasks`, and the board's rules from `get_rules` (`{intro, rules}`).
+- Read tasks, stages, claims and ticks from `list_tasks`, and the board's rules from `get_rules` (`{intro, rules}`). `next_ready` and `claim_task` follow the project's `[organiser] overlap` setting ([overlapping tasks](organiser.md#overlapping-tasks)).
 - Change task definitions with `add_task`, `edit_task` and `remove_task`, and the rules with `set_rules`. hived gives out task ids; callers never choose one. Stages move only through `claim_task`, `move_task` and `release_task`, ticks only through `tick`.
 - People change the board from the [dashboard](dashboard.md) (New task, Edit task, Rules) or by asking a session to. `hived export <project>` prints the board as [Markdown](../board-format.md) for reading or pasting; nothing writes it into the repo, and nobody edits a board file.
 - Don't run `scripts/event.sh` for `task.*`, `rules.changed`, `needs-you`, `question.open` or `question.answered`: the tools send those.
 - A tool error is the answer, not an obstacle: report its text (`T3 is already claimed by t3-x`, ``T4 is not ready: it is `planned`, waiting on T1``, `T5 touches the same files as T2 in progress`, ``can't move T3 from `planned` to `review` ``) and stop. Never work around one by picking another task or retrying.
 - If a tool fails mid-command with `storage: …`, stop and say what was done so far.
-
-## Later
-- `/hive:merge`: merge a reviewed branch, re-run the gates, mark the task done.
-- `/hive:retro`: draft a [lessons](../lessons.md) entry from the session.
