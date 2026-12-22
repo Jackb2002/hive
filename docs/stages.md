@@ -35,7 +35,7 @@ A task's [rating](components/organiser.md#how-hive-rates-a-task) sets how much c
 | Tests run while building | Only those for what changed | The agent's choice |
 | Review | `reviewer`, one pass, no `tester` | `reviewer` and `tester` |
 | Fixes | `medium` and above, unasked; `low` only listed in the report | You're asked which; `critical`, `high` or a failing tester test sends the task back |
-| After fixes | `reviewer` looks once, at the fixes only. `critical` or `high` still open: the task is high risk, full process | As for any review |
+| After fixes | `reviewer` looks once, at the fixes only. `critical` or `high` still open: the task is high risk, full process, and it can't go to merge until the board says `high` | As for any review |
 
 `/hive:review` reads the diff against the list itself before choosing. The stop gate is unchanged, and risk never skips it.
 
@@ -68,6 +68,7 @@ low = [t for t, in q('''
     select e.task from events e join tasks t on t.project = e.project and t.id = e.task
     where e.project = 'hive' and e.kind = 'task.claim'
       and case when t.risk = 'high' and t.risk_level is not null then t.risk_level else t.risk end = 'low'
+      and t.asks is null
     group by e.task
     having min(e.id) > (select min(id) from events where project = 'hive' and task = 'T42'
         and kind = 'task.stage' and json_extract(data, '$.to') = 'done')

@@ -25,12 +25,13 @@ Stands alone: the child reads its task and the board's rules from the brief and 
 
 ## Report
 The child's last message, in this order, so the organiser can apply it with `/hive:organise report`:
-1. `T<n>`, branch, head commit (`git rev-parse HEAD`), and the stage it's in (`review`, `needs-you`, `building`).
+1. `T<n>`, branch, head commit (`git rev-parse HEAD`), and the stage it's in (`review`, `needs-you`, `building`). If the review [raised the risk](../stages.md#two-processes), say so here, for the organiser to do before anything else: `Raise first: edit_task(T<n>, risk: "high", risk_reason: "<finding>")`, and, if the task waits in `review` for it, `then move_task(T<n>, "needs-you", "merge")`.
 2. Each done-when item, ticked or not, with how it was met (the test's name, the command, the file).
 3. Gate result: the last `on_stop` run, pass or fail, and its first failing line if it failed.
 4. Manual-check steps, written for a person: what to run, what to click, what they should see.
-5. Left open: anything not done, new work found, `low` findings left unfixed, and any raise asked for (`raise T<n> to high risk: <finding>`, which the organiser makes with `edit_task`).
+5. Left open: anything not done, and new work found.
 6. Friction with hive: what got in the way of the skills, hooks or hived, and the question it raises (or the id, if already asked).
+7. For the record, nobody is asked: findings left unfixed after a light review.
 
 ## Session handover
 Sources:
