@@ -119,7 +119,17 @@ fn uses_live_db_with(hive_db: Option<OsString>, home: Option<OsString>) -> bool 
     let Some(home) = home else { return false };
     let live = Path::new(&home).join(".hive").join("hive.db");
     let (db, live) = (resolve(Path::new(&hive_db)), resolve(&live));
-    db == live || same_file(&db, &live)
+    same_path(&db, &live) || same_file(&db, &live)
+}
+
+/// Whether two resolved paths are spelled the same. Windows ignores case, which matters here
+/// for a part that doesn't exist yet: an existing one comes out of [`resolve`] as on disk.
+fn same_path(a: &Path, b: &Path) -> bool {
+    if cfg!(windows) {
+        slashed(a).to_lowercase() == slashed(b).to_lowercase()
+    } else {
+        a == b
+    }
 }
 
 /// Whether two existing paths are the same file (a hard link, say).
@@ -132,9 +142,28 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-#[cfg(not(unix))]
-fn same_file(_: &Path, _: &Path) -> bool {
-    false
+#[cfg(windows)]
+fn same_file(a: &Path, b: &Path) -> bool {
+    matches!((file_id(a), file_id(b)), (Some(a), Some(b)) if a == b)
+}
+
+/// The volume and file number Windows gives an existing file, the same for every hard link to it.
+#[cfg(windows)]
+fn file_id(path: &Path) -> Option<[u32; 3]> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::{AsRawHandle, RawHandle};
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        // Fills a BY_HANDLE_FILE_INFORMATION, which is 13 32-bit words.
+        fn GetFileInformationByHandle(file: RawHandle, info: *mut [u32; 13]) -> i32;
+    }
+    // Asks for no access to the contents, so it opens a database another process is using.
+    let file = std::fs::OpenOptions::new().access_mode(0).open(path).ok()?;
+    let mut info = [0u32; 13];
+    // SAFETY: the handle is open for the whole call and `info` is the size the call writes.
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
+    // The volume's serial number, then the file's number on it.
+    (ok != 0).then(|| [info[7], info[11], info[12]])
 }
 
 /// `path` with symlinks resolved as far as it exists (the file itself may not yet), following

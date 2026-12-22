@@ -36,7 +36,7 @@ fn child_that_gets_killed() {
         return;
     };
     let dir = std::path::PathBuf::from(dir);
-    let hived = support::hived()
+    let mut hived = support::hived()
         .env("HIVE_DB", dir.join("hive.db"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -45,6 +45,9 @@ fn child_that_gets_killed() {
         .unwrap();
     println!("HIVED {}", hived.id());
     std::thread::sleep(Duration::from_secs(60));
+    // Only reached if nothing killed this run.
+    let _ = hived.kill();
+    let _ = hived.wait();
 }
 
 #[test]
