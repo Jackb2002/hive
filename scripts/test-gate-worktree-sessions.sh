@@ -36,4 +36,26 @@ env_dir="$r" stop w "$t"; passed "$t" >/dev/null && ok "and can pass" || bad "ga
 echo x > "$r/x"; env_dir="$r" stop o "$r"; check "so is its main checkout" "$rc/$(runs "$r")" 0/1
 check "nothing is written outside the repo" "$(ls -d "$work/hive-hooks" "$work/worktrees/hive-hooks" 2>/dev/null)" ""
 
+# An ignored events file in the worktree itself (a terminal session, with hived away).
+mkdir -p "$a/.hive"; echo '{}' > "$a/.hive/events.jsonl"; echo y > "$a/y"
+n="$(runs "$a")"; stop newer "$a"; stop newer "$a"
+passed "$a" >/dev/null && ok "a pass is recorded beside an ignored events file" || bad "no pass recorded beside an ignored events file"
+g -C "$a" add -A; g -C "$a" commit -qm y; stop newer "$a"
+check "and its commit isn't checked again" "$rc/$(($(runs "$a") - n))" 0/2
+
+# Somebody else's failing commits: trying something and undoing it doesn't make them yours.
+touch "$b/broken"; g -C "$b" add -A; g -C "$b" commit -qm "failing work"
+c="$main/.claude/worktrees/t3-c"; g worktree add -q "$c" -b claude/t3-c claude/t2-b
+start child-c "$c"; echo z > "$c/z"; stop child-c "$c"; check "an edit on top of failing commits is checked" "$rc" 2
+rm -f "$c/z"; stop child-c "$c"; check "undone, the session is let go" "$rc" 0
+
+# Two projects in one repo each keep their own failure.
+r="$work/mono"; mkdir -p "$r/app" "$r/lib"; printf 'ran\n.hive/\n' > "$r/.gitignore"
+for p in app lib; do printf '[project]\nname = "%s"\n[checks]\non_stop = "echo x >> ran; false"\n' $p > "$r/$p/hive.toml"; done
+g init -q -b main "$r"; g -C "$r" add -A; g -C "$r" commit -qm init; g -C "$r" worktree add -q "$work/mono-wt" -b work
+w="$work/mono-wt"; echo x > "$w/app/x"; g -C "$w" add -A; g -C "$w" commit -qm x
+env_dir="$r/app" stop m1 "$w/app"; env_dir="$r/lib" stop m2 "$w/lib"
+env_dir="$r/app" start m3 "$w/app"; env_dir="$r/app" stop m3 "$w/app"
+check "one project's failure doesn't replace the other's" "$rc" 2
+
 exit $fail
