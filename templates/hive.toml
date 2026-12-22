@@ -11,3 +11,7 @@ serial_files = ""   # e.g. "Cargo.toml, Cargo.lock"
 on_edit = ""
 on_stop = ""
 max_stop_retries = 3
+
+# [organiser]
+# max_children = 2       # task sessions at once
+# overlap = "refuse"     # "rebase": tasks sharing files may run at once and are rebased at merge
