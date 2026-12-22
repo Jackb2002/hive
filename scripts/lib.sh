@@ -18,14 +18,18 @@ hive_get() {
   printf '%s\n' "$v"
 }
 
+# hive_git <args>: git in the project folder. It changes into the folder rather than passing
+# `git -C <folder>`: Git Bash on Windows doesn't convert a /c/... argument that holds a quote, so
+# git.exe can't find such a folder.
+hive_git() ( cd "$PROJECT_DIR" >/dev/null 2>&1 && git "$@" )
+
 # hive_paused_file: path of the pause marker, `hive-paused` in the git common dir (the main
 # checkout's .git, so every worktree of the project sees the same state). Empty outside git.
 # GIT_DIR and friends from the caller's environment are ignored: the marker is this project's.
 # A relative answer (`.git`) is relative to $PROJECT_DIR.
 hive_paused_file() {
   local d
-  d="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR \
-    git -C "$PROJECT_DIR" rev-parse --git-common-dir 2>/dev/null)" || return 0
+  d="$(unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR; hive_git rev-parse --git-common-dir 2>/dev/null)" || return 0
   [ -n "$d" ] || return 0
   case "$d" in /* | [A-Za-z]:[/\\]*) ;; *) d="$PROJECT_DIR/$d" ;; esac
   printf '%s\n' "$d/hive-paused"

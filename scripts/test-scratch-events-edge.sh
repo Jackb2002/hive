@@ -4,10 +4,16 @@
 # recording listener, and any HIVE_PORT value used is a dummy, closed, or invalid port.
 # Non-scratch project dirs are created under $HOME (removed on exit); scratch ones under mktemp.
 here="$(cd "$(dirname "$0")" && pwd)"
+source "$here/testlib.sh"; need_python
 unset KEEP_HIVE GATE_RC   # per-check switches for hook_check; never inherited
-pass=0; fail=0
+pass=0; fail=0; skipped=0
 ok()  { pass=$((pass+1)); echo "PASS: $1"; }
 bad() { fail=$((fail+1)); echo "FAIL: $1"; }
+skip() { skipped=$((skipped+1)); echo "SKIP: $1"; }
+RO=""; can_readonly && RO=1
+LINKS=""; can_symlink && LINKS=1
+NO_RO="(chmod doesn't stop writes here: Windows, or running as root)"
+NO_LINKS="(this system can't make symlinks)"
 
 work="$(mktemp -d)"
 home_root="$(mktemp -d "$HOME/hive-t4-edge.XXXXXX")"
@@ -53,7 +59,7 @@ PY
 start_listener() {
   local pf="$work/$1.port"
   LLOG="$work/$1.log"; : > "$LLOG"; rm -f "$pf"
-  python3 "$work/listener.py" "$pf" "$LLOG" "$2" & pids+=($!)
+  "$PY" "$work/listener.py" "$pf" "$LLOG" "$2" & pids+=($!)
   local i; for i in $(seq 100); do [ -s "$pf" ] && break; sleep 0.05; done
   LPORT="$(cat "$pf" 2>/dev/null)"
 }
@@ -62,7 +68,7 @@ start_listener silent silent; SILENT="$LPORT"
 [ -n "$DUMMY" ] && [ "$DUMMY" != 7473 ] && [ -n "$SILENT" ] && [ "$SILENT" != 7473 ] \
   || { echo "FAIL: dummy listeners did not start"; exit 1; }
 # A port with nothing listening (connection refused).
-CLOSED="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+CLOSED="$("$PY" -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
 
 # ---- helpers ---------------------------------------------------------------
 count_posts() { local n; n="$(grep -c 'POST /events' "$1" 2>/dev/null)"; echo "${n:-0}"; }
@@ -91,7 +97,7 @@ hook_check() {
   [ "$rc" = "${GATE_RC:-0}" ] || probs="$probs exit=$rc"
   [ "$gotpost" = "$wantpost" ] || probs="$probs post=$gotpost(want $wantpost)"
   [ "$gotfile" = "$wantfile" ] || probs="$probs file=$gotfile(want $wantfile)"
-  if [ "$gotfile" = yes ] && ! jq -c . "$f" >/dev/null 2>&1; then probs="$probs bad-json-in-file"; fi
+  if [ "$gotfile" = yes ] && ! jq -c . < "$f" >/dev/null 2>&1; then probs="$probs bad-json-in-file"; fi
   if [ -z "$probs" ]; then ok "$label"; else bad "$label:$probs"; fi
 }
 
@@ -116,9 +122,11 @@ START='{"hook_event_name":"SessionStart","session_id":"s1","source":"startup"}'
 mkdir -p "$work/td/sub" "$home_root/tdir/p" "$home_root/real-tmp/p" "$home_root/a/b" \
          "$work/x" "$work/sp ace/it's \$HOME;x" "$home_root/g[1]*?" "$home_root/scratchpad" \
          "$home_root/my-scratchpad/p" "$home_root/scratchpads/p" "$home_root/scratchpad-x/p"
-ln -s "$home_root/real-tmp" "$home_root/tlink"
-ln -s "$work/td/sub" "$home_root/link-to-scratch"
-ln -s "$home_root/a/b" "$work/link-to-home"
+if [ -n "$LINKS" ]; then
+  ln -s "$home_root/real-tmp" "$home_root/tlink"
+  ln -s "$work/td/sub" "$home_root/link-to-scratch"
+  ln -s "$home_root/a/b" "$work/link-to-home"
+fi
 
 check_scratch scratch "$work/td/" "$work/td/sub" "A1 TMPDIR with trailing slash, dir under it"
 check_scratch scratch "$home_root/tdir" "$home_root/tdir/p" "A2 TMPDIR (custom, no trailing slash)"
@@ -127,9 +135,11 @@ check_scratch real - "$home_root/tdir/p" "A4 TMPDIR unset, custom tmp dir is not
 check_scratch real "/" "$home_root/tdir/p" "A5 TMPDIR=/ does not make everything scratch"
 check_scratch scratch "$home_root" "$home_root/tdir/p" "A6 TMPDIR pointing at a real folder makes it scratch (observed, see report)"
 check_scratch real "$home_root/nope" "$home_root/tdir/p" "A7 TMPDIR nonexistent, dir not under temp is real"
+if [ -n "$LINKS" ]; then
 check_scratch scratch "$home_root/tlink/" "$home_root/real-tmp/p" "A8 TMPDIR is a symlink, dir is its target"
 check_scratch scratch - "$home_root/link-to-scratch" "A9 symlink under home resolving into temp is scratch"
 check_scratch real - "$work/link-to-home" "A10 symlink under temp resolving to home is real (physical path)"
+else skip "A8-A10 scratch detection through symlinks $NO_LINKS"; fi
 check_scratch scratch - "$work/sp ace/it's \$HOME;x" "A11 spaces, quote, dollar, semicolon in scratch path"
 check_scratch real - "$home_root/g[1]*?" "A12 glob characters in a real path are literal"
 check_scratch scratch - "$home_root/scratchpad" "A13 a dir named exactly scratchpad is scratch"
@@ -190,7 +200,7 @@ hook_check "C6 scratch, no hive.toml: nothing written, no POST" "$NOTOML" no no 
 NONAME="$work/proj-noname"; mkdir -p "$NONAME"; printf '[other]\nname = "x"\n' > "$NONAME/hive.toml"
 hook_check "C7 scratch, hive.toml without [project] name: nothing written" "$NONAME" no no "$NONAME" lifecycle.sh "$START" CLAUDE_PROJECT_DIR="$NONAME"
 
-BIG="$(python3 -c 'print("x" * 1048576)')"
+BIG="$("$PY" -c 'print("x" * 1048576)')"
 BIGSTART='{"hook_event_name":"SessionStart","session_id":"'"$BIG"'","source":"startup"}'
 hook_check "C8 scratch, 1 MB session_id: event in file, valid JSON" "$S" no yes "$S" lifecycle.sh "$BIGSTART" CLAUDE_PROJECT_DIR="$S"
 # Non-scratch: either the POST arrives or the event lands in the file; it must not be lost.
@@ -209,21 +219,27 @@ D1="$(mk_proj "$work" proj-d1)"; printf 'keep\n' > "$D1/.hive"
 KEEP_HIVE=1 hook_check "D1 scratch, .hive is a regular file: exit 0, file untouched" "$D1" no no "$D1" lifecycle.sh "$START" CLAUDE_PROJECT_DIR="$D1"
 [ "$(cat "$D1/.hive" 2>/dev/null)" = keep ] && ok "D1b .hive file content unchanged" || bad "D1b .hive file was modified"
 
+if [ -n "$RO" ]; then
 D2="$(mk_proj "$work" proj-d2)"; mkdir "$D2/.hive"; chmod 555 "$D2/.hive"
 KEEP_HIVE=1 hook_check "D2 scratch, .hive read-only: exit 0, nothing written" "$D2" no no "$D2" lifecycle.sh "$START" CLAUDE_PROJECT_DIR="$D2"
 chmod 755 "$D2/.hive"
+else skip "D2 read-only .hive $NO_RO"; fi
 
 D3="$(mk_proj "$work" proj-d3)"; mkdir -p "$D3/.hive/events.jsonl"
 KEEP_HIVE=1 hook_check "D3 scratch, events.jsonl is a directory: exit 0" "$D3" no no "$D3" lifecycle.sh "$START" CLAUDE_PROJECT_DIR="$D3"
 
 # /dev/full exists only on Linux; on macOS the link dangles and this checks a failed open instead.
 # test-hooks-hostile.sh (H7, H8, G4) covers a real full disk on any system.
+if [ -n "$LINKS" ]; then
 D4="$(mk_proj "$work" proj-d4)"; mkdir -p "$D4/.hive"; ln -s /dev/full "$D4/.hive/events.jsonl"
 KEEP_HIVE=1 hook_check "D4 scratch, events.jsonl -> /dev/full (ENOSPC): exit 0" "$D4" no no "$D4" lifecycle.sh "$START" CLAUDE_PROJECT_DIR="$D4"
+else skip "D4 events.jsonl -> /dev/full $NO_LINKS"; fi
 
+if [ -n "$RO" ]; then
 D5="$(mk_proj "$work" proj-d5)"; chmod 555 "$D5"
 hook_check "D5 scratch, project dir read-only: exit 0, no .hive created" "$D5" no no "$D5" lifecycle.sh "$START" CLAUDE_PROJECT_DIR="$D5"
 chmod 755 "$D5"
+else skip "D5 read-only project dir $NO_RO"; fi
 
 # ==== E. concurrency =========================================================
 E="$(mk_proj "$work" proj-e)"; rm -rf "$E/.hive"
@@ -290,5 +306,5 @@ PE0="$(count_posts "$DUMMY_LOG")"
 [ "$(count_posts "$DUMMY_LOG")" = "$PE0" ] && ok "G1 post-edit.sh sends no events" || bad "G1 post-edit.sh posted an event"
 
 echo "---"
-echo "passed: $pass  failed: $fail"
+echo "passed: $pass  failed: $fail  skipped: $skipped"
 [ "$fail" = 0 ]

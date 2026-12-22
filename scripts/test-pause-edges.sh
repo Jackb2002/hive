@@ -4,9 +4,11 @@
 # call), so nothing is POSTed to hived and nothing touches ~/.hive or port 7473.
 # Each check prints PASS or FAIL. A FAIL is a finding. Run: bash scripts/test-pause-edges.sh
 here="$(cd "$(dirname "$0")" && pwd)"
-pass=0; fail=0
+source "$here/testlib.sh"
+pass=0; fail=0; skipped=0
 ok()  { echo "PASS: $1"; pass=$((pass + 1)); }
 bad() { echo "FAIL: $1"; fail=$((fail + 1)); }
+skip() { echo "SKIP: $1"; skipped=$((skipped + 1)); }
 check() { if eval "$2"; then ok "$1"; else bad "$1 [$2]"; fi; }
 
 work="$(mktemp -d)"
@@ -28,7 +30,8 @@ newproj() {
   local d="$1"
   mkdir -p "$d/.hive"
   printf '[project]\nname = "edge"\n\n[checks]\non_stop = "touch ran-on-stop; exit 1"\nmax_stop_retries = 3\n' > "$d/hive.toml"
-  [ "${2:-}" = nogit ] || git -C "$d" init -q
+  # git from inside the folder: Git Bash doesn't convert an argument holding a quote for git.exe.
+  [ "${2:-}" = nogit ] || (cd "$d" && git init -q)
   echo dirty > "$d/file.txt"
 }
 # count_kind <project dir> <kind>: how many events of that kind went to the events file.
@@ -55,11 +58,13 @@ p="$work/empty"; newproj "$p"
 gate "$p" "$stop"
 check "an empty (0-byte) marker reads as paused (rc 0)" '[ "$rc" = 0 ] && [[ "$err" == *"hive gate: paused"* ]]'
 
+if can_unreadable; then
 p="$work/unreadable"; newproj "$p"
 printf '{"since":"2026-12-21T10:00:00Z","by":"skill"}\n' > "$p/.git/hive-paused"; chmod 000 "$p/.git/hive-paused"
 gate "$p" "$stop"
 check "an unreadable marker (mode 000) still reads as paused (rc 0)" '[ "$rc" = 0 ] && [[ "$err" == *"hive gate: paused"* ]]'
 chmod 600 "$p/.git/hive-paused"
+else skip "an unreadable marker (mode 000): chmod doesn't stop reads here (Windows, or running as root)"; fi
 
 p="$work/bigmarker"; newproj "$p"
 head -c 5000000 /dev/zero | tr '\0' 'x' > "$p/.git/hive-paused"
@@ -104,7 +109,7 @@ pausecmd "$p" resume
 p="$work/longby"; newproj "$p"
 long="$(head -c 10000 /dev/zero | tr '\0' 'b')"
 pausecmd "$p" pause "$long"
-check "a 10000-byte 'by' is cut to 40 bytes in the marker" '[ "$(jq -r .by "$p/.git/hive-paused" | wc -c)" -le 41 ]'
+check "a 10000-byte 'by' is cut to 40 bytes in the marker" '[ "$(jq -j .by "$p/.git/hive-paused" | wc -c)" -le 40 ]'
 pausecmd "$p" resume
 
 # ---- 4. Project roots that are odd or not git ----
@@ -171,18 +176,31 @@ check "paused gate never ran on_stop" '[ ! -e "$p/ran-on-stop" ]'
 pausecmd "$p" resume
 
 # ---- 7. Gate without jq: the pause check doesn't need it ----
-nojq="$work/nojq"; mkdir -p "$nojq"
-for d in /bin /usr/bin; do
-  for f in "$d"/*; do
-    n="$(basename "$f")"; [ "$n" = jq ] && continue
-    [ -e "$nojq/$n" ] || ln -s "$f" "$nojq/$n" 2>/dev/null
-  done
+# A PATH with no jq on it: first the folders that hold none; where jq shares a folder with the
+# tools the gate needs (/usr/bin), a folder of links to everything but jq.
+usable() { env -i PATH="$1" HOME="$HOME" "$BASH" -c '! command -v jq && command -v git && command -v dirname && command -v cat && command -v env' >/dev/null 2>&1; }
+nojq=""; IFS=: read -r -a path_dirs <<< "$PATH"
+for d in "${path_dirs[@]}"; do
+  [ -n "$d" ] && [ ! -e "$d/jq" ] && [ ! -e "$d/jq.exe" ] && nojq="${nojq:+$nojq:}$d"
 done
-p="$work/nojqproj"; newproj "$p"
-pausecmd "$p" pause
-err="$(printf '%s' "$stop" | env -i PATH="$nojq" HOME="$HOME" TMPDIR="$work/tmp" HIVE_DEFAULT_PORT="" CLAUDE_PROJECT_DIR="$p" "$nojq/bash" "$here/gate.sh" 2>&1 >/dev/null)"; rc=$?
-check "without jq, a paused Stop still exits 0 and says why" '[ "$rc" = 0 ] && [[ "$err" == *"hive gate: paused"* ]]'
-check "without jq, the paused Stop does not run on_stop" '[ ! -e "$p/ran-on-stop" ]'
+if ! usable "$nojq" && can_symlink; then
+  nojq="$work/nojq"; mkdir -p "$nojq"
+  for d in "${path_dirs[@]}" /usr/bin /bin; do
+    for f in "$d"/*; do
+      n="$(basename "$f")"; [ "$n" = jq ] && continue
+      [ -e "$nojq/$n" ] || ln -s "$f" "$nojq/$n" 2>/dev/null
+    done
+  done
+fi
+if usable "$nojq"; then
+  p="$work/nojqproj"; newproj "$p"
+  pausecmd "$p" pause
+  err="$(printf '%s' "$stop" | env -i PATH="$nojq" HOME="$HOME" TMPDIR="$work/tmp" HIVE_DEFAULT_PORT="" CLAUDE_PROJECT_DIR="$p" "$BASH" "$here/gate.sh" 2>&1 >/dev/null)"; rc=$?
+  check "without jq, a paused Stop still exits 0 and says why" '[ "$rc" = 0 ] && [[ "$err" == *"hive gate: paused"* ]]'
+  check "without jq, the paused Stop does not run on_stop" '[ ! -e "$p/ran-on-stop" ]'
+else
+  skip "the paused gate without jq: can't build a PATH with git and the shell tools but no jq"
+fi
 
 # ---- 8. Concurrency: parallel pause and resume ----
 p="$work/race"; newproj "$p"
@@ -205,19 +223,23 @@ check "12 parallel resumes of one paused project send exactly one project.resume
   '[ "$(( $(count_kind "$p" project.resumed) - before ))" = 1 ]'
 
 # ---- 9. Write errors and odd marker paths ----
+if can_readonly; then
 p="$work/ro"; newproj "$p"
 chmod 500 "$p/.git"
 pausecmd "$p" pause
 check "pause into a read-only git dir exits non-zero" '[ "$prc" != 0 ]'
 check "a failed pause sends no project.paused event" '[ "$(count_kind "$p" project.paused)" = 0 ]'
 chmod 755 "$p/.git"
+else skip "pause into a read-only git dir: chmod doesn't stop writes here (Windows, or running as root)"; fi
 
+if can_symlink; then
 p="$work/symlink"; newproj "$p"
 target="$work/outside-target"
 ln -s "$target" "$p/.git/hive-paused"
 pausecmd "$p" pause
 check "a dangling symlink marker does not make the pause write outside the git dir" '[ ! -e "$target" ]'
 rm -f "$p/.git/hive-paused"
+else skip "a dangling symlink marker: this system can't make symlinks"; fi
 
 p="$work/gitdirenv"; newproj "$p"
 other="$work/otherrepo"; newproj "$other"
@@ -225,5 +247,5 @@ out="$(env -i PATH="$PATH" HOME="$HOME" TMPDIR="$work/tmp" HIVE_DEFAULT_PORT="" 
 check "with GIT_DIR set in the environment the marker stays in the project's own git dir" \
   '[ -f "$p/.git/hive-paused" ]'
 
-echo "---- $pass passed, $fail failed"
+echo "---- $pass passed, $fail failed, $skipped skipped"
 [ "$fail" = 0 ]

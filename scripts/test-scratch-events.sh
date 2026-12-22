@@ -2,6 +2,7 @@
 # Test: hooks keep scratch projects out of the live hived. Never touches port 7473: the default
 # port is redirected to a dummy listener with HIVE_DEFAULT_PORT.
 here="$(cd "$(dirname "$0")" && pwd)"
+source "$here/testlib.sh"; need_python
 fail=0
 ok()  { echo "PASS: $1"; }
 bad() { echo "FAIL: $1"; fail=1; }
@@ -27,7 +28,7 @@ check real "/Users/someone/scratchpads/x" "scratchpads (not scratchpad) is not s
 
 # --- listener: python server that records each request line to a file, answers 200
 start_listener() { # <port-file> <log-file>
-  python3 - "$1" "$2" <<'PY' &
+  "$PY" - "$1" "$2" <<'PY' &
 import sys, http.server
 pf, log = sys.argv[1], sys.argv[2]
 class H(http.server.BaseHTTPRequestHandler):

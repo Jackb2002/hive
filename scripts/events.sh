@@ -37,6 +37,11 @@ hive_is_scratch() {
   for t in "$tmp" /tmp /private/tmp /var/folders /private/var/folders /var/tmp /private/var/tmp; do
     [ -n "$t" ] && [ "$t" != / ] || continue
     [[ "$dir" == "${t%/}/"* ]] && return 0
+    # Git Bash on Windows spells one folder both /tmp and /c/.../Temp: compare the Windows form,
+    # ignoring case.
+    if command -v cygpath >/dev/null 2>&1; then
+      ( shopt -s nocasematch; w="$(cygpath -m -l "$t")"; [[ "$(cygpath -m -l "$dir")/" == "${w%/}/"* ]] ) && return 0
+    fi
   done
   return 1
 }
@@ -78,9 +83,10 @@ hive_event() {
     command -v jq >/dev/null || exit 0
     project="$(hive_project_name)"
     [ -n "$project" ] || exit 0
-    session="$(printf '%s' "${input:-}" | jq -r '.session_id // empty | strings' 2>/dev/null)"
-    session="${session:0:200}"   # a huge session_id must not overflow jq's argument limit
-    branch="$(git -C "$PROJECT_DIR" symbolic-ref --quiet --short HEAD 2>/dev/null)"
+    # Cut to 200 characters here, so a huge session_id can't overflow jq's argument limit below.
+    # jq does the cut: bash counts bytes without a UTF-8 locale, and UTF-16 units on Windows.
+    session="$(printf '%s' "${input:-}" | jq -r '.session_id // empty | strings | .[0:200]' 2>/dev/null)"
+    branch="$(hive_git symbolic-ref --quiet --short HEAD 2>/dev/null)"
     task="${5:-}"
     line="$(jq -cn \
       --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg project "$project" --arg kind "$1" --arg task "$task" \
