@@ -138,6 +138,9 @@ pub struct Conveyor {
     /// The task and question ids of the needs-you items the organiser has first. An item is one
     /// of them when its question id (else its task id) is here. Empty unless `on`.
     pub with_organiser: Vec<String>,
+    /// `[organiser] autonomy` (T37); `None` unless `on`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autonomy: Option<crate::model::Autonomy>,
 }
 
 /// Why a write route failed, and so its status: `404` unknown project, task or question,
@@ -265,7 +268,7 @@ pub trait Store: Send + Sync + 'static {
         Ok(Default::default())
     }
 
-    /// The risk levels of a project's tasks that have one.
+    /// The ratings of a project's tasks that have a level.
     fn risks(&self, _project: &str) -> anyhow::Result<crate::tools::Risks> {
         Ok(Default::default())
     }
@@ -394,16 +397,17 @@ pub trait Store: Send + Sync + 'static {
         Err(read_only())
     }
 
-    /// [`act_edit_task`](Self::act_edit_task) that can also change the risk level.
+    /// [`act_edit_task`](Self::act_edit_task) that can also change the risk level and reason.
     fn act_edit_task_risk(
         &self,
         project: &str,
         input: EditTaskInput,
         risk: Option<Option<crate::model::Risk>>,
+        reason: Option<String>,
     ) -> Result<TaskView, ActionError> {
-        match risk {
-            None => self.act_edit_task(project, input),
-            Some(_) => Err(read_only()),
+        match (risk, reason) {
+            (None, None) => self.act_edit_task(project, input),
+            _ => Err(read_only()),
         }
     }
 
@@ -1024,8 +1028,10 @@ async fn project_with_gates(State(app): State<AppState>, Path(p): Path<String>) 
             if let Some(o) = overlaps.get(&id) {
                 t["overlaps"] = json!(o);
             }
-            if let Some(r) = risks.get(&id) {
-                t["risk"] = json!(r);
+            if let (Some(r), Some(t)) = (risks.get(&id), t.as_object_mut())
+                && let Value::Object(rating) = json!(r)
+            {
+                t.extend(rating);
             }
         }
     }
@@ -1228,9 +1234,12 @@ pub struct EditBody {
     /// `null` clears the role.
     #[serde(default, deserialize_with = "crate::tools::double_option")]
     pub role: Option<Option<crate::model::Role>>,
-    /// `null` clears the risk level.
+    /// `null` clears the risk level: hive rates it again.
     #[serde(default, deserialize_with = "crate::tools::double_option")]
     pub risk: Option<Option<crate::model::Risk>>,
+    /// Why that level; goes with `risk`.
+    #[serde(default)]
+    pub risk_reason: Option<String>,
 }
 
 /// `GET /api/projects/{p}/rules`: the board's intro and rules.
@@ -1296,13 +1305,13 @@ pub async fn edit_task(
         role: b.role,
     };
     act(&store, move |s| {
-        let view = s.act_edit_task_risk(&p, input, b.risk)?;
+        let view = s.act_edit_task_risk(&p, input, b.risk, b.risk_reason)?;
         with_risk(s, &p, view)
     })
     .await
 }
 
-/// A task as the task routes answer it: with its `risk` when it has one.
+/// A task as the task routes answer it: with its rating when it has a level.
 fn with_risk(s: &dyn Store, project: &str, view: TaskView) -> Result<Listed, ActionError> {
     Ok(Listed::new(view, &mut Default::default()).with_risk(&s.risks(project)?))
 }

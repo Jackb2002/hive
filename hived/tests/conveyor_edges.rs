@@ -216,7 +216,10 @@ impl Project {
     }
 
     fn risk(&self, id: &str) -> Option<Risk> {
-        HiveTools::risks(&*self.org).unwrap().get(id).copied()
+        HiveTools::risks(&*self.org)
+            .unwrap()
+            .get(id)
+            .and_then(|r| r.risk)
     }
 
     fn events(&self, kind: EventKind) -> Vec<Event> {
@@ -272,7 +275,9 @@ fn person_risk(p: &Project, id: &str, risk: Option<Risk>) {
         id: id.into(),
         ..Default::default()
     };
-    p.org.act_edit_task_risk("kiln", input, Some(risk)).unwrap();
+    p.org
+        .act_edit_task_risk("kiln", input, Some(risk), None)
+        .unwrap();
 }
 
 fn input(action: DecideAction, task: Option<&str>) -> DecideInput {
@@ -283,6 +288,8 @@ fn input(action: DecideAction, task: Option<&str>) -> DecideInput {
         question: None,
         item: None,
         text: None,
+        risk: None,
+        asks: None,
     }
 }
 
@@ -1024,7 +1031,7 @@ fn a_send_back_of_a_tick_unticks_the_item_once_the_task_is_blocked_and_then_refu
         "a blocked task's tick is undone"
     );
     let e = why(tick(&p.org, &id, 2));
-    assert!(e.contains("high risk"), "{e}");
+    assert!(e.contains("always asks"), "{e}");
 }
 
 #[test]
@@ -1036,7 +1043,7 @@ fn a_sent_back_merge_is_high_and_a_later_merge_is_refused() {
     let d = merge(&p.org, &id).unwrap();
     p.send_back(&d).unwrap();
     assert_eq!(p.risk(&id), Some(Risk::High));
-    assert!(why(merge(&p.org, &id)).contains("high risk"));
+    assert!(why(merge(&p.org, &id)).contains("always asks"));
     assert!(!p.with_organiser().contains(&id));
 }
 
@@ -1143,7 +1150,10 @@ fn two_projects_keep_risk_decisions_and_pauses_apart() {
     p.send_back(&d).unwrap();
     assert_eq!(p.risk(&a), Some(Risk::High));
     assert_eq!(
-        HiveTools::risks(&other).unwrap().get(&b).copied(),
+        HiveTools::risks(&other)
+            .unwrap()
+            .get(&b)
+            .and_then(|r| r.risk),
         Some(Risk::Low)
     );
 }
@@ -1672,7 +1682,7 @@ fn migration_0009_on_a_file_at_schema_8_keeps_rows_indexes_tables_and_the_counte
     let v: i64 = c
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(v, 9);
+    assert_eq!(v as usize, db::MIGRATIONS.len());
     let risk: Option<String> = c
         .query_row("SELECT risk FROM tasks WHERE id = 'T1'", [], |r| r.get(0))
         .unwrap();
@@ -1712,7 +1722,7 @@ fn migration_0009_runs_once_and_decisions_survive_a_reopen() {
     let v: i64 = c
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(v, 9);
+    assert_eq!(v as usize, db::MIGRATIONS.len());
 }
 
 #[test]
@@ -1850,7 +1860,7 @@ fn a_question_on_no_task_from_a_high_risk_tasks_child_is_the_persons() {
     let (high, low) = (p.add(Some(Risk::High)), p.low());
     let theirs = ask(&p.claim(&high), None);
     let mine = ask(&p.claim(&low), None);
-    assert!(why(answer(&p.org, &theirs, "x")).contains("isn't low risk"));
+    assert!(why(answer(&p.org, &theirs, "x")).contains("is the person's"));
     assert_eq!(p.with_organiser(), std::slice::from_ref(&mine));
     answer(&p.org, &mine, "x").unwrap();
 }
@@ -1883,7 +1893,7 @@ fn what_a_child_that_never_claimed_asks_or_ticks_is_not_the_organisers_to_rest_o
     let p = project("unclaimed-child", ON);
     let child = p.session("s-new-id").with_worktree(true);
     let q = ask(&child, None);
-    assert!(why(answer(&p.org, &q, "x")).contains("isn't low risk"));
+    assert!(why(answer(&p.org, &q, "x")).contains("is the person's"));
     assert!(p.with_organiser().is_empty());
 
     let id = p.low();

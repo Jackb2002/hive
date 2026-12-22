@@ -14,7 +14,7 @@ use rusqlite::TransactionBehavior;
 use serde_json::json;
 
 /// The event kinds that are actions to deliver when `you` made them.
-const ACTIONS: [EventKind; 7] = [
+const ACTIONS: [EventKind; 8] = [
     EventKind::StartRequested,
     EventKind::MergeApproved,
     EventKind::TaskStage,
@@ -22,6 +22,8 @@ const ACTIONS: [EventKind; 7] = [
     EventKind::QuestionAnswered,
     EventKind::TaskRelease,
     EventKind::DecisionReturned,
+    // Under conveyor mode only: an idea the person added, for the organiser to work out.
+    EventKind::TaskAdded,
 ];
 
 /// The key `POST /events` and the events-file import set in `data` on events that claim to be
@@ -308,6 +310,35 @@ fn resolve(
                 ),
             )
         }
+        (EventKind::TaskAdded, _) => {
+            // Only while there is something to work out: still waiting, nobody's, and not
+            // rated by hive. Conveyor being on is checked by `resolve_all`.
+            let Some(v) = view else { return Ok(None) };
+            let waiting = matches!(v.task.stage, Stage::Backlog | Stage::Spec | Stage::Planned);
+            if !waiting || v.claim.is_some() || !unrated(conn, project, &t)? {
+                return Ok(None);
+            }
+            // The title is untrusted text: one line, and it can't close the quotes.
+            let title: String = v
+                .task
+                .title
+                .chars()
+                .map(|c| match c {
+                    '“' | '”' => '\'',
+                    c if c.is_control() || BREAKS.contains(&c) => ' ',
+                    c => c,
+                })
+                .collect();
+            (
+                organiser.clone(),
+                format!(
+                    "The person added {t} on the hive dashboard: {}. Work out what it still needs \
+                     (spec, files, done-when, role) and its risk, then carry on as conveyor says: \
+                     /hive:organise.",
+                    quoted(&title)
+                ),
+            )
+        }
         (EventKind::StartRequested, _) => {
             // Only while it is the open request: a claim, release or stage change since (or a
             // newer ask) answers it.
@@ -365,6 +396,28 @@ fn resolve(
         since: e.ts.clone(),
         gone,
     }))
+}
+
+/// Whether hive has yet to rate the task: no level, or the one the person set.
+fn unrated(conn: &Connection, project: &str, task: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM tasks WHERE project = ?1 AND id = ?2
+           AND (risk IS NULL OR risk_person IS NOT NULL))",
+        [project, task],
+        |r| r.get(0),
+    )
+}
+
+/// Whether the project's conveyor mode is on: its `hive.toml` read straight, no git.
+pub(super) fn conveyor_on(conn: &Connection, project: &str) -> rusqlite::Result<bool> {
+    let root: Option<String> = conn
+        .query_row(
+            "SELECT root FROM projects WHERE name = ?1",
+            [project],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(root.is_some_and(|r| super::conveyor::conveyor_setting(&r).is_some()))
 }
 
 /// The data of the verified decision with event id `event`.
@@ -460,11 +513,29 @@ fn sent_back(
         ),
         // Never sent back.
         DecideAction::Pass => ("to pass it on".to_string(), String::new()),
+        DecideAction::Rate => {
+            let level = was
+                .and_then(|d| d.risk)
+                .map(|r| format!(" {r} risk"))
+                .unwrap_or_default();
+            let asks = was
+                .and_then(|d| d.asks)
+                .map(|a| format!(", always asking: {}", a.words()))
+                .unwrap_or_default();
+            (
+                format!("to rate {t}{level}{asks}"),
+                "Don't rate it again, and stop anything started because of that level and ask the \
+                 person."
+                    .to_string(),
+            )
+        }
     };
     let risk = e
         .task
         .as_deref()
-        .map(|t| format!(" {t} is high risk now."))
+        .map(|t| {
+            format!(" {t} asks the person about everything from now on, until they set its risk.")
+        })
         .unwrap_or_default();
     Ok(format!(
         "The person sent back your decision {what}{why} on the hive dashboard{note}. {then}{risk}"
@@ -503,8 +574,13 @@ fn candidates(conn: &Connection, project: &str, only: Option<i64>) -> rusqlite::
 fn resolve_all(
     conn: &Connection,
     project: &str,
-    events: Vec<Event>,
+    mut events: Vec<Event>,
 ) -> rusqlite::Result<Vec<Delivery>> {
+    // Read only when an added task is waiting: with conveyor off it is never an action.
+    let added = |e: &Event| e.kind == EventKind::TaskAdded;
+    if events.iter().any(added) && !conveyor_on(conn, project)? {
+        events.retain(|e| !added(e));
+    }
     if events.is_empty() {
         return Ok(vec![]);
     }

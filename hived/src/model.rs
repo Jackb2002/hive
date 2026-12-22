@@ -204,21 +204,23 @@ impl FromStr for Role {
     }
 }
 
-/// How much a task could do harm, so whether conveyor mode may run it unasked
-/// (docs/components/organiser.md). A task with no level counts as high.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// How much a task could do harm (docs/components/organiser.md). hive decides it; the project's
+/// [`Autonomy`] says which levels it may act on unasked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Risk {
     Low,
+    Medium,
     High,
 }
 
 impl Risk {
-    pub const ALL: [Risk; 2] = [Risk::Low, Risk::High];
+    pub const ALL: [Risk; 3] = [Risk::Low, Risk::Medium, Risk::High];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Risk::Low => "low",
+            Risk::Medium => "medium",
             Risk::High => "high",
         }
     }
@@ -238,6 +240,108 @@ impl FromStr for Risk {
             .find(|r| r.as_str() == s)
             .ok_or_else(|| UnknownName {
                 what: "risk",
+                value: s.to_string(),
+            })
+    }
+}
+
+/// `[organiser] autonomy`: which risk levels conveyor mode runs unasked. Only the person
+/// changes it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Autonomy {
+    #[default]
+    Careful,
+    Balanced,
+    HandsOff,
+}
+
+impl Autonomy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Autonomy::Careful => "careful",
+            Autonomy::Balanced => "balanced",
+            Autonomy::HandsOff => "hands-off",
+        }
+    }
+
+    /// The setting as `hive.toml` has it: anything but the two looser names, exactly, is
+    /// `careful`.
+    pub fn parse(value: Option<&str>) -> Autonomy {
+        match value {
+            Some("balanced") => Autonomy::Balanced,
+            Some("hands-off") => Autonomy::HandsOff,
+            _ => Autonomy::Careful,
+        }
+    }
+
+    pub fn allows(self, risk: Risk) -> bool {
+        match self {
+            Autonomy::Careful => risk == Risk::Low,
+            Autonomy::Balanced => risk <= Risk::Medium,
+            Autonomy::HandsOff => true,
+        }
+    }
+}
+
+/// Why a task asks the person whatever the autonomy setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AlwaysAsk {
+    DataLoss,
+    Money,
+    Outside,
+    Security,
+    Check,
+    Spec,
+    SentBack,
+}
+
+impl AlwaysAsk {
+    pub const ALL: [AlwaysAsk; 7] = [
+        AlwaysAsk::DataLoss,
+        AlwaysAsk::Money,
+        AlwaysAsk::Outside,
+        AlwaysAsk::Security,
+        AlwaysAsk::Check,
+        AlwaysAsk::Spec,
+        AlwaysAsk::SentBack,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AlwaysAsk::DataLoss => "data-loss",
+            AlwaysAsk::Money => "money",
+            AlwaysAsk::Outside => "outside",
+            AlwaysAsk::Security => "security",
+            AlwaysAsk::Check => "check",
+            AlwaysAsk::Spec => "spec",
+            AlwaysAsk::SentBack => "sent-back",
+        }
+    }
+
+    /// For messages.
+    pub fn words(self) -> &'static str {
+        match self {
+            AlwaysAsk::DataLoss => "possible data loss",
+            AlwaysAsk::Money => "spending money or API credit",
+            AlwaysAsk::Outside => "publishing or reaching outside the repo",
+            AlwaysAsk::Security => "security, permissions or hive's own rules",
+            AlwaysAsk::Check => "a failing check hive can't fix",
+            AlwaysAsk::Spec => "a spec too unclear to build",
+            AlwaysAsk::SentBack => "you sent back a decision on it",
+        }
+    }
+}
+
+impl FromStr for AlwaysAsk {
+    type Err = UnknownName;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        AlwaysAsk::ALL
+            .into_iter()
+            .find(|a| a.as_str() == s)
+            .ok_or_else(|| UnknownName {
+                what: "always-ask reason",
                 value: s.to_string(),
             })
     }

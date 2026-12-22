@@ -819,8 +819,8 @@ function renderPauseCtl() {
   const busy = !!S.ui.busy[key];
   const m = S.ui.msg[key];
   box.replaceChildren(...[
-    S.state.conveyor?.on ? h("span", { class: `badge ${p ? "warn" : "ok"}`, title: "Low-risk tasks start, merge and archive without asking you" },
-      p ? "conveyor on, paused" : "conveyor on") : null,
+    S.state.conveyor?.on ? h("span", { class: `badge ${p ? "warn" : "ok"}`, title: AUTONOMY_TITLE[autonomyOf()] },
+      `conveyor on · ${autonomyOf()}${p ? ", paused" : ""}`) : null,
     p ? h("span", { class: "badge warn", title: `Paused by ${p.by}: gates skip on_stop, build and organise start nothing` },
       `Paused${p.since ? ` since ${p.since.replace("T", " ").replace(/:\d\dZ$/, "Z")}` : ""}`) : null,
     h("button", {
@@ -1004,7 +1004,8 @@ function needsSplit() {
   return { yours, organiser };
 }
 
-function needCard(n, byId) {
+/** `yours`: one the person must settle, so it says why when the setting is what stops it. */
+function needCard(n, byId, yours) {
   const t = n.task ? byId.get(n.task) : null;
   const what = t ? `${t.id} ${t.title}` : n.task || n.question || "";
   return h("div", { class: "need", dataset: { reason: n.reason }, ...(t ? dragAttrs(t) : {}) },
@@ -1016,6 +1017,7 @@ function needCard(n, byId) {
         : h("span", { class: "what" }, what),
       h("span", { class: "age", title: n.since }, ago(n.since))),
     needDetail(n, t) ? h("div", { class: "detail" }, needDetail(n, t)) : null,
+    yours && whyAsked(t) ? h("div", { class: "detail why-asked" }, whyAsked(t)) : null,
     needActions(n, t),
     t && S.dq?.id !== t.id ? actMsg(`drag:${t.id}`) : null);
 }
@@ -1024,11 +1026,11 @@ function renderNeeds() {
   const el = $("needs");
   const { yours, organiser } = needsSplit();
   const byId = tasksById();
-  const grid = (items) => h("div", { class: "needs-items" }, items.map((n) => needCard(n, byId)));
+  const grid = (items, own) => h("div", { class: "needs-items" }, items.map((n) => needCard(n, byId, own)));
   el.className = yours.length ? "needs" : "needs calm";
   put(el,
     h("h2", null, yours.length ? `Needs you · ${yours.length}` : "✓ Nothing needs you"),
-    yours.length ? grid(yours) : null,
+    yours.length ? grid(yours, true) : null,
     organiser.length ? h("div", { class: "with-organiser" },
       h("h3", null, `With the organiser first · ${organiser.length}`),
       grid(organiser)) : null);
@@ -1046,6 +1048,7 @@ function decidedWhat(d) {
     case "answer": return `answered ${d.question || ""}: ${d.text || ""}`;
     case "tick": return `ticked “${String(d.text || "").replace(/^Manual check:\s*/i, "")}” (checked by organiser)`;
     case "settle": return `decided: ${d.text || ""}`;
+    case "rate": return `rated ${d.risk || "?"} risk${d.asks ? `, always asks: ${ASKS[d.asks] || d.asks}` : d.was ? ` (was ${d.was})` : ""}`;
     default: return d.action || "";
   }
 }
@@ -1085,13 +1088,76 @@ function renderDecided() {
       : null);
 }
 
-/** "high risk", "low risk", or while conveyor is on "no risk level"; nothing on done tasks. */
+// ---------- risk and autonomy (T37) ----------
+
+/** Why a task asks whatever the setting (`asks`), in the person's words. */
+const ASKS = {
+  "data-loss": "possible data loss",
+  money: "spending money or API credit",
+  outside: "publishing or reaching outside the repo",
+  security: "security, permissions or hive's own rules",
+  check: "a failing check hive can't fix",
+  spec: "a spec too unclear to build",
+  "sent-back": "you sent back a decision on it",
+};
+/** The levels each `[organiser] autonomy` runs unasked, and how that reads. */
+const AUTONOMY_ALLOWS = { careful: ["low"], balanced: ["low", "medium"], "hands-off": ["low", "medium", "high"] };
+const AUTONOMY_RUNS = { careful: "only low risk", balanced: "only low and medium risk", "hands-off": "every risk level" };
+const AUTONOMY_TITLE = {
+  careful: "Low-risk tasks start, merge and archive without asking you",
+  balanced: "Low and medium risk tasks start, merge and archive without asking you",
+  "hands-off": "Tasks of every risk level start, merge and archive without asking you, except what hive always asks about",
+};
+const autonomyOf = () => {
+  const a = S.state?.conveyor?.autonomy;
+  return AUTONOMY_ALLOWS[a] ? a : "careful";
+};
+
+/** The level, "always asks", or while conveyor is on "not rated yet"; nothing on done tasks. */
 function riskBadge(t) {
   if (t.stage === "done") return null;
-  if (t.risk) return h("span", { class: `badge ${t.risk === "high" ? "warn" : "plain"}` }, `${t.risk} risk`);
+  if (t.asks) {
+    return h("span", { class: "badge warn", title: `Always asks: ${ASKS[t.asks] || t.asks}` }, "always asks");
+  }
+  if (t.risk) {
+    const look = t.risk === "high" ? "warn" : t.risk === "medium" ? "medium" : "plain";
+    return h("span", { class: `badge ${look}`, title: t.risk_reason || "" }, `${t.risk} risk`);
+  }
   return S.state?.conveyor?.on
-    ? h("span", { class: "badge plain", title: "It counts as high until you set one" }, "no risk level")
+    ? h("span", { class: "badge plain", title: "Hive rates it on its next pass" }, "not rated yet")
     : null;
+}
+
+/** One line on why hive is asking about this task, when its risk or `asks` is the reason. */
+function whyAsked(t) {
+  if (!t?.risk || !S.state?.conveyor?.on) return null;
+  if (t.asks) {
+    const words = ASKS[t.asks] || t.asks;
+    // A sent-back task's reason already starts with the words.
+    let more = t.risk_reason || "";
+    if (more.startsWith(words)) more = more.slice(words.length).replace(/^:\s*/, "");
+    return `Always asks: ${words}.${more ? ` ${more}` : ""}`;
+  }
+  const a = autonomyOf();
+  if (AUTONOMY_ALLOWS[a].includes(t.risk)) return null;
+  const reason = String(t.risk_reason || "").replace(/\.+$/, "");
+  return `${cap(t.risk)} risk${reason ? `: ${reason}` : ""}. This project is ${a}: ${AUTONOMY_RUNS[a]} runs unasked.`;
+}
+
+/** The drawer's Risk row: the level, why, who gave it, and for `asks` the way back. */
+function riskFacts(t) {
+  const badge = riskBadge(t);
+  if (!badge) return false;
+  const key = `drawer:${t.id}:unrate`;
+  return ["Risk", badge,
+    t.risk ? h("span", { class: "faint small" }, ` ${t.risk_by === "you" ? "set by you" : "rated by hive"}`) : null,
+    t.risk_reason ? h("div", { class: "risk-reason" }, t.risk_reason) : null,
+    t.asks ? h("div", null, `It asks you whatever the setting: ${ASKS[t.asks] || t.asks}.`) : null,
+    t.asks ? h("button", {
+      class: "btn quiet", type: "button", "data-fk": key, disabled: !!S.ui.busy[key] || isStale(),
+      onclick: () => act(key, "Hive will rate it again", "PATCH", `/api/projects/${enc(S.name)}/tasks/${enc(t.id)}`, { risk: null }),
+    }, "Let hive decide again") : null,
+    t.asks ? actMsg(key) : null];
 }
 
 
@@ -1177,6 +1243,9 @@ function cardMeta(t) {
     extra.push(h("span", { title: "done-when items ticked" }, `☑ ${done}/${checks.length}`));
   }
   const lines = [bits, line2, extra].filter((l) => l.length).map((l) => h("div", { class: "meta" }, l));
+  if (t.stage === "planned" && t.ready && whyAsked(t)) {
+    lines.push(h("div", { class: "meta why-asked", style: "white-space: normal" }, whyAsked(t)));
+  }
   for (const d of waitingFor(t.id).filter((x) => x.kind !== "start.requested")) {
     lines.push(h("div", { class: "meta waiting", style: "color: var(--needs); white-space: normal" }, waitingLine(d)));
   }
@@ -1628,7 +1697,7 @@ function renderDrawer() {
     t.approved && ["Merge", h("span", { style: "color: var(--ok); white-space: normal" }, approvedLine(t))],
     t.blocked_reason && ["Blocked", t.blocked_reason],
     t.role && ["Role", roleChip(t.role)],
-    riskBadge(t) && ["Risk", riskBadge(t)],
+    riskFacts(t),
     t.claim && ["Agent", h("span", { class: `level ${t.claim.level}` }, cap(t.claim.level)), ` ${t.claim.agent}${ag?.model ? ` · ${ag.model}` : ""} · claimed ${since(t.claim.since)}`],
     (t.claim?.branch || t.owner) && ["Branch", h("span", { class: "mono" }, t.claim?.branch || t.owner)],
     ["Spec", /^https?:\/\//.test(t.spec) ? h("a", { href: t.spec, target: "_blank", rel: "noopener" }, t.spec) : h("span", { class: "mono" }, t.spec || "—")],
@@ -1769,9 +1838,16 @@ function openTaskForm(t) {
     ROLES.filter(([k]) => k !== "developer").map(([k, label]) => h("option", { value: k, selected: t?.role === k }, label)),
     h("option", { value: "developer", selected: t?.role === "developer" }, "Developer"));
   const stage = edit ? null : h("select", { name: "stage" }, STARTING.map((x) => h("option", { value: x }, STAGE_LABEL[x] || x)));
+  // Only the person's own level shows as picked; a level hive gave is "Hive decides".
+  const theirs = t?.risk_by === "you" ? t.risk : "";
+  const hives = t?.risk && !theirs ? `Hive decides (${t.risk} now)` : "Hive decides";
   const risk = h("select", { name: "risk" },
-    [["", "Not set (counts as high)"], ["low", "Low"], ["high", "High"]].map(([v, label]) =>
-      h("option", { value: v, selected: (t?.risk || "") === v }, label)));
+    [["", hives], ["low", "Low"], ["medium", "Medium"], ["high", "High"]].map(([v, label]) =>
+      h("option", { value: v, selected: theirs === v }, label)));
+  // Under conveyor a bare title is an idea hive works out, so it starts in backlog.
+  const belt = !edit && !!S.state?.conveyor?.on;
+  let stagePicked = false;
+  if (belt) stage.addEventListener("change", () => { stagePicked = true; });
   const doneWhen = h("textarea", { name: "done_when", rows: 5, placeholder: "One item per line. Start one with “Manual check:” when a person must check it." });
   doneWhen.value = (t?.done_when || []).map((c) => c.text).join("\n");
   const msg = h("div", { class: "act-msg bad", role: "alert", hidden: true });
@@ -1790,7 +1866,7 @@ function openTaskForm(t) {
     if (role.value) body.role = role.value;
     if (!edit) {
       if (risk.value) body.risk = risk.value;
-      body.stage = stage.value;
+      body.stage = belt && !stagePicked && !body.done_when.length ? "backlog" : stage.value;
       dialogSend(d, msg, "POST", path, body, (v) => `Added ${v.id}`).then((v) => { if (v) openTask(v.id); });
       return;
     }
@@ -1803,7 +1879,7 @@ function openTaskForm(t) {
     if (!sameList(body.done_when, t.done_when.map((c) => c.text))) changed.done_when = body.done_when;
     // Back to "Developer (default)" sends null, which clears the role.
     if (role.value !== (t.role || "")) changed.role = role.value || null;
-    if (risk.value !== (t.risk || "")) changed.risk = risk.value || null;
+    if (risk.value !== theirs) changed.risk = risk.value || null;
     if (!Object.keys(changed).length) { closeBoardDialog(); return; }
     dialogSend(d, msg, "PATCH", `${path}/${enc(t.id)}`, changed, () => `Saved ${t.id}`);
   };
@@ -1826,7 +1902,7 @@ function openTaskForm(t) {
 
   put(d, h("form", { method: "dialog", class: "bd-form", onsubmit: save },
     h("h2", { id: "board-dialog-title" }, edit ? `Edit ${t.id}` : "New task"),
-    bdField("Title", title),
+    bdField("Title", title, belt ? "A title is enough: hive works out the rest and starts it in Backlog." : null),
     bdField("Done when", doneWhen, edit ? "Ticks stay on items whose text you don't change." : null),
     h("div", { class: "bd-row" },
       bdField("Role", role),
@@ -1893,13 +1969,19 @@ const SETTING_DEFAULTS = {
   "organiser.archive_after_merge": "no",
   "organiser.overlap": "refuse",
   "organiser.conveyor": "off",
+  "organiser.autonomy": "careful",
   "organiser.push_after_merge": "no",
 };
 const NUMBER_KEYS = { "checks.max_stop_retries": [0, 20], "organiser.max_children": [1, 32] };
 // Sections a preset sets; checks, files and the project's name stay yours.
 const PRESET_SECTIONS = ["roles", "workflow", "organiser"];
 // A preset leaves these as they are: it must never turn conveyor on.
-const PRESET_KEEPS = new Set(["organiser.conveyor", "organiser.push_after_merge"]);
+const PRESET_KEEPS = new Set(["organiser.conveyor", "organiser.autonomy", "organiser.push_after_merge"]);
+const AUTONOMY = [
+  ["careful", "Careful", "Only low-risk tasks"],
+  ["balanced", "Balanced", "Low and medium risk"],
+  ["hands-off", "Hands-off", "Every risk level"],
+];
 const NEEDS_YOU = [
   ["every-merge", "Every merge", "You approve each reviewed task before it's merged."],
   ["failures", "Only failures", "Clean reviews merge on their own; you hear about gates that give up and decisions."],
@@ -2180,8 +2262,17 @@ function renderSettings() {
           onchange: (e) => setForm("organiser.conveyor", e.target.checked ? "on" : "off", true),
         }),
         h("span", null, h("span", { class: "lbl" }, "Conveyor"),
-          h("span", { class: "hint" }, "Low-risk tasks then start, merge and archive without asking you. High-risk tasks still wait for you.")),
+          h("span", { class: "hint" }, "Tasks that “How much runs unasked” allows then start, merge and archive without asking you. The rest still wait for you.")),
         f["organiser.conveyor"] !== "on" && f["organiser.conveyor"] !== "off" ? h("span", { class: "badge warn" }, `now “${f["organiser.conveyor"]}”`) : null),
+      h("div", { class: "autonomy" },
+        h("span", { class: "lbl" }, "How much runs unasked"),
+        AUTONOMY.some(([v]) => v === f["organiser.autonomy"]) ? null : h("span", { class: "badge warn" }, `now “${f["organiser.autonomy"]}”`),
+        f["organiser.conveyor"] === "on" ? null : h("span", { class: "hint" }, "Only used by conveyor"),
+        h("div", { class: "choices", role: "radiogroup", "aria-label": "How much runs unasked" }, AUTONOMY.map(([v, label, hint]) =>
+          h("label", { class: `choice${f["organiser.autonomy"] === v ? " on" : ""}` },
+            h("input", { type: "radio", name: "autonomy", value: v, checked: f["organiser.autonomy"] === v, "data-fk": `set:autonomy:${v}`, onchange: () => setForm("organiser.autonomy", v, true) }),
+            h("span", null, h("span", { class: "lbl" }, label), h("span", { class: "hint" }, hint))))),
+        h("span", { class: "hint" }, "Whatever you pick, hive always asks about possible data loss, money, publishing, security and its own rules, checks it can't fix and unclear specs.")),
       yesNo("organiser.push_after_merge", "Push after merge", "Only used by conveyor.")),
 
     h("section", { class: "panel", "aria-label": "Checks" },

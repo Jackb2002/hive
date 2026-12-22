@@ -175,7 +175,10 @@ impl Project {
     }
 
     fn risk(&self, id: &str) -> Option<Risk> {
-        HiveTools::risks(&*self.org).unwrap().get(id).copied()
+        HiveTools::risks(&*self.org)
+            .unwrap()
+            .get(id)
+            .and_then(|r| r.risk)
     }
 
     fn events(&self, kind: EventKind) -> Vec<Event> {
@@ -221,6 +224,8 @@ fn input(action: DecideAction, task: Option<&str>) -> DecideInput {
         question: None,
         item: None,
         text: None,
+        risk: None,
+        asks: None,
     }
 }
 
@@ -269,7 +274,8 @@ fn set_risk(s: &SqliteStore, id: &str, risk: Option<Risk>) -> Result<(), String>
         id: id.into(),
         ..Default::default()
     };
-    s.edit_task_risk(edit, Some(risk))
+    // A session's new level needs a reason.
+    s.edit_task_risk(edit, Some(risk), risk.map(|_| "why".into()))
         .map(|_| ())
         .map_err(|e| e.to_string())
 }
@@ -283,6 +289,7 @@ fn a_session_may_add_any_level_but_a_child_may_not_add_a_low_one() {
         s.add_task(AddTaskInput {
             title: "x".into(),
             risk,
+            risk_reason: risk.map(|_| "why".into()),
             ..Default::default()
         })
     };
@@ -294,14 +301,20 @@ fn a_session_may_add_any_level_but_a_child_may_not_add_a_low_one() {
     let id = p.low();
     let child = p.claim(&id);
     let e = add(&child, Some(Risk::Low)).unwrap_err().to_string();
-    assert!(e.contains("can't add a low-risk task"), "{e}");
+    assert!(
+        e.contains("can't add a low-risk or medium-risk task"),
+        "{e}"
+    );
     add(&child, Some(Risk::High)).unwrap();
     add(&child, None).unwrap();
 
     // A session in a linked worktree is a child before it claims anything.
     let unclaimed = p.session("s-wt-add").with_worktree(true);
     let e = add(&unclaimed, Some(Risk::Low)).unwrap_err().to_string();
-    assert!(e.contains("can't add a low-risk task"), "{e}");
+    assert!(
+        e.contains("can't add a low-risk or medium-risk task"),
+        "{e}"
+    );
     add(&unclaimed, None).unwrap();
 }
 
@@ -309,23 +322,31 @@ fn a_session_may_add_any_level_but_a_child_may_not_add_a_low_one() {
 fn a_session_may_only_raise_risk_and_never_on_its_own_task() {
     let p = project("edit", ON);
     let (a, b) = (p.add(None), p.low());
-    let e = set_risk(&p.org, &a, Some(Risk::Low)).unwrap_err();
-    assert!(e.contains("only the person can lower"), "{e}");
     set_risk(&p.org, &a, None).unwrap(); // the value it has: no change
-    set_risk(&p.org, &b, Some(Risk::Low)).unwrap();
+    set_risk(&p.org, &a, Some(Risk::Low)).unwrap(); // a first rating
     let e = set_risk(&p.org, &b, None).unwrap_err();
-    assert!(e.contains("only the person can lower"), "{e}");
+    assert!(e.contains("only the person can clear"), "{e}");
     set_risk(&p.org, &a, Some(Risk::High)).unwrap();
     assert_eq!(p.risk(&a), Some(Risk::High));
     let e = set_risk(&p.org, &a, Some(Risk::Low)).unwrap_err();
-    assert!(e.contains("only the person can lower"), "{e}");
+    assert!(
+        e.contains("can't lower") && e.contains("`action: \"rate\"`"),
+        "{e}"
+    );
 
     let child = p.claim(&b);
     for risk in [Some(Risk::High), None] {
         let e = set_risk(&child, &b, risk).unwrap_err();
         assert!(e.contains("you hold the claim"), "{e}");
     }
-    set_risk(&child, &b, Some(Risk::Low)).unwrap(); // no change
+    // The level it has, with no new reason: no change.
+    let same = EditTaskInput {
+        id: b.clone(),
+        ..Default::default()
+    };
+    child
+        .edit_task_risk(same, Some(Some(Risk::Low)), None)
+        .unwrap();
     assert_eq!(p.risk(&b), Some(Risk::Low));
 }
 
@@ -338,7 +359,9 @@ fn the_person_may_set_any_level_and_the_event_lists_it() {
             id: id.clone(),
             ..Default::default()
         };
-        p.org.act_edit_task_risk("kiln", input, Some(risk)).unwrap();
+        p.org
+            .act_edit_task_risk("kiln", input, Some(risk), None)
+            .unwrap();
     };
     edit(Some(Risk::Low));
     assert_eq!(p.risk(&id), Some(Risk::Low));
@@ -411,7 +434,7 @@ fn a_task_without_a_low_level_is_the_persons() {
     let p = project("levels", ON);
     let (none, high) = (p.add(None), p.add(Some(Risk::High)));
     for (id, says) in [
-        (&none, "has no risk level, so it counts as high risk"),
+        (&none, "has no risk level: rate it first (decide rate)"),
         (&high, "is high risk"),
     ] {
         let start = p.org.decide(input(DecideAction::Start, Some(id)));
@@ -666,7 +689,7 @@ fn send_back_makes_the_task_high_risk_and_tells_the_organiser() {
         "“not like that”",
         "Stop",
         "ask the person",
-        "high risk",
+        "from now on, until they set its risk",
     ] {
         assert!(text.contains(part), "{part}: {text}");
     }
@@ -729,7 +752,9 @@ fn a_sent_back_tick_is_unticked_unless_the_task_is_done() {
     assert_eq!(e.data["done"], false);
     assert_eq!(e.agent, None);
     // The send-back is the only action.
-    let all = p.org.deliveries("kiln").unwrap().unwrap();
+    // Beside the tasks the person added, which wait to be worked out.
+    let mut all = p.org.deliveries("kiln").unwrap().unwrap();
+    all.retain(|d| d.kind != EventKind::TaskAdded);
     assert_eq!(all.len(), 1, "{all:?}");
     assert!(p.delivered().contains("unticked and the person does it"));
     p.org
@@ -818,6 +843,7 @@ fn a_plan_waiting_for_approval_is_the_persons() {
             title: "planned in spec".into(),
             stage: Some(Stage::Spec),
             risk: Some(Risk::Low),
+            risk_reason: Some("why".into()),
             ..Default::default()
         })
         .unwrap()
@@ -867,7 +893,8 @@ async fn the_routes_carry_risk_and_conveyor_and_take_send_backs() {
     let p = project("routes", OFF);
     let addr = serve(&p).await;
     let tasks = "/api/projects/kiln/tasks";
-    let body = json!({"title": "a", "risk": "low"}).to_string();
+    // A start needs done-when items.
+    let body = json!({"title": "a", "risk": "low", "done_when": ["tests pass"]}).to_string();
     let (st, v) = send(addr, "POST", tasks, TOKEN, &body).await;
     assert_eq!((st, &v["risk"]), (200, &json!("low")), "{v}");
     let (st, v) = send(addr, "POST", tasks, TOKEN, r#"{"title":"b"}"#).await;
@@ -890,7 +917,7 @@ async fn the_routes_carry_risk_and_conveyor_and_take_send_backs() {
     let (_, v) = send(addr, "GET", "/api/projects/kiln", TOKEN, "").await;
     assert_eq!(
         v["conveyor"],
-        json!({"on": true, "decisions": [], "with_organiser": []})
+        json!({"on": true, "decisions": [], "with_organiser": [], "autonomy": "careful"})
     );
     let d = p
         .org
@@ -1002,8 +1029,14 @@ fn hived_started_in_a_linked_worktree_refuses_to_decide() {
         &p,
         &p.root,
         &[
-            ("add_task", json!({"title": "a", "risk": "low"})),
-            ("edit_task", json!({"id": "T1", "risk": "high"})),
+            (
+                "add_task",
+                json!({"title": "a", "risk": "low", "risk_reason": "docs only"}),
+            ),
+            (
+                "edit_task",
+                json!({"id": "T1", "risk": "high", "risk_reason": "it is not"}),
+            ),
             ("edit_task", json!({"id": "T1", "risk": null})),
             ("list_tasks", json!({})),
             decide,
@@ -1011,6 +1044,8 @@ fn hived_started_in_a_linked_worktree_refuses_to_decide() {
     );
     assert_eq!(out[0]["risk"], "low", "{out:?}");
     assert_eq!(out[1]["risk"], "high");
+    assert_eq!(out[1]["risk_reason"], "it is not");
+    assert_eq!(out[1]["risk_by"], "hive");
     assert!(out[2].as_str().unwrap().contains("only the person"));
     assert_eq!(out[3][0]["risk"], "high");
     assert_eq!(out[4]["action"], "settle", "{out:?}");

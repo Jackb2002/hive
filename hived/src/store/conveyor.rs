@@ -1,5 +1,6 @@
-//! Conveyor mode (T21, docs/components/organiser.md): the calls the organiser makes for the
-//! person (`decide`), sending one back, and what the dashboard reads about them.
+//! Conveyor mode (T21, T37, docs/components/organiser.md): the calls the organiser makes for the
+//! person (`decide`), the one rule for what it may decide on, sending a decision back, and what
+//! the dashboard reads about them.
 //!
 //! A decision is an `organiser.decided` event, written in the same transaction as what it
 //! does. Only `decide` writes a trusted one: `POST /events` and events files are marked
@@ -10,7 +11,7 @@ use super::tools_impl::{load_questions, question};
 use super::*;
 use crate::event::{EventKind, NeedsYouReason};
 use crate::http::{ActionError, Conveyor, NeedsYouItem, YOU};
-use crate::model::{Question, QuestionStatus};
+use crate::model::{AlwaysAsk, Autonomy, Question, QuestionStatus, Risk};
 use crate::tools::{DecideAction, DecideInput, Decision, ToolResult};
 use rusqlite::{Transaction, TransactionBehavior};
 use serde_json::{Value, json};
@@ -36,40 +37,134 @@ fn required<'a>(
     }
 }
 
-/// Only a task with `risk: low` is the organiser's to decide on.
-fn low(rows: &[TaskRow], id: &str) -> ToolResult<()> {
-    let row = rows
-        .iter()
-        .find(|r| r.task.id == id)
-        .ok_or_else(|| ToolError::UnknownTask(id.to_string()))?;
-    match row.risk {
-        Some(Risk::Low) => Ok(()),
-        Some(Risk::High) => refused(format!("{id} is high risk: the person decides")),
-        None => refused(format!(
-            "{id} has no risk level, so it counts as high risk: the person decides"
-        )),
-    }
+/// What hive's rules and permissions live in: a task that may change one of these always asks.
+const OWN_RULES: [&str; 3] = [
+    "hive.toml",
+    ".claude/settings.json",
+    ".claude/settings.local.json",
+];
+
+/// Whether a task with these `files` could change one of [`OWN_RULES`].
+pub(super) fn own_rules(files: &[String]) -> bool {
+    let own: Vec<String> = OWN_RULES.iter().map(|f| f.to_string()).collect();
+    super::overlap::lists_overlap(files, &own)
 }
 
-/// Whether a question on no task came from a session that has claimed a task the organiser
-/// may not decide on, or from a worktree whose session claimed nothing: a child's question,
-/// whatever it names.
+/// The one rule for "may hive decide on this task": `None` when it may, else why it is the
+/// person's, in words the organiser can quote. `decide`, what the dashboard says the organiser
+/// has first, and a question on no task all ask here.
+fn persons(
+    conn: &Connection,
+    project: &str,
+    autonomy: Autonomy,
+    row: &TaskRow,
+) -> rusqlite::Result<Option<String>> {
+    let id = &row.task.id;
+    let reason = row.risk_reason.as_deref().filter(|r| !r.is_empty());
+    let bracket = reason.map(|r| format!(" ({r})")).unwrap_or_default();
+    if let Some(asks) = row.asks {
+        let words = asks.words();
+        // A sent-back task's reason already starts with the words.
+        let what = match reason {
+            Some(r) if r.starts_with(words) => r.to_string(),
+            _ => format!("{words}{bracket}"),
+        };
+        return Ok(Some(format!(
+            "{id} always asks, whatever the autonomy setting: {what}: the person decides"
+        )));
+    }
+    if own_rules(&row.task.files) {
+        return Ok(Some(format!(
+            "{id} always asks, whatever the autonomy setting: its files could change hive's own \
+             rules or permissions (hive.toml or .claude settings): the person decides"
+        )));
+    }
+    let Some(risk) = row.risk else {
+        return Ok(Some(format!(
+            "{id} has no risk level: rate it first (decide rate)"
+        )));
+    };
+    if !autonomy.allows(risk) {
+        let runs = match autonomy {
+            Autonomy::Careful => "only low risk",
+            Autonomy::Balanced => "only low and medium risk",
+            Autonomy::HandsOff => "every level",
+        };
+        return Ok(Some(format!(
+            "{id} is {risk} risk{bracket} and this project's autonomy is `{}`, which runs {runs} \
+             unasked: the person decides",
+            autonomy.as_str()
+        )));
+    }
+    if row.task.stage == Stage::NeedsYou && gate_beaten(conn, project, row)? {
+        return Ok(Some(format!(
+            "{id}'s checks have used up their retries more than once: hive couldn't fix them, so \
+             the person decides"
+        )));
+    }
+    Ok(None)
+}
+
+/// Whether `row`, in `needs-you`, is there for `gate-exhausted` for the second time or more.
+/// Only hived's own events count: a hook's are marked.
+fn gate_beaten(conn: &Connection, project: &str, row: &TaskRow) -> rusqlite::Result<bool> {
+    let all: Vec<(String, Option<String>)> = conn
+        .prepare(&format!(
+            "SELECT ts, json_extract(data, '$.reason') FROM events
+             WHERE project = ?1 AND task = ?2 AND kind = 'needs-you'
+               AND json_extract(data, '$.{UNVERIFIED}') IS NULL
+             ORDER BY id"
+        ))?
+        .query_map([project, &row.task.id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let exhausted = |reason: &Option<String>| reason.as_deref() == Some("gate-exhausted");
+    let now = all
+        .last()
+        .is_some_and(|(ts, reason)| *ts >= row.stage_since && exhausted(reason));
+    Ok(now && all.iter().filter(|(_, r)| exhausted(r)).count() >= 2)
+}
+
+/// Why a question on no task is the person's: a task its asking session ever claimed that hive
+/// may not decide on, or a worktree whose session claimed nothing (a child's question, whatever
+/// it names). `None` when hive may answer it.
 fn asked_from_a_task_of_yours(
     conn: &Connection,
     project: &str,
+    autonomy: Autonomy,
+    rows: &[TaskRow],
     question: &str,
-) -> rusqlite::Result<bool> {
-    conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM events e
-           LEFT JOIN assignments a ON a.project = e.project AND a.session = e.session
-           LEFT JOIN tasks t ON t.project = a.project AND t.id = a.task
-           WHERE e.project = ?1 AND e.kind = 'question.open'
-             AND json_extract(e.data, '$.id') = ?2
-             AND CASE WHEN a.id IS NULL THEN json_extract(e.data, '$.worktree') IS NOT NULL
-                      ELSE t.risk IS NOT 'low' END)",
-        [project, question],
-        |r| r.get(0),
-    )
+) -> rusqlite::Result<Option<String>> {
+    let theirs = |why: &str| {
+        Some(format!(
+            "{question} was asked by the session of a task that is the person's: {why}"
+        ))
+    };
+    let asked: Vec<(Option<String>, bool)> = conn
+        .prepare(
+            "SELECT session, json_extract(data, '$.worktree') IS NOT NULL FROM events
+             WHERE project = ?1 AND kind = 'question.open' AND json_extract(data, '$.id') = ?2",
+        )?
+        .query_map([project, question], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (session, worktree) in asked {
+        let claimed: Vec<String> = conn
+            .prepare("SELECT task FROM assignments WHERE project = ?1 AND session = ?2")?
+            .query_map(params![project, session], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        if claimed.is_empty() && worktree {
+            return Ok(theirs("it works in a worktree and claimed nothing"));
+        }
+        for task in claimed {
+            let why = match rows.iter().find(|r| r.task.id == task) {
+                Some(row) => persons(conn, project, autonomy, row)?,
+                None => Some(format!("{task} is gone")),
+            };
+            if let Some(why) = why {
+                return Ok(theirs(&why));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Whether the last tick of manual item `text` is one a merge may rest on: the person's, the
@@ -208,10 +303,7 @@ impl SqliteStore {
             );
         }
         let reason = input.reason.trim();
-        let breaks = [
-            '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
-        ];
-        if reason.is_empty() || reason.contains(breaks) {
+        if reason.is_empty() || reason.contains(BREAKS) {
             return refused("`reason` must be one line saying why");
         }
         if self.worktree {
@@ -234,6 +326,17 @@ impl SqliteStore {
         };
         let rows = load_tasks(tx, project).map_err(storage)?;
         let marks = handed_over(tx, project).map_err(storage)?;
+        // Whether hive may decide on the task at all.
+        let may = |id: &str| -> ToolResult<()> {
+            let row = rows
+                .iter()
+                .find(|r| r.task.id == id)
+                .ok_or_else(|| ToolError::UnknownTask(id.to_string()))?;
+            match persons(tx, project, policy.autonomy, row).map_err(storage)? {
+                Some(why) => refused(why),
+                None => Ok(()),
+            }
+        };
         // A task passed on, or with a decision sent back, is the person's while it stays in
         // this needs-you; a question passed on or sent back stays theirs.
         let still_yours = |id: &str| {
@@ -266,6 +369,8 @@ impl SqliteStore {
         let mut item: Option<u32> = None;
         let mut text = given.clone();
         let mut ticked: Option<Vec<CheckItem>> = None;
+        // What `rate` gave, and what the task had.
+        let mut rated: Option<(Risk, Option<Risk>, Option<AlwaysAsk>)> = None;
         match action {
             Start => {
                 let id = required(&input.task, "task", action)?;
@@ -281,7 +386,12 @@ impl SqliteStore {
                         "{id} isn't ready: it waits for a dependency or for files in use"
                     ));
                 }
-                low(&rows, id)?;
+                may(id)?;
+                if view.task.done_when.is_empty() {
+                    return refused(format!(
+                        "{id} has no done-when items yet: work them out first (edit_task)"
+                    ));
+                }
                 not_paused()?;
                 if let Some(event) = open_start(tx, project, id).map_err(storage)? {
                     return refused(format!(
@@ -294,7 +404,7 @@ impl SqliteStore {
             Merge => {
                 let id = required(&input.task, "task", action)?;
                 let view = self.view(tx, project, id, policy)?;
-                low(&rows, id)?;
+                may(id)?;
                 still_yours(id)?;
                 if load_questions(tx, project, true)
                     .map_err(storage)?
@@ -345,13 +455,13 @@ impl SqliteStore {
                     return refused(format!("{id} isn't a question on {t}"));
                 }
                 if let Some(t) = &q.task {
-                    low(&rows, t)?;
+                    may(t)?;
                     still_yours(t)?;
-                } else if asked_from_a_task_of_yours(tx, project, id).map_err(storage)? {
-                    return refused(format!(
-                        "{id} was asked by the session of a task that isn't low risk: the person \
-                         decides"
-                    ));
+                } else if let Some(why) =
+                    asked_from_a_task_of_yours(tx, project, policy.autonomy, &rows, id)
+                        .map_err(storage)?
+                {
+                    return refused(why);
                 }
                 task = q.task;
                 asked = Some(q.id);
@@ -361,7 +471,7 @@ impl SqliteStore {
                 let Some(n) = input.item else {
                     return refused("`tick` needs `item`");
                 };
-                low(&rows, id)?;
+                may(id)?;
                 still_yours(id)?;
                 let row = rows.iter().find(|r| r.task.id == id).expect("checked");
                 let mut items = row.task.done_when.clone();
@@ -391,7 +501,7 @@ impl SqliteStore {
             Settle => {
                 required(&input.text, "text", action)?;
                 if let Some(id) = &on_task {
-                    low(&rows, id)?;
+                    may(id)?;
                     still_yours(id)?;
                     task = Some(id.clone());
                 }
@@ -419,6 +529,56 @@ impl SqliteStore {
                     task = Some(id.clone());
                 }
             }
+            Rate => {
+                let id = required(&input.task, "task", action)?;
+                let asks = input.asks;
+                let level = match (asks, input.risk) {
+                    (Some(_), _) => Risk::High,
+                    (None, Some(r)) => r,
+                    (None, None) => return refused("`rate` needs `risk`"),
+                };
+                let row = rows
+                    .iter()
+                    .find(|r| r.task.id == id)
+                    .ok_or_else(|| ToolError::UnknownTask(id.to_string()))?;
+                if self.ever_claimed(tx, project, id).map_err(storage)? {
+                    return refused(format!(
+                        "this session has claimed {id}: the session that builds a task can't \
+                         rate it"
+                    ));
+                }
+                if row.task.stage == Stage::Done {
+                    return refused(format!("{id} is done: there is nothing left to rate"));
+                }
+                if let Some(person) = row.risk_person
+                    && level < person
+                {
+                    return refused(format!(
+                        "the person set {id} to {person}: a session can't lower that"
+                    ));
+                }
+                if let Some(set) = row.asks {
+                    return refused(format!(
+                        "{id} already always asks ({}): only the person clears that",
+                        set.words()
+                    ));
+                }
+                if asks == Some(AlwaysAsk::SentBack) {
+                    return refused(
+                        "`sent-back` is set only when the person sends a decision back",
+                    );
+                }
+                // A new reason alone never replaces the one beside the person's level.
+                let same = row.risk == Some(level)
+                    && asks.is_none()
+                    && (row.risk_person == row.risk || row.risk_reason.as_deref() == Some(reason));
+                if same {
+                    return refused(format!("{id} is already {level} risk: nothing to change"));
+                }
+                rated = Some((level, row.risk, asks));
+                text = None;
+                task = Some(id.to_string());
+            }
         }
 
         let mut data = json!({"action": action, "reason": reason});
@@ -426,6 +586,9 @@ impl SqliteStore {
             ("question", asked.as_ref().map(|q| json!(q))),
             ("item", item.map(|i| json!(i))),
             ("text", text.as_ref().map(|t| json!(t))),
+            ("risk", rated.map(|(r, ..)| json!(r))),
+            ("was", rated.and_then(|(_, was, _)| was).map(|r| json!(r))),
+            ("asks", rated.and_then(|(.., a)| a).map(|a| json!(a))),
         ] {
             if let Some(v) = value {
                 data[key] = v;
@@ -469,6 +632,22 @@ impl SqliteStore {
             self.send(tx, by_organiser(EventKind::TaskTick, data))?;
         }
 
+        if let (Some((level, _, asks)), Some(id)) = (rated, &task) {
+            tx.execute(
+                "UPDATE tasks SET risk = ?3, risk_reason = ?4, asks = ?5, updated_at = ?6
+                 WHERE project = ?1 AND id = ?2",
+                params![
+                    project,
+                    id,
+                    level.as_str(),
+                    reason,
+                    asks.map(AlwaysAsk::as_str),
+                    time::now()
+                ],
+            )
+            .map_err(storage)?;
+        }
+
         Ok(Decision {
             event,
             ts,
@@ -478,12 +657,16 @@ impl SqliteStore {
             item,
             reason: reason.to_string(),
             text,
+            risk: rated.map(|(r, ..)| r),
+            was: rated.and_then(|(_, was, _)| was),
+            asks: rated.and_then(|(.., a)| a),
             returned: false,
         })
     }
 
     /// The person sends back decision `event`: `decision.returned` from you, the task made
-    /// high risk, and an answer or a tick undone, in one immediate transaction.
+    /// high risk and always asking, and an answer or a tick undone, in one immediate
+    /// transaction.
     pub(crate) fn return_decision(
         &self,
         project: &str,
@@ -540,11 +723,23 @@ impl SqliteStore {
             data["note"] = json!(n);
         }
         insert_event(&tx, &you(EventKind::DecisionReturned, Some(YOU), data)).map_err(fail)?;
-        // Nothing more about this task goes through unasked.
+        // Nothing more about this task goes through unasked, whatever the autonomy setting.
         if let Some(t) = &d.task {
+            let mut why = AlwaysAsk::SentBack.words().to_string();
+            let said: Vec<&str> = note
+                .as_deref()
+                .unwrap_or_default()
+                .split(BREAKS)
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .collect();
+            if !said.is_empty() {
+                why = format!("{why}: {}", said.join(" "));
+            }
             tx.execute(
-                "UPDATE tasks SET risk = 'high', updated_at = ?3 WHERE project = ?1 AND id = ?2",
-                params![project, t, now],
+                "UPDATE tasks SET risk = 'high', risk_reason = ?4, asks = 'sent-back',
+                   updated_at = ?3 WHERE project = ?1 AND id = ?2",
+                params![project, t, now, why],
             )
             .map_err(fail)?;
         }
@@ -605,9 +800,8 @@ impl SqliteStore {
             return Ok(Conveyor::default());
         };
         // Read straight from the stored root: no git.
-        let on = crate::settings::load(&Path::new(&root).join("hive.toml"))
-            .ok()
-            .is_some_and(|s| s.values.get("organiser.conveyor").map(String::as_str) == Some("on"));
+        let autonomy = conveyor_setting(&root);
+        let on = autonomy.is_some();
         let decisions = decisions(&self.lock(), project)?;
         let with_organiser = if on {
             self.with_organiser(project)?
@@ -618,6 +812,7 @@ impl SqliteStore {
             on,
             decisions,
             with_organiser,
+            autonomy,
         })
     }
 
@@ -638,6 +833,15 @@ impl SqliteStore {
     }
 }
 
+/// The project's autonomy while conveyor is on, else `None`: one read of `root`'s `hive.toml`,
+/// no git, so it may be called with the store's lock held.
+pub(super) fn conveyor_setting(root: &str) -> Option<Autonomy> {
+    let s = crate::settings::load(&Path::new(root).join("hive.toml")).ok()?;
+    let value = |key: &str| s.values.get(key).map(String::as_str);
+    (value("organiser.conveyor") == Some("on"))
+        .then(|| Autonomy::parse(value("organiser.autonomy")))
+}
+
 /// The needs-you items the organiser has first: each by its question's id, else its task's.
 pub(super) fn organiser_items(
     conn: &Connection,
@@ -649,7 +853,7 @@ pub(super) fn organiser_items(
     if !policy.conveyor || items.is_empty() {
         return Ok(vec![]);
     }
-    let risks = load_risks(conn, project)?;
+    let rows = load_tasks(conn, project)?;
     let marks = handed_over(conn, project)?;
     let mut ids: Vec<String> = vec![];
     for n in items {
@@ -657,13 +861,18 @@ pub(super) fn organiser_items(
             .task
             .as_deref()
             .and_then(|t| views.iter().find(|v| v.task.id == t));
-        let low = match (&n.task, &n.question) {
-            (Some(t), _) => risks.get(t) == Some(&Risk::Low),
-            (None, Some(q)) => !asked_from_a_task_of_yours(conn, project, q)?,
+        let may = match (&n.task, &n.question) {
+            (Some(t), _) => match rows.iter().find(|r| &r.task.id == t) {
+                Some(row) => persons(conn, project, policy.autonomy, row)?.is_none(),
+                None => false,
+            },
+            (None, Some(q)) => {
+                asked_from_a_task_of_yours(conn, project, policy.autonomy, &rows, q)?.is_none()
+            }
             (None, None) => false,
         };
         let plan = n.question.is_none() && view.is_some_and(|v| v.task.stage == Stage::Spec);
-        let mine = low
+        let mine = may
             && !plan
             && !view.is_some_and(|v| v.approved)
             && !(n.reason == NeedsYouReason::Merge && policy.merges_ask)
@@ -752,6 +961,9 @@ fn decision_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Decision> {
         item: d.item,
         reason: d.reason,
         text: d.text,
+        risk: d.risk,
+        was: d.was,
+        asks: d.asks,
         returned: false,
     })
 }

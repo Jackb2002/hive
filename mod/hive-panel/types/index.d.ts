@@ -26,8 +26,13 @@ export type TaskView = {
   approved?: boolean
   /** Planned and the person asked to start it (T13): when. Cleared by a claim or any stage change. */
   start_requested?: string | null
-  /** 'low' or 'high' once set; none counts as high. Absent from an older hived. */
-  risk?: 'low' | 'high' | null
+  /** Set once hive or the person rates it. Absent from an older hived. */
+  risk?: 'low' | 'medium' | 'high' | null
+  /** Why that level, and who gave it (T37). */
+  risk_reason?: string
+  risk_by?: 'you' | 'hive'
+  /** Why it asks the person whatever the autonomy setting. */
+  asks?: string
 }
 
 export type HiveQuestion = {
@@ -91,6 +96,8 @@ export type ProjectState = {
     on: boolean
     /** Needs-you items the organiser has first, by question id (else task id). */
     with_organiser?: string[]
+    /** Which risk levels run unasked (T37), while on; absent from an older hived. */
+    autonomy?: 'careful' | 'balanced' | 'hands-off'
   }
 }
 

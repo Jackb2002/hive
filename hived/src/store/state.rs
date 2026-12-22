@@ -413,7 +413,7 @@ impl Store for SqliteStore {
         project: &str,
         input: crate::tools::EditTaskInput,
     ) -> Result<TaskView, ActionError> {
-        self.edit_task_as_you(project, input, None)
+        self.edit_task_as_you(project, input, None, None)
     }
 
     fn act_edit_task_risk(
@@ -421,8 +421,9 @@ impl Store for SqliteStore {
         project: &str,
         input: crate::tools::EditTaskInput,
         risk: Option<Option<crate::model::Risk>>,
+        reason: Option<String>,
     ) -> Result<TaskView, ActionError> {
-        self.edit_task_as_you(project, input, risk)
+        self.edit_task_as_you(project, input, risk, reason)
     }
 
     fn act_remove_task(&self, project: &str, id: &str) -> Result<TaskView, ActionError> {
