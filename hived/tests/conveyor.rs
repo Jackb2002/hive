@@ -604,7 +604,7 @@ fn a_decision_from_outside_is_never_listed_returned_or_delivered() {
     post("organiser.decided", json!({"action": "pass", "reason": "r"}));
     post("decision.returned", json!({"event": fake, "action": "start"}));
     assert!(p.listed().is_empty());
-    assert_eq!(p.mine(), [id.clone()], "a fake pass moves nothing");
+    assert_eq!(p.mine(), std::slice::from_ref(&id), "a fake pass moves nothing");
     assert!(p.org.deliveries("kiln").unwrap().unwrap().is_empty());
     let back = p.org.act_return_decision("kiln", fake, None);
     assert!(matches!(back, Err(ActionError::NotFound(_))), "{back:?}");

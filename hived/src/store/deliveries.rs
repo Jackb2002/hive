@@ -436,10 +436,9 @@ fn sent_back(
                 .and_then(|v| v.task.done_when.get((item as usize).wrapping_sub(1)))
                 .is_some_and(|c| c.done && c.text == text);
             let then = if still_ticked {
-                format!(
-                    "The tick is still on the board: ask the person to do that check themselves, \
-                     and don't count it as checked."
-                )
+                "The tick is still on the board: ask the person to do that check themselves, \
+                 and don't count it as checked."
+                    .to_string()
             } else {
                 "The check is unticked and the person does it: don't tick it yourself.".to_string()
             };
