@@ -10,7 +10,7 @@
 use crate::model::{AlwaysAsk, Level, QuestionAbout, Risk, Role, Stage};
 use crate::tools::{
     AddTaskInput, AnswerInput, AskInput, ClaimTaskInput, DecideAction, DecideInput, EditTaskInput,
-    ListTasksInput, MoveTaskInput, SetRulesInput, TaskIdInput, TickInput,
+    ListTasksInput, MoveTaskInput, SetRulesInput, TaskIdInput, TickInput, WidenInput,
 };
 use rmcp::schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::Deserialize;
@@ -191,6 +191,27 @@ pub struct TaskIdParams {
 impl From<TaskIdParams> for TaskIdInput {
     fn from(p: TaskIdParams) -> Self {
         TaskIdInput { id: p.id }
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct WidenParams {
+    /// The task you have claimed, `T3`.
+    pub id: String,
+    /// Glob patterns to add to its `files`, at least one.
+    pub globs: Vec<String>,
+    /// One line: why the task needs them.
+    pub why: String,
+}
+
+impl From<WidenParams> for WidenInput {
+    fn from(p: WidenParams) -> Self {
+        WidenInput {
+            id: p.id,
+            globs: p.globs,
+            why: p.why,
+        }
     }
 }
 

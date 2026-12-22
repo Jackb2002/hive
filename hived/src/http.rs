@@ -272,6 +272,11 @@ pub trait Store: Send + Sync + 'static {
         Ok(Default::default())
     }
 
+    /// The `widen_files` grants of a project's tasks that have any.
+    fn widened(&self, _project: &str) -> anyhow::Result<crate::tools::Widenings> {
+        Ok(Default::default())
+    }
+
     /// The ratings of a project's tasks that have a level.
     fn risks(&self, _project: &str) -> anyhow::Result<crate::tools::Risks> {
         Ok(Default::default())
@@ -991,7 +996,7 @@ pub async fn get_project(State(store): State<SharedStore>, Path(p): Path<String>
 }
 
 /// The project route: [`get_project`]'s state, plus `gates` while any of the project's stop
-/// gates is running or queued (T20), `overlaps` and `risk` on the tasks that have them, and
+/// gates is running or queued (T20), `overlaps`, `widened` and `risk` on the tasks that have them, and
 /// `conveyor` (T21) while it is on or has decisions to show.
 async fn project_with_gates(State(app): State<AppState>, Path(p): Path<String>) -> Response {
     let name = p.clone();
@@ -1022,6 +1027,11 @@ async fn project_with_gates(State(app): State<AppState>, Path(p): Path<String>) 
         Err(e) => return internal(e),
     };
     let name = p.clone();
+    let widened = match blocking(&app.store, move |s| s.widened(&name)).await {
+        Ok(w) => w,
+        Err(e) => return internal(e),
+    };
+    let name = p.clone();
     let (risks, conveyor) = match blocking(&app.store, move |s| {
         Ok((s.risks(&name)?, s.conveyor(&name)?))
     })
@@ -1037,6 +1047,9 @@ async fn project_with_gates(State(app): State<AppState>, Path(p): Path<String>) 
             };
             if let Some(o) = overlaps.get(&id) {
                 t["overlaps"] = json!(o);
+            }
+            if let Some(w) = widened.get(&id) {
+                t["widened"] = json!(w);
             }
             if let (Some(r), Some(t)) = (risks.get(&id), t.as_object_mut())
                 && let Value::Object(rating) = json!(r)

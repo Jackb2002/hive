@@ -130,7 +130,7 @@ fn store_rules(conn: &Connection, project: &str, r: &BoardRules) -> anyhow::Resu
 }
 
 /// One trimmed, non-empty line, else `BadTask` naming `what`.
-fn one_line(text: &str, what: &str) -> ToolResult<String> {
+pub(super) fn one_line(text: &str, what: &str) -> ToolResult<String> {
     let t = text.trim();
     if t.is_empty() {
         return Err(ToolError::BadTask(format!("{what} is empty")));
@@ -219,7 +219,7 @@ fn spec(text: &str) -> ToolResult<String> {
 
 /// `files` patterns: trimmed, blank ones dropped, each one line with no comma outside `{…}`
 /// (the export writes them as a comma list: docs/board-format.md).
-fn files(items: &[String]) -> ToolResult<Vec<String>> {
+pub(super) fn files(items: &[String]) -> ToolResult<Vec<String>> {
     let out = lines(items, "a files pattern")?;
     if let Some(f) = out.iter().find(|f| !braces_balance(f)) {
         return Err(ToolError::BadTask(format!(

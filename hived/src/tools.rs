@@ -117,6 +117,45 @@ pub struct EditTaskInput {
     pub role: Option<Option<Role>>,
 }
 
+/// `widen_files` (docs/hived-contract.md#asking-for-more-files): add `globs` to a claimed
+/// task's `files`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WidenInput {
+    pub id: String,
+    pub globs: Vec<String>,
+    /// One line.
+    pub why: String,
+}
+
+/// What `widen_files` answers. A refusal is an answer, not an error: its question is kept.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Widened {
+    pub granted: bool,
+    /// The task as `list_tasks` shows it.
+    pub task: Listed,
+    /// The globs that joined `files`.
+    pub added: Vec<String>,
+    /// Granted under `rebase`: the tasks at work to rebase against. Refused: those in the way.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overlaps: Vec<Overlap>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
+    /// The question hived opened for the organiser.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<Question>,
+}
+
+/// One grant of `widen_files` whose globs are still in the task's `files`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Widening {
+    pub files: Vec<String>,
+    pub why: String,
+    pub ts: String,
+}
+
+/// Each task's grants, oldest first, by task id; tasks with none are left out.
+pub type Widenings = BTreeMap<String, Vec<Widening>>;
+
 /// What `decide` records (docs/components/organiser.md).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -315,6 +354,8 @@ pub struct Listed {
     pub view: TaskView,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overlaps: Vec<Overlap>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub widened: Vec<Widening>,
     #[serde(flatten)]
     pub rating: Rating,
 }
@@ -326,8 +367,15 @@ impl Listed {
         Listed {
             view,
             overlaps,
+            widened: vec![],
             rating: Rating::default(),
         }
+    }
+
+    /// With its entry in `widened`, if it has one.
+    pub fn with_widened(mut self, widened: &mut Widenings) -> Self {
+        self.widened = widened.remove(&self.view.task.id).unwrap_or_default();
+        self
     }
 
     /// With its entry in `risks`, if it has one.
@@ -507,8 +555,24 @@ pub trait HiveTools {
         Ok(Listed {
             view: self.claim_task(input)?,
             overlaps: vec![],
+            widened: vec![],
             rating: Rating::default(),
         })
+    }
+
+    /// The grants of the tasks that have any.
+    fn widened(&self) -> ToolResult<Widenings> {
+        Ok(Widenings::new())
+    }
+
+    /// `widen_files(id, globs, why)`: the session holding the task's claim asks for more
+    /// files. Errors: `UnknownTask`, `NotClaimed`, `BadTask`. Sends `task.files` when granted,
+    /// `question.open` when not.
+    fn widen_files(&self, input: WidenInput) -> ToolResult<Widened> {
+        let _ = input;
+        Err(ToolError::BadTask(
+            "this hived doesn't widen a task's files".into(),
+        ))
     }
 
     /// `add_task(...)`: adds a task with the next id. Errors: `BadTask`. Sends `task.added`.

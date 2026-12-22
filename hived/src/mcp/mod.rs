@@ -28,7 +28,7 @@ pub mod project;
 use crate::tools::{HiveTools, Listed, TaskView, ToolError, ToolResult};
 use params::{
     AddTaskParams, AnswerParams, AskParams, ClaimTaskParams, DecideParams, EditTaskParams,
-    ListTasksParams, MoveTaskParams, SetRulesParams, TaskIdParams, TickParams,
+    ListTasksParams, MoveTaskParams, SetRulesParams, TaskIdParams, TickParams, WidenParams,
 };
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
@@ -118,6 +118,13 @@ impl<T: HiveTools + Send + Sync + 'static> HiveServer<T> {
     }
 
     #[tool(
+        description = "Ask for files outside a claimed task's `files`, before you touch them: `globs` to add and `why`, one line. Only the session holding the claim may. `granted: true`: they are in `files` now, so carry on (keep edits small where `overlaps` is given: rebase at merge). `granted: false`: leave those files alone, keep working on what isn't blocked and report `question`, which hive opened for the organiser."
+    )]
+    async fn widen_files(&self, Parameters(p): Parameters<WidenParams>) -> CallToolResult {
+        self.run(move |t| t.widen_files(p.into())).await
+    }
+
+    #[tool(
         description = "Tick a task's done-when item once it is met: `item` is its position in the task's done-when list from `list_tasks`, counting from 1. Pass `done: false` to untick it. Answers the task."
     )]
     async fn tick(&self, Parameters(p): Parameters<TickParams>) -> CallToolResult {
@@ -202,9 +209,14 @@ impl<T: HiveTools + Send + Sync + 'static> ServerHandler for HiveServer<T> {}
 fn listed<T: HiveTools>(tools: &T, views: Vec<TaskView>) -> ToolResult<Vec<Listed>> {
     let mut overlaps = tools.overlaps()?;
     let risks = tools.risks()?;
+    let mut widened = tools.widened()?;
     Ok(views
         .into_iter()
-        .map(|v| Listed::new(v, &mut overlaps).with_risk(&risks))
+        .map(|v| {
+            Listed::new(v, &mut overlaps)
+                .with_widened(&mut widened)
+                .with_risk(&risks)
+        })
         .collect())
 }
 
@@ -268,6 +280,9 @@ impl HiveTools for Unavailable {
         Err((self.error)())
     }
     fn tick(&self, _: crate::tools::TickInput) -> ToolResult<crate::tools::TaskView> {
+        Err((self.error)())
+    }
+    fn widen_files(&self, _: crate::tools::WidenInput) -> ToolResult<crate::tools::Widened> {
         Err((self.error)())
     }
     fn ask(&self, _: crate::tools::AskInput) -> ToolResult<crate::model::Question> {

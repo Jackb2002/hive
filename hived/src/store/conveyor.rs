@@ -53,6 +53,38 @@ pub(super) fn own_rules(files: &[String]) -> bool {
     files.iter().any(up) || super::overlap::lists_overlap(files, &own)
 }
 
+/// What else hive's gates and hooks live in, which `widen_files` never grants either. Kept out
+/// of [`OWN_RULES`], so tasks that already name these don't start to ask.
+const OWN_SCRIPTS: [&str; 4] = [
+    "hooks/**",
+    "scripts/gate*",
+    "scripts/pause*",
+    "scripts/lib*",
+];
+
+/// Whether `widen_files` must refuse `globs`: they could change [`OWN_RULES`] or
+/// [`OWN_SCRIPTS`].
+pub(super) fn never_widens(globs: &[String]) -> bool {
+    let scripts: Vec<String> = OWN_SCRIPTS.iter().map(|f| f.to_string()).collect();
+    own_rules(globs)
+        || super::overlap::lists_overlap(globs, &scripts)
+        || globs.iter().any(|g| folder_in_braces(g))
+}
+
+/// `{docs/a,scripts/gate.sh}`: the pattern check splits on `/` before it reads braces, so it
+/// can't tell where this leads. When unsure, it could be anywhere.
+fn folder_in_braces(glob: &str) -> bool {
+    let mut depth = 0u32;
+    glob.chars().any(|c| {
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        depth > 0 && matches!(c, '/' | '\\')
+    })
+}
+
 /// Why a task whose files are hive's own rules is the person's.
 const OWN_RULES_ASK: &str = "its files could change hive's own rules or permissions (hive.toml or \
                              .claude settings)";

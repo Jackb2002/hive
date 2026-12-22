@@ -61,10 +61,12 @@ pub enum EventKind {
     OrganiserDecided,
     #[serde(rename = "decision.returned")]
     DecisionReturned,
+    #[serde(rename = "task.files")]
+    TaskFiles,
 }
 
 impl EventKind {
-    pub const ALL: [EventKind; 26] = [
+    pub const ALL: [EventKind; 27] = [
         EventKind::SessionStart,
         EventKind::SessionEnd,
         EventKind::AgentStart,
@@ -91,6 +93,7 @@ impl EventKind {
         EventKind::RulesChanged,
         EventKind::OrganiserDecided,
         EventKind::DecisionReturned,
+        EventKind::TaskFiles,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -121,6 +124,7 @@ impl EventKind {
             EventKind::RulesChanged => "rules.changed",
             EventKind::OrganiserDecided => "organiser.decided",
             EventKind::DecisionReturned => "decision.returned",
+            EventKind::TaskFiles => "task.files",
         }
     }
 }
@@ -295,6 +299,13 @@ pub struct EditedData {
     pub fields: Vec<String>,
 }
 
+/// `task.files`: `widen_files` granted `added` to the task's `files`, and why.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilesData {
+    pub added: Vec<String>,
+    pub why: String,
+}
+
 /// `rules.changed` (T24): how many rules the board has now.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RulesData {
@@ -352,6 +363,7 @@ pub enum EventData {
     Rules(RulesData),
     Decided(DecidedData),
     Returned(ReturnedData),
+    Files(FilesData),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -393,6 +405,7 @@ impl Event {
                 | TaskAdded
                 | TaskEdited
                 | TaskRemoved
+                | TaskFiles
         ) && self.task.is_none()
         {
             return Err(EventError::NoTask { kind });
@@ -424,6 +437,7 @@ impl Event {
                 RulesChanged => EventData::Rules(serde_json::from_value(d)?),
                 OrganiserDecided => EventData::Decided(serde_json::from_value(d)?),
                 DecisionReturned => EventData::Returned(serde_json::from_value(d)?),
+                TaskFiles => EventData::Files(serde_json::from_value(d)?),
             })
         };
         decode(data).map_err(|source| EventError::BadData { kind, source })
