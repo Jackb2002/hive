@@ -14,6 +14,13 @@ One entry per failure that changed hive, or that the person agreed should change
 
 <!-- entries below -->
 
+### 2026-12-22: conveyor's first real trial needed one yes to start its tasks (T34)
+- What happened: in a scratch project with its own hived, conveyor started, merged and archived two tasks. It answered a question from the spec and sent one task back over a real bug, with nobody involved. But the app refused both starts until the person said "Start without cwd", so "no question asked" was not met.
+- Why: `/hive:organise` always passes the project's folder as `cwd`, and the app refuses that when the organiser already runs there. A session also can't open one in another project, so the person had to open the trial's organiser.
+- What changed in hive: nothing yet. Proposed, on the board: start without `cwd` from the project root, then run the trial again with a third task that starts only after a merge.
+- Also seen, nothing yet: `agent.stop` events with an empty role; archived sessions whose worktrees and branches remain; `pause.sh` failing outside the project root, after which a merge went ahead; long questions overflowing their dashboard cards at 1024 px; `/hive:merge`'s "Merge T1: …" message against the project's commit style; and `/hive:review` not saying who commits the tester's edits, whether a child asks about low findings in conveyor mode, or which severity counts when two agents disagree.
+- Seen in T31: the gate gives no sign that it is waiting or running, and doesn't record how long it queued.
+
 ### 2026-12-22: the gate skipped every task session in its own worktree
 - What happened: hive recorded 2 gate runs on 2026-12-22, none after 16:25, while tasks were built and merged all evening. The conveyor trial (T34) recorded none, yet both its tasks moved on with the reason "gate passed". Tests did run, because sessions ran them by hand and the organiser ran them on `main`, but nothing enforced it.
 - Why: the desktop app gives a session in a worktree the main checkout as `CLAUDE_PROJECT_DIR`. The gate looked there, found nothing changed and skipped. It also skipped committed work, and `/hive:build` wrote "gate passed" because the agent had finished, not because a pass was recorded. `checks.on_edit` formatted the main checkout too, and events carried its branch, which is the cause of the "gate runs not attributed to tasks" lesson below: many runs recorded before this probably checked the main checkout.
