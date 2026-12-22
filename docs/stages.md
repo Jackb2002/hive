@@ -17,8 +17,8 @@ backlog → spec → planned → building → verifying → review → needs-you
 | `planned` | On the board with dependencies and file limits. **Ready** = planned with every dependency `done` | Lead (planner) | An agent claims it |
 | `building` | An agent is working on it in its own worktree | Senior | The gate (lint + tests) lets the agent finish: it passed, or its retries are used up |
 | `verifying` | The gate's result is in: a short step before the next stage. The gate itself runs while the task is in `building` | `/hive:build` | Passed → `review`, or `needs-you` if [manual items](board-format.md#manual-items) are unticked; retries used up → `needs-you` |
-| `review` | Reviewer and tester agents on the diff | Lead + Junior | No blocking findings (critical or high, or a failing tester test). Clean → `needs-you` (merge). `/hive:merge` then merges with or without your approval, depending on `[workflow] needs_you` |
-| `needs-you` | Waiting for a person: manual checks, merge, decision, answer or permission | You | You act; after manual checks are ticked → `review` |
+| `review` | Reviewer and tester agents on the diff | Lead + Junior | No blocking findings (critical or high, or a failing tester test). Blocking findings → back to `building`. Clean → `needs-you` (merge). `/hive:merge` then merges with or without your approval, depending on `[workflow] needs_you` |
+| `needs-you` | Waiting for a person: manual checks, merge, decision, answer or permission | You | You act: manual checks ticked → `review`; merged → `done`; sent back, or a merge that conflicts or fails its checks → `building` |
 | `done` | Merged | — | — |
 | `blocked` | Can't continue; the reason is recorded | Whoever unblocks it | Reason cleared |
 

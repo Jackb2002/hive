@@ -85,7 +85,7 @@ Per source:
 One inline strip under the card, in the target column, reusing the action form used by "Send back" (`formAction`: same busy key pattern `drag:T3`, same `act-msg` line, same Enter to send and Escape to cancel). Text is the question; one decision; nothing is sent until Yes.
 | From → to | Question | Reason box | Buttons | Sends |
 |---|---|---|---|---|
-| any back to `building` (verifying, review, needs-you) | "Send T3 back to building? What needs fixing?" | yes, required (Yes stays off while empty) | **Send back** / Cancel | `POST …/tasks/T3/move {to:"building", reason}` |
+| any back to `building` (verifying, review, needs-you) | "Send T3 back to building? What needs fixing?" | yes, required (an empty one says so and sends nothing) | **Send back** / Cancel | `POST …/tasks/T3/move {to:"building", reason}` |
 | backlog → spec, spec → planned | "Move T3 to Spec?" / "Move T3 to Planned?" | no | **Move** / Cancel | move `{to}` |
 | building → verifying | "Move T3 to verifying? The gate normally does this." | optional ("why?") | **Move** / Cancel | move `{to, reason}` |
 | verifying → review, verifying/review → needs-you | "Move T3 to Review?" / "Move T3 to Needs you? Why does it need a person?" | needs-you: required | **Move** / Cancel | move |
@@ -144,7 +144,7 @@ Announcements in one visually hidden `aria-live="polite"` region: "Picked up T3.
 - Touch: the same pointer events, long-press (300 ms) starts a drag; the buttons stay available everywhere.
 
 ### Busy, redraws and reconnects
-- A held card and an open question count as busy (T18): `S.ui.busy["drag"]` is set from pick-up until the drop closes or is cancelled, and `S.ui.open["drag:T3"]` for the strip, so `whenIdle` redraws wait and the board does not re-render under the pointer. Snapshots are still absorbed into state; they paint after the drag ends.
+- A held card and an open question count as busy (T18): `S.ui.busy["drag"]` is set from pick-up until the drop closes or is cancelled, and `S.dq` holds the question (until it has been left alone for 60 s), so `whenIdle` redraws wait and the board does not re-render under the pointer. Snapshots are still absorbed into state; they paint after the drag ends.
 - If the stream drops mid-drag (T10 `reconnecting…`, `isStale()`): the drag is cancelled, the card returns, and the banner says "Lost the connection; nothing was sent." An open question closes too, with "Lost the connection; nothing was sent. Drop it again." on the card. If the card's stage changed meanwhile (another window moved it) the strip closes with "T3 moved to X while you were deciding; ask again."
 - While sending, a reconnect doesn't cancel the request; the result line shows when it lands.
 
@@ -154,9 +154,9 @@ Announcements in one visually hidden `aria-live="polite"` region: "Picked up T3.
 | no token on the page | the same text the other actions show; drag still lights columns, and the drop shows the error line |
 | hived unreachable / 5xx | "Can't reach hived: <text>", or hived's own text for a 5xx, in red; the strip stays open and Yes works again |
 | long title | one line in ghost and question ("Send T3 back to building?" never includes the title) |
-| long reason | the box grows to 4 lines then scrolls; sent as typed |
+| long reason | a one-line box that scrolls sideways |
 | empty column | "Drop here" placeholder while dragging |
-| needs-you lane and board both hold the card | one drag state; the strip appears where the drag started |
+| needs-you lane and board both hold the card | one drag state; the question opens in the target column, and Cancel puts focus back where the drag started |
 | dropping on the card's own column | no-op, no message |
 
 ### `?demo`
