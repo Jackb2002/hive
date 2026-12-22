@@ -115,7 +115,7 @@ impl Project {
         let child = SqliteStore::open(&self.dir.join("hive.db"))
             .unwrap()
             .with_project("kiln")
-            .with_session(&format!("s-{id}"));
+            .with_session(format!("s-{id}"));
         child
             .claim_task(ClaimTaskInput {
                 id: id.into(),

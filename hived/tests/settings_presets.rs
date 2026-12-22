@@ -299,10 +299,10 @@ fn the_screen_fills_the_form_warns_and_says_what_it_turned_off() {
         }
         // Name, checks and file lists: not one of them is touched.
         for (k, v) in &mine {
-            if k.starts_with("project.") || k.starts_with("checks.") {
-                if let Some(now) = s["form"].get(k) {
-                    assert_eq!(now, v.as_str(), "{}: {k}", p.name);
-                }
+            if (k.starts_with("project.") || k.starts_with("checks."))
+                && let Some(now) = s["form"].get(k)
+            {
+                assert_eq!(now, v.as_str(), "{}: {k}", p.name);
             }
         }
         for k in s["changed"].as_array().unwrap() {
