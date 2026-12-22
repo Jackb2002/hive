@@ -16,6 +16,7 @@ const ask = (t: string, q: string) => ({ reason: 'answer', task: t, question: q,
 
 function world(on: On) {
   const toasts: string[] = []
+  const shown: { text: string; place?: string; key?: string; priority?: string }[] = []
   const snap: { needs_you: unknown[]; conveyor?: unknown; paused: unknown } = {
     needs_you: [],
     conveyor: { on: true, decisions: [], with_organiser: [] },
@@ -37,7 +38,10 @@ function world(on: On) {
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('ui.status', () => ({ value: undefined }))
-  on('ui.toast', () => ({ value: undefined }))
+  on('ui.toast', (_, e) => {
+    shown.push(e)
+    return { value: undefined }
+  })
   // Raised items are read from the notification: it carries the same line as the toast.
   on('ui.notify', (_, e) => {
     toasts.push(JSON.stringify(e).match(/hive · Q\d needs an answer/)?.[0] ?? JSON.stringify(e))
@@ -69,7 +73,7 @@ function world(on: On) {
     return reply(404, { error: 'no route' })
   })
 
-  return { snap, clock, toasts }
+  return { snap, clock, toasts, shown }
 }
 
 const PANE = {
@@ -114,6 +118,19 @@ test('what the organiser has first is marked, not toasted or counted, until it i
   w.snap.paused = { since: SINCE, by: 'dashboard' }
   await poll(w)
   expect(await ui.find({ type: 'Text', text: /^conveyor on, paused$/ })).toBeTruthy()
+})
+
+test('a new needs-you item is toasted with options the app accepts', async ($, on) => {
+  const w = world(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await settle(w)
+  w.snap.needs_you = [ask('T1', 'Q1'), { ...ask('T1', 'Q1'), reason: 'merge' }]
+  await poll(w)
+  // One toast for both: a second line waiting on the bar would be pushed out by a third.
+  // The test runner drops a toast the app would refuse (ToastOptions), so it never gets here.
+  expect(w.shown.map(t => t.text)).toEqual(['hive · 2 new: Q1 needs an answer · T1 ready to merge'])
+  expect(w.shown[0]?.place).toBe('bar')
+  expect(w.shown[0]?.key).toMatch(/^[A-Za-z0-9_-]{1,64}$/)
 })
 
 test('a hived without conveyor shows no conveyor line and toasts as before', async ($, on) => {

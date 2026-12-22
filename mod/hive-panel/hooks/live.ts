@@ -143,6 +143,18 @@ export async function isOrganiser($: EngineInterface, main: string): Promise<boo
   }
 }
 
+/** At most this many new items are named in one toast; the rest are counted. */
+const TOAST_ITEMS = 3
+
+/** The one toast for the items new in a refresh: "hive · T4 ready to merge", or "hive · 2 new: …". */
+function toastLine(fresh: NeedsYouItem[], s: ProjectState): string {
+  const lines = fresh.slice(0, TOAST_ITEMS).map(n => itemLine(n, s))
+  if (fresh.length === 1) return `hive · ${lines[0]}`
+  const more = fresh.length - lines.length
+
+  return `hive · ${fresh.length} new: ${lines.join(' · ')}${more ? ` · and ${more} more` : ''}`
+}
+
 /** Toast (and notify, if they've left) each needs-you item not seen before. First load only records. */
 async function raiseNew($: EngineInterface, s: ProjectState, first: boolean): Promise<void> {
   const known = new Set(await read($, seen))
@@ -155,9 +167,11 @@ async function raiseNew($: EngineInterface, s: ProjectState, first: boolean): Pr
   if (first || fresh.length === 0) return
   const lo = await read($, live)
   if (!lo.organiser) return
+  // One toast for them all: on the bar only one of a mod's lines waits, so one each would push the
+  // others out unseen. The app drops a key without `place: 'bar'`, or with other than letters, digits, _ and -.
+  $.ui.toast(toastLine(fresh, s), { place: 'bar', key: 'hive_needs_you' })
   for (const n of fresh) {
     const line = `hive · ${itemLine(n, s)}`
-    $.ui.toast(line, { key: `hive:${itemKey(n)}` })
     void $.ui
       .notify(line, { title: `hive · ${s.name}`, key: `hive:${itemKey(n)}`, untilBack: true })
       .catch(() => undefined)
