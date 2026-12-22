@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # PostToolUse: run checks.on_edit (fast formatting). Exit 2 sends output back to Claude.
 source "$(dirname "$0")/lib.sh"
-cat > /dev/null  # hook input on stdin isn't needed
+input="$(cat)"
 [ -f "$HIVE_TOML" ] || exit 0
+hive_use_session_dir edit   # the copy the edited file is in
 cmd="$(hive_get on_edit)"
 [ -n "$cmd" ] || exit 0
 

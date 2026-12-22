@@ -243,8 +243,10 @@ gate old q1 SECS=0; wait $gate_pid; rc=$?
 }
 
 names="turns failed paused killed handover gone absent"
-for n in $names; do ( "scenario_$n" ) > "$root/$n.results" 2>&1 & done
+for n in $names; do [ "$n" = absent ] || ( "scenario_$n" ) > "$root/$n.results" 2>&1 & done
 wait
+# By itself: it times a gate, and the others slow the machine down.
+( scenario_absent ) > "$root/absent.results" 2>&1
 for n in $names; do cat "$root/$n.results"; done
 # 24 checks: a scenario that died early counts as a failure too.
 passed="$(cat "$root"/*.results | grep -c '^PASS')"
