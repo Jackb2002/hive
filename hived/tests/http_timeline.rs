@@ -229,6 +229,14 @@ assert.equal(text[0], "10 findings · 1 high, 4 medium, 5 low");
 assert.equal(text.length, 10);
 assert.equal(text[9], "+2 more");
 
+// ----- critical and the drawer's other bad words are high; the row keeps the word
+for (const word of ["critical", "blocking", "High"]) {
+  const l = TL.layout(TL.build({ events: [ev(H, "review.finding", "T8", { severity: word, file: "f", summary: "s" })], tasks: [], range: { kind: "day" }, now }), 800);
+  const mark = l.lanes[0].items[0];
+  assert.equal(mark.worst, "high", word);
+  assert.deepEqual(TL.tip(mark, { lane: "T8" }), ["1 finding · 1 high", `${word} · f: s`]);
+}
+
 // ----- 2,000 events stay quick
 const many = [];
 let at = 6 * 24 * H;

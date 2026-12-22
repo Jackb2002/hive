@@ -39,7 +39,7 @@ A **Pause** button turns the project's checks off or on. The footer shows the bu
 | **Lanes** | A task with an event in the range, or in a stage other than done or backlog during it, in order of first activity. **No task** is first: gate runs and findings that name no task (hover for the branch); the page never guesses one |
 | **Bars** | The stage, in the board's colours; `done` is a thin line; very short stages in a row become one mark that lists them |
 | **Waiting on you** | The `needs-you` stage, hatched over the whole lane |
-| **Marks** | Gate runs (green dot, red diamond) on top, review findings (triangle, by worst of high, medium, low; other words count as low) below; close ones share a mark with a count |
+| **Marks** | Gate runs (green dot, red diamond) on top, review findings (triangle, by worst of high, medium, low; critical, and any other word the task drawer shows as bad, counts as high; the rest as low) below; close ones share a mark with a count |
 
 Hover or focus shows the event; a click or Enter pins it and offers **Open T12**; Escape closes it. Each lane is one Tab stop: arrows move along and between lanes. **Play** replays the range in 60, 30 or 10 seconds with a playhead, shading what hasn't happened yet; events arriving meanwhile are counted, and drawn on **Stop** or at the end. `?demo&events=2000` serves a generated log.
 

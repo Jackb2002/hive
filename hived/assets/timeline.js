@@ -26,7 +26,13 @@ const TL = (() => {
   const sameDay = (a, b) => midnight(a) === midnight(b);
   /** `2026-12-21` in local time, as a date input takes it. */
   const dateValue = (t) => { const d = new Date(t); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
-  const fromDateValue = (s) => { const m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(s || ""); return m ? new Date(+m[1], +m[2] - 1, +m[3]).getTime() : NaN; };
+  const fromDateValue = (s) => {
+    const m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(s || "");
+    if (!m) return NaN;
+    const d = new Date(2000, 0, 1);
+    d.setFullYear(+m[1], +m[2] - 1, +m[3]); // unlike new Date(y, …), keeps years before 100
+    return d.getMonth() === +m[2] - 1 && d.getDate() === +m[3] ? d.getTime() : NaN;
+  };
 
   function duration(ms) {
     const s = Math.max(0, Math.round(ms / 1000));
@@ -72,18 +78,29 @@ const TL = (() => {
    * needs}]. `own` is the task's events from timed(), `snap` its row in the state (or undefined).
    */
   function stages(own, snap, from, to, logStart) {
+    // Each removal ends a life; a task added again starts another.
+    const lives = [[]];
+    for (const x of own) {
+      lives[lives.length - 1].push(x);
+      if (x.e.kind === "task.removed") lives.push([]);
+    }
+    return lives.flatMap((life, i) => oneLife(life, i === lives.length - 1 ? snap : undefined, from, to, i ? life[0]?.t : logStart, i));
+  }
+
+  function oneLife(own, snap, from, to, start, n) {
     const moves = own.filter((x) => x.e.kind === "task.stage" && x.e.data && x.e.data.to);
     const added = own.find((x) => x.e.kind === "task.added");
-    let removed = null;
-    for (const x of own) if (x.e.kind === "task.removed") removed = x.t;
-    const born = added ? added.t : logStart;
+    const removed = own.find((x) => x.e.kind === "task.removed")?.t ?? null;
+    const born = added ? added.t : start;
+    const first = n ? `init:${n}` : "init";
     // What it was doing before the first move we have, and since when.
     let cur = null;
     if (moves.length) {
-      if (moves[0].e.data.from) cur = { stage: moves[0].e.data.from, real0: born, reason: null, key: "init" };
+      if (moves[0].e.data.from) cur = { stage: moves[0].e.data.from, real0: born, reason: null, key: first };
     } else if (snap) {
       const since = Date.parse(snap.stage_since);
-      cur = { stage: snap.stage, real0: Number.isNaN(since) ? born : Math.max(born, since), reason: null, key: "init" };
+      // The state knows when the stage began, even if that is before the log.
+      cur = { stage: snap.stage, real0: Number.isNaN(since) ? born : added ? Math.max(added.t, since) : since, reason: null, key: first };
     }
     const all = [];
     for (const m of moves) {
@@ -167,9 +184,10 @@ const TL = (() => {
     }
     if (to > start || !pieces.length) pieces.push({ t0: start, t1: to, quiet: false });
     const breaks = pieces.filter((p) => p.quiet).length;
-    const active = pieces.length - breaks;
+    let active = pieces.length - breaks;
     let gap = breaks ? Math.min(BREAK_PX, width / 3 / breaks) : 0;
-    if (!active) gap = width / breaks;
+    // Nothing but quiet still leaves two thirds of the plot: the start gets a stretch of its own.
+    if (!active) { pieces.unshift({ t0: from, t1: from, quiet: false }); active = 1; }
     const room = width - gap * breaks;
     // Every stretch of activity gets a little room, even a single event.
     const least = active ? Math.min(GATE_PX, room / active) : 0;
@@ -224,8 +242,8 @@ const TL = (() => {
     }));
   }
 
-  /** high, medium or low; any other word counts as low. */
-  const severity = (e) => { const s = String(e.data?.severity || "").toLowerCase(); return s === "high" || s === "medium" ? s : "low"; };
+  /** high (also critical, and any word the task drawer shows as bad), medium or low (any other). */
+  const severity = (e) => { const s = String(e.data?.severity || "").toLowerCase(); return /block|high|crit/.test(s) ? "high" : s === "medium" ? s : "low"; };
   const RANK = { high: 0, medium: 1, low: 2 };
 
   /** Groups of marks within `px` of the group's first: [{x, list}]. */
@@ -317,6 +335,7 @@ const TL = (() => {
     const name = (s) => (s === "needs-you" ? "Waiting on you" : labels[s] || s);
     if (item.type === "bar" || item.type === "wait") {
       const seg = item.seg;
+      if (seg.real0 > cut) return [who];
       const lines = [`${who} · ${name(seg.stage)} · ${span(seg, from, to, cut)}`];
       if (seg.reason) lines.push(seg.reason);
       for (const n of seg.needs || []) if (n.t <= cut) lines.push(`needs you: ${reasons[n.e.data?.reason] || n.e.data?.reason || ""}`);
@@ -324,6 +343,7 @@ const TL = (() => {
     }
     if (item.type === "merged") {
       const segs = item.segs.filter((s) => s.t0 <= cut);
+      if (!segs.length) return [who];
       return [`${who} · ${segs.length} short stages`, ...segs.map((s) => `${name(s.stage)} · ${hhmmss(s.real0)} · ${duration(Math.min(s.real1 ?? to, cut, to) - s.real0)}`)];
     }
     const list = item.list.filter((m) => m.t <= cut);
@@ -333,7 +353,7 @@ const TL = (() => {
       const row = (m, head) => {
         const d = m.e.data || {};
         return [`${head}${d.result === "pass" ? "passed" : "failed"}`, d.attempt != null && `attempt ${d.attempt} of ${d.max}`,
-          d.seconds != null && `${Math.round(d.seconds)}s`, m.e.branch, hhmmss(m.t)].filter(Boolean).join(" · ");
+          d.seconds != null && Number.isFinite(Number(d.seconds)) && `${Math.round(d.seconds)}s`, m.e.branch, hhmmss(m.t)].filter(Boolean).join(" · ");
       };
       if (list.length === 1) return [row(list[0], "Gate ")];
       const failed = list.filter((m) => m.e.data?.result !== "pass").length;
@@ -353,7 +373,6 @@ if (typeof module !== "undefined") module.exports = TL;
 
 // ---------- the view ----------
 
-const TL_PAGES = 50;          // of 1,000 events: beyond this the page says it stopped
 const TL_REDRAW_MS = 1000;    // live events redraw the lanes at most this often
 const TL_SPEEDS = [60, 30, 10];
 const TL_ITEM = "[data-tl]";  // every focusable mark and lane label
@@ -363,10 +382,10 @@ const tlHref = (name) => `${projectHref(name)}/timeline`;
 function tlMount() {
   tlUnmount();
   const v = (S.tl = {
-    name: S.name, byId: new Map(), loading: true, error: null, capped: false, paged: null,
+    name: S.name, byId: new Map(), loading: true, error: null, paged: null,
     range: "day", since: "", speed: 30, replay: null, newCount: 0,
     lay: null, model: null, width: 0, timer: null, last: 0, dirty: false,
-    tip: { key: null, pinned: false, timer: null, el: null },
+    tip: { key: null, pinned: false, timer: null, el: null, dismissed: null },
   });
   const seg = (key, label) => h("button", { type: "button", class: "tl-range", "data-fk": `tl:range:${key}`, dataset: { range: key }, onclick: () => tlSetRange(key) }, label);
   v.date = h("input", { type: "date", "aria-label": "Since date", "data-fk": "tl:date", onchange: (e) => tlSetRange("since", e.target.value) });
@@ -397,6 +416,7 @@ function tlMount() {
   v.root.addEventListener("focusout", tlBlur);
   v.root.addEventListener("click", tlClick);
   v.root.addEventListener("keydown", tlKey);
+  v.root.addEventListener("pointerleave", () => { v.tip.dismissed = null; });
   // The lanes are placed in px, so a new width means a new layout.
   let wait = null;
   v.observer = new ResizeObserver(() => {
@@ -427,15 +447,16 @@ async function tlLoad(v) {
   if (v.fetching) { v.again = true; return; }
   v.fetching = true;
   try {
-    let pages = 0;
     for (;;) {
       const after = v.paged == null ? "" : `&after=${v.paged}`;
       const evs = await getJSON(`/api/projects/${enc(v.name)}/events?limit=1000${after}`);
       if (S.tl !== v) return;
       tlTake(v, evs);
-      if (evs.length) v.paged = evs[evs.length - 1].id;
-      if (evs.length < 1000) break;
-      if (++pages >= TL_PAGES) { v.capped = true; break; }
+      // A page that brings no higher id ends it too, so a confused server can't loop us forever.
+      const top = evs.reduce((max, e) => (e.id > max ? e.id : max), v.paged ?? -Infinity);
+      const moved = top > (v.paged ?? -Infinity);
+      if (moved) v.paged = top;
+      if (evs.length < 1000 || !moved) break;
       if (v.loading) tlRender();
     }
     v.error = null;
@@ -533,6 +554,11 @@ const tlPlotWidth = () => {
 function tlDraw() {
   const v = S.tl;
   if (!v) return;
+  v.drawing = true; // rebuilding removes the focused mark: that blur isn't the person's
+  try { tlBuild(v); } finally { v.drawing = false; }
+}
+
+function tlBuild(v) {
   v.lay = null;
   v.items = [];
   v.width = 0;
@@ -557,7 +583,7 @@ function tlDraw() {
     lanes);
   const top = document.querySelector(".top");
   chart.style.setProperty("--tl-top", `${top ? top.offsetHeight : 0}px`);
-  put(v.body, v.capped ? h("p", { class: "faint small" }, `Stopped after ${(TL_PAGES * 1000).toLocaleString("en-GB")} events: the newest ones are missing.`) : null, chart);
+  put(v.body, chart);
   v.width = tlPlotWidth();
   const lay = (v.lay = TL.layout(m, Math.max(100, v.width)));
   const breaks = lay.ax.pieces.filter((p) => p.quiet);
@@ -714,6 +740,7 @@ function tlSeek(pos) {
   r.pos = Math.min(1, Math.max(0, pos));
   if (!r.playing && r.pos >= 1) return tlEnd();
   tlPaint();
+  tlControls(); // Stop and the button's word, also when the scrubber started the replay
 }
 
 /** The full view again; events stored during the replay are drawn. */
@@ -836,6 +863,9 @@ function tlLater() {
 function tlOver(e) {
   const it = tlOf(e.target);
   const t = S.tl.tip;
+  // Closed with Escape under a resting pointer: a redraw's new element must not bring it back.
+  if (t.dismissed && it?.el.dataset.fk === t.dismissed) return;
+  t.dismissed = null;
   if (!it || t.pinned || it.el.contains(e.relatedTarget)) return;
   clearTimeout(t.timer);
   t.timer = setTimeout(() => tlShow(it, false), 100);
@@ -851,13 +881,18 @@ function tlFocus(e) {
   if (!el) return;
   // Roving tabindex: the lane's Tab stop is wherever its focus last was.
   for (const other of el.closest(".tl-lane").querySelectorAll(TL_ITEM)) other.tabIndex = other === el ? 0 : -1;
+  // A focus that a redraw put back (dashboard.js's keepFocus) opens and closes nothing.
+  if (typeof restoringFocus !== "undefined" && restoringFocus) return;
   const it = tlOf(el);
   const t = S.tl.tip;
   if (it && !(t.pinned && t.key === el.dataset.fk)) tlShow(it, false);
   else if (!it && !t.pinned) tlHideTip();
 }
 
-function tlBlur() { if (S.tl && !S.tl.tip.pinned) tlHideTip(); }
+function tlBlur(e) {
+  const v = S.tl;
+  if (v && !v.drawing && !v.tip.pinned && v.tip.key === e.target.dataset.fk) tlHideTip();
+}
 
 function tlClick(e) {
   const el = e.target.closest(TL_ITEM);
@@ -909,6 +944,7 @@ if (typeof window !== "undefined") window.addEventListener("keydown", (e) => {
   const key = t.key;
   if (inTip) S.tl.body.querySelector(`[data-fk="${CSS.escape(key)}"]`)?.focus();
   tlHideTip();
+  t.dismissed = key;
 }, true);
 if (typeof window !== "undefined") window.addEventListener("pointerdown", (e) => {
   const t = typeof S === "undefined" ? null : S.tl?.tip;

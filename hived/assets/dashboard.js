@@ -163,6 +163,9 @@ function setLive(mode) {
   el.querySelector("span").textContent = mode === "live" ? "live" : mode === "wait" ? "reconnecting…" : "offline";
 }
 
+/** True while keepFocus puts focus back: the person didn't move it (timeline.js opens nothing). */
+let restoringFocus = false;
+
 /** Runs a redraw, keeping focus and the caret in the control with the same data-fk. */
 function keepFocus(fn) {
   const a = document.activeElement;
@@ -173,7 +176,8 @@ function keepFocus(fn) {
   if (!key) return;
   const b = document.querySelector(`[data-fk="${CSS.escape(key)}"]`);
   if (!b || b === document.activeElement) return;
-  b.focus({ preventScroll: true });
+  restoringFocus = true;
+  try { b.focus({ preventScroll: true }); } finally { restoringFocus = false; }
   if (sel) try { b.setSelectionRange(sel[0], sel[1]); } catch (_) { /* not a text field */ }
 }
 
