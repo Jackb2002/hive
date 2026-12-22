@@ -157,7 +157,8 @@ async function raiseNew($: EngineInterface, s: ProjectState, first: boolean): Pr
   if (!lo.organiser) return
   for (const n of fresh) {
     const line = `hive · ${itemLine(n, s)}`
-    $.ui.toast(line, { key: `hive:${itemKey(n)}` })
+    // The app drops a keyed toast unless it is on the bar and its key is letters, digits, _ and -.
+    $.ui.toast(line, { place: 'bar', key: `hive_${itemKey(n).replace(/[^A-Za-z0-9-]/g, '_')}` })
     void $.ui
       .notify(line, { title: `hive · ${s.name}`, key: `hive:${itemKey(n)}`, untilBack: true })
       .catch(() => undefined)
