@@ -860,3 +860,55 @@ fn a_failure_partway_undoes_the_renames_and_edits() {
     assert!(r.files(M).contains(&"0002_mine.sql".to_string()));
     assert_eq!(String::from_utf8_lossy(&out.stdout), "");
 }
+
+/// Runs the script on a collided branch with `shell` loaded first, to make a command fail.
+fn run_with_shell(tag: &str, shell: &str) -> (Repo, Output) {
+    let r = collided(
+        tag,
+        &[
+            ("db dir/migrations/0002_mine.sql", "m;\n"),
+            ("a.txt", "0002_mine\n"),
+        ],
+    );
+    r.git(&["rebase", "-q", "main"]);
+    // Untracked, and inside the scratch repo so it goes with it.
+    r.write("fail.sh", shell);
+    let env = r.root.join("fail.sh").to_string_lossy().replace('\\', "/");
+    let out = r.run_with(&[], &[("BASH_ENV", &env)]);
+    (r, out)
+}
+
+#[test]
+fn a_rewrite_that_fails_never_empties_a_file() {
+    let (r, out) = run_with_shell(
+        "sed-fails",
+        "sed() { case \"$*\" in *-f*/first*) return 1 ;; esac; command sed \"$@\"; }\n",
+    );
+    let err = String::from_utf8_lossy(&out.stderr).to_string();
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(err.contains("undid its changes"), "{err}");
+    assert_eq!(r.read("a.txt"), "0002_mine\n");
+    assert_eq!(
+        r.git(&["status", "--porcelain", "--untracked-files=no"]),
+        ""
+    );
+}
+
+#[test]
+fn an_undo_that_fails_says_so() {
+    let (r, out) = run_with_shell(
+        "undo-fails",
+        "git() { case \"$1 ${3-}\" in mv*.renumber-1) return 1 ;; esac; command git \"$@\"; }\n",
+    );
+    let err = String::from_utf8_lossy(&out.stderr).to_string();
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(!err.contains("undid its changes"), "{err}");
+    assert!(err.contains("git reset --hard HEAD"), "{err}");
+    // The advice works.
+    r.git(&["reset", "-q", "--hard", "HEAD"]);
+    assert!(r.files(M).contains(&"0002_mine.sql".to_string()));
+    assert_eq!(
+        r.git(&["status", "--porcelain", "--untracked-files=no"]),
+        ""
+    );
+}

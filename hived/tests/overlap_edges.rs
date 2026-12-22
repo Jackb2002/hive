@@ -393,7 +393,7 @@ fn a_blocked_claimed_task_keeps_its_serial_files() {
 }
 
 #[test]
-fn a_blocked_task_back_to_building_may_not_join_an_overlap_under_refuse() {
+fn a_blocked_task_back_to_building_still_joins_an_overlap_under_refuse() {
     // Pins behaviour from before T25, not a wish: plain file overlaps only count tasks in
     // building, verifying or review, so a blocked task's partner can start, and moving the
     // blocked one back isn't checked.
@@ -728,9 +728,8 @@ fn a_listed_entry_with_overlaps_round_trips_and_an_empty_one_is_absent() {
 #[test]
 fn a_pattern_with_many_double_stars_is_answered_in_bounded_time() {
     // Two patterns that cannot share a path, each with 14 `**/` before its last segment.
-    // The matcher tries every split of those `**`, so the answer takes about 20 s (about 3x
-    // per extra `**`; 12 take 2 s). The claim runs inside the store's write lock, so every
-    // session waits for it. The answer should come in well under 5 s.
+    // Trying every split of those `**` took about 20 s, inside the store's write lock, before
+    // the matcher remembered its answers. It should come in well under 5 s.
     let many = |tail: &str| format!("{}{tail}", "**/".repeat(14));
     let p = project("many-stars", Some(&rebase()));
     p.edit("T1", Some(&[many("a?").as_str()]), None).unwrap();

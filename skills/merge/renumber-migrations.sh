@@ -64,15 +64,21 @@ unfinished=0
 # Rewritten files get their old text back, then the renames are undone, last first. Only what
 # this run changed is touched.
 undo() {
+  failed=0
   while IFS='	' read -r n file; do
     cmp -s "$tmp/saved.$n" "$file" && continue
-    cat "$tmp/saved.$n" >"$file" && git add -- "$file"
+    cat "$tmp/saved.$n" >"$file" && git add -- "$file" || failed=1
   done <"$tmp/saved"
   sed '1!G;h;$!d' "$tmp/moved" >"$tmp/back"
   while IFS='	' read -r from to; do
-    git mv -- "$to" "$from"
+    git mv -- "$to" "$from" || failed=1
   done <"$tmp/back"
-  echo "renumber-migrations: undid its changes" >&2
+  if [ "$failed" = 0 ]; then
+    echo "renumber-migrations: undid its changes" >&2
+  else
+    # Safe to reset: this only starts with no uncommitted changes to tracked files.
+    echo "renumber-migrations: could not undo all its changes; run \`git reset --hard HEAD\` in $top" >&2
+  fi
 }
 leave() {
   status=$?
@@ -282,10 +288,9 @@ awk -v out="$tmp" '
 bytes=
 sed -b -e p </dev/null >/dev/null 2>&1 && bytes=-b
 
-{
-  changed AMT
-  cut -f2 "$tmp/plan"
-} | sort -u >"$tmp/files"
+changed AMT >"$tmp/touched"
+cut -f2 "$tmp/plan" >>"$tmp/touched"
+sort -u "$tmp/touched" >"$tmp/files" || die "can't list the changed files"
 : >"$tmp/updated"
 : >"$tmp/checks"
 n=0
@@ -303,8 +308,10 @@ while IFS= read -r file; do
       done >>"$tmp/checks"
   done <"$tmp/unsure"
   [ -s "$tmp/first" ] || continue
-  sed $bytes -f "$tmp/first" <"$file" | sed $bytes -f "$tmp/second" >"$tmp/content" \
-    || die "can't rewrite $file"
+  # Two steps, not a pipe: a pipe hides the first one failing, which would empty the file.
+  sed $bytes -f "$tmp/first" <"$file" >"$tmp/marked" || die "can't rewrite $file"
+  sed $bytes -f "$tmp/second" <"$tmp/marked" >"$tmp/content" || die "can't rewrite $file"
+  [ -s "$tmp/content" ] || die "rewriting $file left it empty"
   cmp -s "$tmp/content" "$file" && continue
   n=$((n + 1))
   cp -- "$file" "$tmp/saved.$n" || die "can't keep a copy of $file"

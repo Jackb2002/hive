@@ -27,11 +27,12 @@ pub fn patterns_overlap(a: &str, b: &str) -> bool {
 /// Whether every path `small` could name, `big` names too. When unsure, `false`.
 pub fn covers(big: &str, small: &str) -> bool {
     // A literal last segment may name a folder, so `segments` lets it run on. Under a
-    // pattern that stops at files (`a/{b,c}.rs`), take `a/c.rs` as the file it names.
-    let explicit = small.trim_end_matches('/').ends_with("**");
+    // pattern that stops at files (`a/{b,c}.rs`), take `a/c.rs` as the file it names. A last
+    // segment with no dot (`a/sub`) may be a folder, so it keeps running on.
+    let last = small.trim().rsplit(['/', '\\']).next().unwrap_or("");
+    let file = !has_meta(last) && last.contains('.');
     let (big, mut small) = (segments(big), segments(small));
-    if !explicit && big.last().is_some_and(|s| s != "**") && small.last().is_some_and(|s| s == "**")
-    {
+    if file && big.last().is_some_and(|s| s != "**") && small.last().is_some_and(|s| s == "**") {
         small.pop();
     }
     !big.is_empty() && !small.is_empty() && within(&big, &small, 0, 0, &mut memo(&big, &small))
@@ -223,6 +224,7 @@ mod tests {
         let no = [
             ("core/api.rs", "core/**"),
             ("core/*", "core/**"),
+            ("core/*", "core/sub"),
             ("core/a.rs", "core/b.rs"),
             ("src/*.rs", "src/*"),
             ("src/*_impl.rs", "src/store_*.rs"),
