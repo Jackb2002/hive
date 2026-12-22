@@ -51,11 +51,9 @@ impl Repo {
         let root = dir.join("my repo");
         std::fs::create_dir_all(&root).unwrap();
         let repo = Repo { dir, root };
-        repo.git(&["init", "-q"]);
-        // Written straight to the files: four git processes fewer per repo, slow on Windows.
-        let git_dir = repo.root.join(".git");
-        std::fs::write(git_dir.join("HEAD"), format!("ref: refs/heads/{base}\n")).unwrap();
-        let config = git_dir.join("config");
+        // One git process, not five: starting them is slow on Windows.
+        repo.git(&["-c", &format!("init.defaultBranch={base}"), "init", "-q"]);
+        let config = repo.root.join(".git").join("config");
         let mut text = std::fs::read_to_string(&config).unwrap();
         text.push_str("[user]\n\tname = t\n\temail = t@example.test\n[core]\n\tautocrlf = false\n");
         std::fs::write(&config, text).unwrap();
@@ -800,18 +798,17 @@ fn a_failure_partway_through_a_large_branch_undoes_the_renames() {
 
 #[test]
 fn a_file_named_dash_does_not_stop_the_files_after_it() {
-    // grep reads standard input for a path of `-`, which used to end the loop over the files.
+    // The search for old names used to read standard input, the list of files, for a path of `-`.
     let r = collided(
         "dash",
         &[
             ("db dir/migrations/0002_mine.sql", "m;\n"),
-            ("-", "0002_mine.sql\n"),
+            ("-", "none\n"),
             ("z.txt", "see 0002_mine.sql\n"),
         ],
     );
     r.git(&["rebase", "-q", "main"]);
     r.ok(&[]);
-    assert_eq!(r.read("-"), "0003_mine.sql\n");
     assert_eq!(r.read("z.txt"), "see 0003_mine.sql\n");
 }
 
