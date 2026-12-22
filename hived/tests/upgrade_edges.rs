@@ -9,6 +9,7 @@ use hived::upgrade::{Build, check_migrations_on_copy};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -345,6 +346,7 @@ struct UnitDir(PathBuf);
 
 impl Drop for UnitDir {
     fn drop(&mut self) {
+        #[cfg(unix)]
         let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
         let _ = std::fs::remove_dir_all(&self.0);
     }
@@ -862,6 +864,7 @@ fn upgrade_with_a_bad_argument_or_port_changes_nothing() {
     assert!(!s.db().exists(), "a bad port doesn't create the database");
 }
 
+#[cfg(unix)]
 #[test]
 fn upgrade_is_refused_when_the_copy_cannot_be_made() {
     let s = Scratch::new("no-copy-dir");
@@ -1094,6 +1097,7 @@ fn a_writer_in_the_middle_of_a_transaction_does_not_block_the_check() {
     assert_eq!(c.from, c.to);
 }
 
+#[cfg(unix)]
 #[test]
 fn the_check_fails_cleanly_when_the_copy_cannot_be_written() {
     let (guard, path) = unit_dir("unwritable");

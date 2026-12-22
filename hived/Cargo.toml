@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 anyhow = "1.0.105"
 axum = "0.8.9"
+getrandom = "0.4.4"
 globset = "0.4.22"
 rmcp = { version = "3.16.0", features = ["transport-io"] }
 rusqlite = { version = "0.44.0", features = ["bundled"] }

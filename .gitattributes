@@ -1,0 +1,2 @@
+# Hook scripts run in bash on every system, and tests compare file text: keep LF, also on Windows.
+* text=auto eol=lf

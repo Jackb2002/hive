@@ -25,12 +25,22 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0008_board_in_hived.sql"),
 ];
 
+/// The home folder: `$HOME`, or on Windows `%USERPROFILE%` when `HOME` isn't set (it usually isn't).
+pub fn home_dir() -> Option<std::ffi::OsString> {
+    let home = std::env::var_os("HOME").filter(|h| !cfg!(windows) || !h.is_empty());
+    if cfg!(windows) {
+        home.or_else(|| std::env::var_os("USERPROFILE"))
+    } else {
+        home
+    }
+}
+
 /// `~/.hive/hive.db`, or `$HIVE_DB` when set (tests, experiments).
 pub fn default_path() -> Result<PathBuf> {
     if let Some(p) = std::env::var_os("HIVE_DB") {
         return Ok(p.into());
     }
-    let home = std::env::var_os("HOME").context("HOME is not set")?;
+    let home = home_dir().context("HOME is not set")?;
     Ok(Path::new(&home).join(".hive").join("hive.db"))
 }
 

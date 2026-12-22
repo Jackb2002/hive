@@ -50,20 +50,43 @@ pub fn find(start: &Path) -> Result<Project, FindError> {
     Err(FindError::NotFound(start.to_path_buf()))
 }
 
-/// Whether `dir` is a scratch folder: under the system temp folder (`$TMPDIR`, /tmp, /var/folders,
+/// `path` with symlinks resolved, as `canonicalize`, but on Windows in the everyday form: `D:\x`,
+/// not `\\?\D:\x`, which git, the panel and people reading the dashboard don't expect.
+pub fn real_path(path: &Path) -> std::io::Result<PathBuf> {
+    let p = path.canonicalize()?;
+    #[cfg(windows)]
+    if let Some(rest) = p.to_str().and_then(|s| s.strip_prefix(r"\\?\"))
+        && rest.as_bytes().get(1) == Some(&b':')
+    {
+        return Ok(PathBuf::from(rest));
+    }
+    Ok(p)
+}
+
+/// `path` as text with `/` between its parts, also on Windows.
+fn slashed(path: &Path) -> String {
+    let s = path.to_string_lossy();
+    if cfg!(windows) {
+        s.replace('\\', "/")
+    } else {
+        s.into_owned()
+    }
+}
+
+/// Whether `dir` is a scratch folder: under the system temp folder (`$TMPDIR`, or `%TEMP%` on Windows, /tmp, /var/folders,
 /// /var/tmp, and their /private forms on macOS) or with a path component named `scratchpad`.
 /// The same rule as `hive_is_scratch` in `scripts/events.sh`: `dir` is resolved physically,
 /// and compared on path-component boundaries, so /tmpfoo is not scratch.
 pub fn is_scratch(dir: &Path) -> bool {
-    let tmpdir = std::env::var_os("TMPDIR")
+    let tmpdir = std::env::var_os(if cfg!(windows) { "TEMP" } else { "TMPDIR" })
         .filter(|t| !t.is_empty())
-        .and_then(|t| Path::new(&t).canonicalize().ok());
+        .and_then(|t| real_path(Path::new(&t)).ok());
     is_scratch_with(dir, tmpdir.as_deref())
 }
 
 fn is_scratch_with(dir: &Path, tmpdir: Option<&Path>) -> bool {
-    let resolved = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-    let dir = format!("{}/", resolved.to_string_lossy().trim_end_matches('/'));
+    let resolved = real_path(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let dir = format!("{}/", slashed(&resolved).trim_end_matches('/'));
     if dir.contains("/scratchpad/") {
         return true;
     }
@@ -75,7 +98,7 @@ fn is_scratch_with(dir: &Path, tmpdir: Option<&Path>) -> bool {
         "/var/tmp",
         "/private/var/tmp",
     ];
-    let tmpdir = tmpdir.map(|t| t.to_string_lossy().into_owned());
+    let tmpdir = tmpdir.map(slashed);
     tmpdir
         .iter()
         .map(String::as_str)
@@ -88,7 +111,7 @@ fn is_scratch_with(dir: &Path, tmpdir: Option<&Path>) -> bool {
 /// Whether this process would use the live database, `~/.hive/hive.db`: `HIVE_DB` is unset, or
 /// names that same file.
 pub fn uses_live_db() -> bool {
-    uses_live_db_with(std::env::var_os("HIVE_DB"), std::env::var_os("HOME"))
+    uses_live_db_with(std::env::var_os("HIVE_DB"), crate::db::home_dir())
 }
 
 fn uses_live_db_with(hive_db: Option<OsString>, home: Option<OsString>) -> bool {
@@ -121,7 +144,7 @@ fn resolve(path: &Path) -> PathBuf {
 }
 
 fn resolve_hops(path: &Path, hops: u32) -> PathBuf {
-    if let Ok(p) = path.canonicalize() {
+    if let Ok(p) = real_path(path) {
         return p;
     }
     if hops < 40
@@ -149,17 +172,12 @@ fn resolve_hops(path: &Path, hops: u32) -> PathBuf {
 /// Outside git, or when git can't say (a bare repository, a separate git dir), `dir`.
 pub fn main_checkout(dir: &Path) -> PathBuf {
     let resolve = || -> Option<PathBuf> {
-        let here = dir.canonicalize().ok()?;
-        let common = here
-            .join(git(&here, "--git-common-dir")?)
-            .canonicalize()
-            .ok()?;
+        let here = real_path(dir).ok()?;
+        let common = real_path(&here.join(git(&here, "--git-common-dir")?)).ok()?;
         if common.file_name()? != ".git" {
             return None;
         }
-        let top = Path::new(&git(&here, "--show-toplevel")?)
-            .canonicalize()
-            .ok()?;
+        let top = real_path(Path::new(&git(&here, "--show-toplevel")?)).ok()?;
         let inside = here.strip_prefix(&top).ok()?;
         Some(common.parent()?.join(inside))
     };

@@ -5,12 +5,16 @@ import type { ProjectSummary } from '../types'
 
 const trim = (p: string) => p.replace(/\/+$/, '')
 
+/** A Windows path (`D:\\x`) with `/` between its parts and a lower-case drive; others unchanged. */
+const slashed = (p: string) =>
+  /^[A-Za-z]:[\\/]/.test(p) ? p[0]!.toLowerCase() + p.slice(1).replace(/\\/g, '/') : p
+
 /** The project whose `root` is the longest prefix of `folder` (whole path parts only). */
 export function matchProject(projects: ProjectSummary[], folder: string): ProjectSummary | undefined {
-  const f = trim(folder)
+  const f = trim(slashed(folder))
   let best: ProjectSummary | undefined
   for (const p of projects) {
-    const r = trim(p.root)
+    const r = trim(slashed(p.root))
     if (r === '' || !(f === r || f.startsWith(`${r}/`))) continue
     if (!best || r.length > trim(best.root).length) best = p
   }
@@ -20,9 +24,9 @@ export function matchProject(projects: ProjectSummary[], folder: string): Projec
 
 /** `git rev-parse --git-common-dir` output → the main checkout's folder. */
 export function mainCheckout(commonDir: string, cwd: string): string {
-  let d = commonDir.trim()
+  let d = slashed(commonDir.trim())
   if (d === '') return ''
-  if (!d.startsWith('/')) d = `${trim(cwd)}/${d}`
+  if (!/^(\/|[a-z]:\/)/.test(d)) d = `${trim(slashed(cwd))}/${d}`
 
   return trim(d.replace(/\/\.git\/?$/, '').replace(/\/\.$/, ''))
 }

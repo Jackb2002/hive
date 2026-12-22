@@ -47,11 +47,13 @@ impl TempDir {
 impl Drop for TempDir {
     fn drop(&mut self) {
         // Put back permissions the tests take away, so the folder can go.
+        #[cfg(unix)]
         restore_all(&self.0);
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
+#[cfg(unix)]
 fn restore_all(dir: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let Ok(rd) = std::fs::read_dir(dir) else {
@@ -68,6 +70,7 @@ fn restore_all(dir: &Path) {
     }
 }
 
+#[cfg(unix)]
 fn is_root() -> bool {
     Command::new("id")
         .arg("-u")
@@ -1172,6 +1175,7 @@ fn bad_board_files_are_refused_renamed_never_and_the_database_is_unchanged() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn an_unreadable_board_file_is_left_alone() {
     if is_root() {
@@ -1273,6 +1277,7 @@ fn a_removed_task_does_not_come_back_when_the_file_is_imported_again() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn an_import_then_a_failed_rename_keeps_the_tasks_and_a_later_run_adds_nothing_twice() {
     if is_root() {

@@ -4,6 +4,9 @@
 //! Every spawned hived gets a temp HOME, a spare HIVE_PORT and a cleared environment (PATH and
 //! TMPDIR kept), so the real `~/.hive` and port 7473 are never used.
 
+// Symlinks, permission bits, `kill` and bash: Unix only.
+#![cfg(unix)]
+
 use hived::http::ActionError;
 use hived::mcp::Unavailable;
 use hived::mcp::project::is_scratch;

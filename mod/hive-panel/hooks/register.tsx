@@ -55,7 +55,9 @@ function handlers($: EngineInterface): Handlers {
 async function openDashboard($: EngineInterface): Promise<string> {
   // The app draws only https links, so the browser opens it.
   const url = await baseUrl($)
-  const r = await $.process.run(['open', url], { timeoutMs: 5000 })
+  const windows = (await $.env.get('OS')) === 'Windows_NT'
+  const open = windows ? ['rundll32', 'url.dll,FileProtocolHandler', url] : ['open', url]
+  const r = await $.process.run(open, { timeoutMs: 5000 })
 
   return r.exitCode === 0 ? `Opened ${url}` : `Couldn't open ${url}: ${r.stderr.trim()}`
 }

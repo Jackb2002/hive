@@ -3,6 +3,9 @@
 //! HOME, and a `~/.hive` that is not a folder. Every spawned hived gets a temp HOME, a spare
 //! HIVE_PORT and a cleared environment, so the real `~/.hive`, port 7473 and the kiln are never used.
 
+// Symlinks, permission bits, `kill` and bash: Unix only.
+#![cfg(unix)]
+
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
