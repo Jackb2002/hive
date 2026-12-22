@@ -31,12 +31,12 @@ Every change in a project is an event: one JSON object per line. The dashboard i
 | `project.paused` / `project.resumed` | hived, `/hive:pause`, `/hive:resume` | `{by}`: the [pause switch](components/hooks.md#pause) was turned on or off |
 | `start.requested` | hived (T13) | `{}`: you dropped a ready `planned` card on Building; the organiser is asked to run `/hive:organise start`. Pending (a T17 action for the organiser) until the task is claimed |
 | `task.tick` | hived (v1.1) | `{item, text, done, by?}`: a done-when item ticked or unticked; `by: "organiser"` when conveyor checked it |
-| `task.added` | hived (T24) | `{title}`: `add_task` (or the dashboard's New task) put a task on the board. One you add on the dashboard is an action for the organiser (T17) while conveyor is on, until hive has rated it (T37) |
+| `task.added` | hived (T24) | `{title}`: `add_task` (or the dashboard's New task) put a task on the board. One you add on the dashboard is an action for the organiser (T17) while conveyor is on, until hive has rated it (T37); ones added before hived's upgrade to T37 are not |
 | `task.edited` | hived (T24) | `{fields}`: the names of the fields `edit_task` changed; none is sent when nothing changed |
 | `task.removed` | hived (T24) | `{title}`: `remove_task` took the task off the board; its id is never given out again |
 | `rules.changed` | hived (T24) | `{count}`: `set_rules` replaced the board's rules (`count` of them). The only board event with no `task` |
 | `organiser.decided` | hived (T21, `decide`) | `{action, reason, question?, item?, text?, risk?, was?, asks?}`: the organiser made a call for you, `action` one of start, merge, answer, tick, settle, pass, rate (T37: the task's new `risk`, what it `was`, and `asks` when it must always ask). `agent` is `organiser` |
-| `decision.returned` | hived (T21) | `{event, action, note?}`: you sent back the decision with that event id; its task asks you about everything from then on, until you set its risk. An action for the organiser (T17) |
+| `decision.returned` | hived (T21) | `{event, action, note?}`: you sent back the decision with that event id; its task asks you about everything from then on, until you set or clear its risk. An action for the organiser (T17) |
 | `gate.run` | Gate hook | `{result: "pass"\|"fail", attempt, max, seconds}`: `attempt` counts from 1; a fail with `attempt` > `max` is the one where the gate gives up |
 | `review.finding` | `/hive:review` | `{severity, file, summary}` |
 | `question.open` / `question.answered` | hived (`ask`, `answer`) | `{id, text}` |

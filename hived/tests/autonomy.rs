@@ -201,6 +201,16 @@ impl Project {
             .id
     }
 
+    fn files(&self, id: &str, files: &[&str]) {
+        self.org
+            .edit_task(EditTaskInput {
+                id: id.into(),
+                files: Some(files.iter().map(|f| f.to_string()).collect()),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+
     /// The person sets the task's level.
     fn person(&self, id: &str, risk: Option<Risk>) {
         let input = EditTaskInput {
@@ -381,7 +391,9 @@ fn the_setting_holds_for_tick_and_settle_and_a_question_on_no_task() {
 fn every_always_ask_reason_holds_under_hands_off() {
     let p = project("asks", &on(Some("hands-off")));
     for asks in AlwaysAsk::ALL {
-        if asks == AlwaysAsk::SentBack {
+        if asks.hiveds_own() {
+            let id = p.add(None);
+            assert!(why(rate_asks(&p.org, &id, asks)).contains("only hived sets"));
             continue;
         }
         let (to_start, to_merge, to_answer) = (p.add(None), p.add(None), p.add(None));
@@ -494,6 +506,9 @@ fn a_task_with_no_done_when_items_is_not_started() {
         .task
         .id;
     let e = why(start(&p.org, &id));
+    assert!(e.contains("which files it may change"), "{e}");
+    p.files(&id, &["src/**"]);
+    let e = why(start(&p.org, &id));
     assert!(e.contains("has no done-when items yet"), "{e}");
 }
 
@@ -562,6 +577,213 @@ fn posted_events_cannot_rate_clear_or_approve() {
     assert!(why(merge(&p.org, &id)).contains("always asks"));
 }
 
+#[test]
+fn a_task_a_child_adds_waits_for_the_person_under_every_setting() {
+    let p = project("proposed", &on(Some("hands-off")));
+    let own = p.add(Some(Risk::Low));
+    let child = p.claim(&own);
+    let worktree = p.session("s-wt").with_worktree(true);
+    let ids = [(&child, None), (&worktree, Some("found in review"))].map(|(s, reason)| {
+        let input = AddTaskInput {
+            files: vec!["x/**".into()],
+            done_when: vec!["done".into()],
+            ..task_input("follow-up", reason.map(|_| Risk::High), reason)
+        };
+        s.add_task(input).unwrap().task.id
+    });
+    let words = "a session building another task added it";
+    let whys = [words.to_string(), format!("{words}: found in review")];
+    for (id, reason) in ids.iter().zip(&whys) {
+        let rating = p.rating(id);
+        assert_eq!(rating.risk, Some(Risk::High));
+        assert_eq!(rating.asks, Some(AlwaysAsk::Proposed));
+        assert_eq!(rating.risk_reason.as_ref(), Some(reason));
+        assert!(why(start(&p.org, id)).contains(&format!("setting: {reason}:")));
+        assert!(why(rate(&p.org, id, Risk::Low)).contains("only the person clears that"));
+    }
+    // Their level is their yes to having it; clearing it hands it to hive.
+    p.person(&ids[0], Some(Risk::Low));
+    assert_eq!(p.rating(&ids[0]).asks, None);
+    start(&p.org, &ids[0]).unwrap();
+    p.person(&ids[1], None);
+    rate(&p.org, &ids[1], Risk::Low).unwrap();
+
+    // Without conveyor it is an ordinary task.
+    p.set(OFF);
+    let plain = child.add_task(task_input("y", None, None)).unwrap().task.id;
+    assert_eq!(p.rating(&plain), Rating::default());
+}
+
+/// A session started before the upgrade reads this database with the old hived, which knows only
+/// `low` and `high` and fails on the whole board for any other name.
+#[test]
+fn every_way_to_medium_leaves_a_board_an_old_hived_can_read() {
+    let p = project("old", &on(Some("balanced")));
+    let conn = rusqlite::Connection::open(p.dir.join("hive.db")).unwrap();
+    let stored = |id: &str| -> Option<String> {
+        conn.query_row("SELECT risk FROM tasks WHERE id = ?1", [id], |r| r.get(0))
+            .unwrap()
+    };
+    let (added, edited, rated, set) = (
+        p.add(Some(Risk::Medium)),
+        p.add(None),
+        p.add(Some(Risk::Low)),
+        p.add(None),
+    );
+    edit(&p.org, &edited, Some(Some(Risk::Medium)), Some("a route")).unwrap();
+    rate(&p.org, &rated, Risk::Medium).unwrap();
+    p.person(&set, Some(Risk::Medium));
+    for id in [&added, &edited, &rated, &set] {
+        assert_eq!(stored(id).as_deref(), Some("high"));
+        assert_eq!(p.rating(id).risk, Some(Risk::Medium));
+        // An edit of something else keeps it.
+        p.files(id, &["other/**"]);
+        assert_eq!(p.rating(id).risk, Some(Risk::Medium));
+    }
+    rate(&p.org, &rated, Risk::High).unwrap();
+    assert_eq!(p.rating(&rated).risk, Some(Risk::High));
+    let d = start(&p.org, &added).unwrap();
+    p.send_back(&d, None);
+    assert_eq!(p.rating(&added).risk, Some(Risk::High));
+    p.person(&set, None);
+    assert_eq!((stored(&set), p.rating(&set).risk), (None, None));
+}
+
+#[test]
+fn setting_a_level_is_not_a_yes_to_what_always_asks() {
+    let p = project("level", &on(Some("hands-off")));
+    let id = p.add(None);
+    rate_asks(&p.org, &id, AlwaysAsk::Money).unwrap();
+    p.person(&id, Some(Risk::Low));
+    let rating = p.rating(&id);
+    assert_eq!(rating.asks, Some(AlwaysAsk::Money));
+    assert_eq!(
+        (rating.risk, rating.risk_by),
+        (Some(Risk::Low), Some(RatedBy::You))
+    );
+    assert_eq!(rating.risk_reason.as_deref(), Some("the spec says so"));
+    // A hived from before T37 knows no `asks`: it must not see a low task here.
+    let conn = rusqlite::Connection::open(p.dir.join("hive.db")).unwrap();
+    let stored: String = conn
+        .query_row("SELECT risk FROM tasks", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(stored, "high");
+    assert!(why(start(&p.org, &id)).contains("spending money or API credit (the spec says so)"));
+    p.person(&id, None);
+    assert_eq!(p.rating(&id), Rating::default());
+    rate(&p.org, &id, Risk::Low).unwrap();
+    start(&p.org, &id).unwrap();
+}
+
+#[test]
+fn an_answer_never_lifts_what_always_asks() {
+    let p = project("unclear", &on(Some("hands-off")));
+    let id = p.add(None);
+    rate_asks(&p.org, &id, AlwaysAsk::Spec).unwrap();
+    let q = p
+        .org
+        .ask(AskInput {
+            question: format!("Start {id}?"),
+            task: None,
+            about: None,
+            context: None,
+        })
+        .unwrap()
+        .id;
+    p.org.act_answer("kiln", &q, "no".into()).unwrap();
+    assert!(why(rate(&p.org, &id, Risk::Low)).contains("only the person clears that"));
+    assert!(why(start(&p.org, &id)).contains("too unclear"));
+}
+
+#[test]
+fn a_send_back_keeps_what_the_task_was_marked_with() {
+    let p = project("keeps", &on(Some("hands-off")));
+    let id = p.add(Some(Risk::Low));
+    let d = start(&p.org, &id).unwrap();
+    rate_asks(&p.org, &id, AlwaysAsk::Money).unwrap();
+    p.send_back(&d, Some("no"));
+    let rating = p.rating(&id);
+    assert_eq!(rating.asks, Some(AlwaysAsk::Money));
+    assert_eq!(rating.risk_reason.as_deref(), Some("the spec says so"));
+    p.person(&id, Some(Risk::Low));
+    assert!(why(start(&p.org, &id)).contains("spending money"));
+    p.person(&id, None);
+    rate(&p.org, &id, Risk::Low).unwrap();
+}
+
+#[test]
+fn a_send_back_through_an_old_hived_still_asks() {
+    let p = project("old-back", &on(Some("hands-off")));
+    let id = p.add(Some(Risk::Medium));
+    let d = start(&p.org, &id).unwrap();
+    // All that the hived before T37 does to the task.
+    let conn = rusqlite::Connection::open(p.dir.join("hive.db")).unwrap();
+    conn.execute("UPDATE tasks SET risk = 'high' WHERE id = ?1", [&id])
+        .unwrap();
+    conn.execute(
+        "INSERT INTO events (ts, project, kind, task, agent, data)
+         VALUES (?1, 'kiln', 'decision.returned', ?2, 'you', ?3)",
+        rusqlite::params![
+            d.ts,
+            id,
+            json!({"event": d.event, "action": "start"}).to_string()
+        ],
+    )
+    .unwrap();
+    let says = "you sent back a decision on it";
+    assert!(why(start(&p.org, &id)).contains(says));
+    assert_eq!(p.org.conveyor("kiln").unwrap().yours[&id], says);
+    p.person(&id, Some(Risk::Low));
+    start(&p.org, &id).unwrap();
+}
+
+#[test]
+fn the_dashboard_is_told_why_when_the_rating_does_not_say() {
+    let p = project("yours", &on(Some("hands-off")));
+    let (own, up, plain) = (
+        p.add(Some(Risk::Low)),
+        p.add(Some(Risk::Low)),
+        p.add(Some(Risk::Low)),
+    );
+    p.files(&own, &["hive.toml"]);
+    // The same file by a roundabout name.
+    p.files(&up, &["docs/{..,x}/hive.toml"]);
+    assert!(why(start(&p.org, &up)).contains("hive's own rules or permissions"));
+    p.files(&up, &["docs/../hive.toml"]);
+    assert!(why(start(&p.org, &up)).contains("hive's own rules or permissions"));
+    let yours = p.org.conveyor("kiln").unwrap().yours;
+    assert_eq!(yours.keys().collect::<Vec<_>>(), [&own, &up]);
+    assert!(yours[&own].contains("hive's own rules or permissions"));
+    start(&p.org, &plain).unwrap();
+    p.set(OFF);
+    assert!(p.org.conveyor("kiln").unwrap().yours.is_empty());
+}
+
+#[test]
+fn an_answer_reaches_the_organiser_when_the_session_that_asked_has_ended() {
+    let p = project("ended", &on(None));
+    let id = p.add(Some(Risk::High));
+    let child = p.claim(&id);
+    let before = p.session("s-before");
+    let (organisers, childs) = (ask(&before, None), ask(&child, None));
+    for (q, session) in [(&organisers, "s-before"), (&childs, "s-T1")] {
+        let e: Event = serde_json::from_value(json!({
+            "ts": "2099-01-01T00:00:00Z", "project": "kiln", "kind": "session.end",
+            "session": session, "data": {},
+        }))
+        .unwrap();
+        p.org.append_event(&e).unwrap();
+        p.org.act_answer("kiln", q, "yes".into()).unwrap();
+    }
+    let all = p.org.deliveries("kiln").unwrap().unwrap();
+    assert!(all[0].to.organiser && !all[0].gone, "{all:?}");
+    assert_eq!(all[1].to.session.as_deref(), Some("s-T1"));
+    assert!(all[1].gone, "a child's still waits for that child: {all:?}");
+    p.set(OFF);
+    let all = p.org.deliveries("kiln").unwrap().unwrap();
+    assert_eq!(all[0].to.session.as_deref(), Some("s-before"));
+}
+
 // --- who may set a risk ----------------------------------------------------------------------
 
 #[test]
@@ -595,7 +817,8 @@ fn a_session_that_builds_tasks_rates_nothing() {
                 "{e}"
             );
         }
-        s.add_task(task_input("x", Some(Risk::High), None)).unwrap();
+        let made = s.add_task(task_input("x", Some(Risk::High), None)).unwrap();
+        assert_eq!(p.rating(&made.task.id).asks, Some(AlwaysAsk::Proposed));
     }
     // Released: still the session that built it, so not its own task's rater.
     let e = edit(&earlier, &free, Some(Some(Risk::Low)), Some("mine")).unwrap_err();
@@ -614,6 +837,14 @@ fn a_session_gives_a_first_level_or_raises_one_with_a_one_line_reason() {
         let e = p.org.add_task(task_input("x", Some(Risk::Low), reason));
         assert!(matches!(e, Err(ToolError::BadTask(_))), "{reason:?}: {e:?}");
     }
+    p.set(OFF);
+    // Without conveyor nobody needs a reason, as before.
+    p.org
+        .add_task(task_input("x", Some(Risk::Low), None))
+        .unwrap();
+    let old = p.add(None);
+    edit(&p.org, &old, Some(Some(Risk::High)), None).unwrap();
+    p.set(&on(None));
     let e = edit(&p.org, &id, None, Some("why")).unwrap_err();
     assert!(e.contains("goes with `risk`"), "{e}");
     edit(&p.org, &id, Some(Some(Risk::Low)), Some("docs only")).unwrap();
@@ -711,7 +942,9 @@ fn rate_records_what_it_did_and_can_be_sent_back() {
     assert!(why(p.org.decide(input(DecideAction::Rate, Some(&id)))).contains("needs `risk`"));
     assert!(why(p.org.decide(input(DecideAction::Rate, None))).contains("needs `task`"));
     assert!(why(rate(&p.org, "T99", Risk::Low)).contains("no task T99"));
-    assert!(why(rate_asks(&p.org, &id, AlwaysAsk::SentBack)).contains("only when the person"));
+    assert!(
+        why(rate_asks(&p.org, &id, AlwaysAsk::SentBack)).contains("only hived sets `sent-back`")
+    );
     // Pause stops starting and merging, not rating.
     hived::pause::pause(&p.root, "dashboard").unwrap();
     let first = rate(&p.org, &id, Risk::High).unwrap();
@@ -743,7 +976,7 @@ fn rate_records_what_it_did_and_can_be_sent_back() {
         "to rate T1 medium risk",
         "Don't rate it again",
         "stop anything started because of that level",
-        "asks the person about everything from now on, until they set its risk.",
+        "asks the person about everything from now on, until they settle its risk.",
     ] {
         assert!(text.contains(part), "{part}: {text}");
     }
@@ -967,7 +1200,11 @@ fn migration_0010_keeps_rows_and_fills_the_persons_level_and_what_was_sent_back(
         let risk = r#"{"fields":["risk"]}"#;
         let title = r#"{"fields":["title"]}"#;
         let unverified = r#"{"fields":["risk"],"unverified":true}"#;
-        let back = r#"{"event":1,"action":"start"}"#;
+        let start = r#"{"action":"start","reason":"r"}"#;
+        // Events 9 and 12 below; 1 is the adding of T1, so nothing was sent back there.
+        let back5 = r#"{"event":9,"action":"start"}"#;
+        let back6 = r#"{"event":12,"action":"start"}"#;
+        let not_one = r#"{"event":1,"action":"start"}"#;
         for (kind, task, agent, data) in [
             ("task.added", "T1", Some("you"), "{}"),
             ("task.added", "T2", None, "{}"),
@@ -978,13 +1215,16 @@ fn migration_0010_keeps_rows_and_fills_the_persons_level_and_what_was_sent_back(
             ("task.added", "T4", None, "{}"),
             ("task.edited", "T4", Some("you"), unverified),
             ("task.added", "T5", None, "{}"),
-            ("decision.returned", "T5", Some("you"), back),
+            ("organiser.decided", "T5", Some("organiser"), start),
+            ("decision.returned", "T5", Some("you"), back5),
             ("task.added", "T6", None, "{}"),
-            ("decision.returned", "T6", Some("you"), back),
+            ("organiser.decided", "T6", Some("organiser"), start),
+            ("decision.returned", "T6", Some("you"), back6),
             ("task.edited", "T6", Some("you"), risk),
             ("task.added", "T7", Some("you"), "{}"),
             ("task.added", "T8", Some("you"), "{}"),
             ("task.edited", "T8", None, title),
+            ("decision.returned", "T8", Some("you"), not_one),
         ] {
             c.execute(
                 "INSERT INTO events (ts, project, kind, task, agent, data)
@@ -1030,11 +1270,22 @@ fn migration_0010_keeps_rows_and_fills_the_persons_level_and_what_was_sent_back(
         count("SELECT COUNT(*) FROM assignments WHERE task = 'T1'"),
         1
     );
-    assert_eq!(count("SELECT COUNT(*) FROM events"), 15);
+    assert_eq!(count("SELECT COUNT(*) FROM events"), 18);
+    // What the person added before the upgrade is not handed to the organiser.
+    assert_eq!(count("SELECT added FROM delivery_floor"), 18);
     assert_eq!(count("SELECT COUNT(*) FROM pragma_foreign_key_check"), 0);
-    c.execute("UPDATE tasks SET risk = 'medium', asks = 'money'", [])
-        .unwrap();
-    for bad in ["risk = 'huge'", "risk_person = 'huge'", "asks = 'other'"] {
+    c.execute(
+        "UPDATE tasks SET risk = 'high', risk_level = 'medium', asks = 'money'",
+        [],
+    )
+    .unwrap();
+    // An old hived reads `risk`, so it never holds a name it doesn't know.
+    for bad in [
+        "risk = 'medium'",
+        "risk_level = 'high'",
+        "risk_person = 'huge'",
+        "asks = 'other'",
+    ] {
         assert!(c.execute(&format!("UPDATE tasks SET {bad}"), []).is_err());
     }
     // The foreign key still holds: removing a task takes its claims.

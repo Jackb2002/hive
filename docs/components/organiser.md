@@ -93,9 +93,10 @@ Settings that ask still ask, whatever the autonomy: `[workflow] needs_you = "eve
 | `high` | A mistake would be hard to undo or would reach far: anything on the always-ask list, or in doubt |
 
 - **Every level has a one-line reason.** The planner rates each task it adds ([how](../../agents/planner.md)); the organiser rates any task that has no level on its next pass. A task without one never runs unasked: it is rated first.
+- **A task a building session adds is a proposal**: high risk, and it asks you before anything happens to it (`a session building another task added it`). Set its level to let it run by your setting, or let hive decide. (Not marked: one added while conveyor was off, or by a session still running a hived from before this.)
 - **The organiser may lower a level as well as raise it**, when the task or what it learnt about it says so. Each time it's listed under **Decided by organiser** with its reason and **Send back**.
 - **The session that builds a task can't rate it**, nor can any other session that is building one.
-- **You can set a level** (Edit task, Risk), but never need to. hive may then raise it, never go below it. `Hive decides` hands it back.
+- **You can set a level** (Edit task, Risk), but never need to. hive may then raise it, never go below it. `Hive decides` hands it back. A level is not a yes to what [always asks](#what-always-asks): such a task still asks.
 - **On the dashboard** a card shows the level, with the reason on hover, and the task's drawer shows the reason and who set it. When the setting stops a task, its card says so in one line.
 - **Changing a task's files or spec keeps its level**, so the organiser reads the task again before it starts it, and its diff before it merges it.
 
@@ -108,22 +109,22 @@ These ask you under every setting, `hands-off` included:
 5. **A failing check the organiser can't fix** (`check`): a gate used up twice, the same task sent back twice, or a check that fails on the default branch without the merge.
 6. **A spec too unclear to build** (`spec`), or one that contradicts itself.
 
-When the organiser finds one, in the spec, a question or the diff, it marks the task with that reason. The task is then high risk and shows `always asks`, and hived refuses every call on it until you set its risk or press **Let hive decide again**. A yes to one start or merge covers just that one.
+When the organiser finds one, in the spec, a question or the diff, it marks the task with that reason. The task is then high risk and shows `always asks`, and hived refuses every call on it until you press **Let hive decide again**; setting a level doesn't lift it. A yes to one start or merge covers just that one.
 
 **Who enforces what.** hived can't read a spec or a diff, so the list is shared:
 
 | hived refuses by itself | The organiser has to notice |
 |---|---|
 | Anything on a task marked as above, or one with a decision you sent back | Data loss, money, reaching outside, and security in the task's work |
-| A task whose `files` could match `hive.toml` or `.claude/settings.json` / `settings.local.json` in the project root (a pattern like `**` does) | A change to hive's rules anywhere else (hive's own scripts, say), or outside the task's `files` |
+| A task whose `files` could match `hive.toml` or `.claude/settings.json` / `settings.local.json` in the project root (a pattern like `**` does), or with `..` in one | A change to hive's rules anywhere else (hive's own scripts, say), or outside the task's `files` |
 | Anything on a task whose gate is used up for the second time | The other failing checks |
-| Starting a task with no done-when items | A spec that has items but is unclear |
+| Starting a task with no `files` or no done-when items | A spec that has items but is unclear |
 | Removing a task you rated or that always asks (so it can't be added again without the mark), and its builder taking hive's rules out of its `files` | |
 
 ### An idea is enough
-Add one line: a title in New task on the dashboard, or say it to the organiser. With conveyor on, the dashboard's reaches the organiser by itself. It works out the spec, files, done-when, role and risk, then runs it if the setting allows. If it can't tell what you want, it asks you one question.
+Add one line: a title in New task on the dashboard, or say it to the organiser. With conveyor on, the dashboard's reaches the organiser by itself, also from Backlog; what you added before hived's upgrade to this doesn't, and is picked up on the organiser's next pass. It works out the spec, files, done-when, role and risk, then runs it if the setting allows. If it can't tell what you want, it asks you one question.
 
-`approve_plans = "yes"` still asks: the idea waits, worked out, for your yes before it can start. A backlog task that already has done-when items is parked: hive rates it and leaves it there.
+`approve_plans = "yes"` still asks: the idea waits, worked out, for your yes before it can start (in `spec`, or in `planned` without done-when items if that's where you put it). A backlog task that already has done-when items is parked: hive rates it and leaves it there.
 
 ### When it asks you
 The prompt says what is risky, why this project's setting stops it, and takes a yes or no:
@@ -142,9 +143,9 @@ Every needs-you item on a task the setting allows goes to the organiser before y
 - **passes on the rest**, and then it's under Needs you like any other, and hived refuses the organiser's calls on it: a check that needs your eyes, ears, hands or accounts, a matter of taste, or anything that [always asks](#what-always-asks).
 
 ### Every call is recorded
-The organiser makes each call with the [`decide` tool](../hived-contract.md#conveyor-risk-and-decisions), which does it and records it with the reason in one step (`organiser.decided`). A child's tick on a manual check doesn't count as somebody having looked, even when you told the child so in its chat, because hived can't tell the two apart: it refuses the organiser's merge until you tick the item on the dashboard, or the organiser checks it. The dashboard lists the calls under **Decided by organiser**, each with **Send back**. Sending one back, a rating included, reopens the question or unticks the check, and tells the organiser. From then on the task asks you about everything, under every setting, until you set its risk or press **Let hive decide again**. It can't unmerge: for a merged task the organiser asks you whether to revert.
+The organiser makes each call with the [`decide` tool](../hived-contract.md#conveyor-risk-and-decisions), which does it and records it with the reason in one step (`organiser.decided`). A child's tick on a manual check doesn't count as somebody having looked, even when you told the child so in its chat, because hived can't tell the two apart: it refuses the organiser's merge until you tick the item on the dashboard, or the organiser checks it. The dashboard lists the calls under **Decided by organiser**, each with **Send back**. Sending one back, a rating included, reopens the question or unticks the check, and tells the organiser. From then on the task asks you about everything, under every setting, until you set its risk or press **Let hive decide again** (for a task that already always asked, only the second). It can't unmerge: for a merged task the organiser asks you whether to revert.
 
-**What hived can't check.** hived refuses `decide` from a task worktree and from a session that holds a claim, so a child can't make a call in the organiser's name by using its tools as they are. It can't prove that a session in the main checkout is the organiser: any session there without a claim passes. Events posted from outside are marked and never shown as decisions. And `answer`, `tick` and `move_task` still work for every session, as they did before, so recording relies on the organiser following its skill. A session can also write to `hive.toml` like any other file: hive's skills and tools never do, but hived can't tell who saved it, so it is git that shows you a change there.
+**What hived can't check.** hived refuses `decide` from a task worktree and from a session that holds a claim, so a child can't make a call in the organiser's name by using its tools as they are. It can't prove that a session in the main checkout is the organiser: any session there without a claim passes. Events posted from outside are marked and never shown as decisions. And `answer`, `tick`, `move_task` and `claim_task` (which looks at no risk level) still work for every session, as they did before, so recording relies on the organiser following its skill. A session can also write to `hive.toml` like any other file: hive's skills and tools never do, but hived can't tell who saved it, so it is git that shows you a change there.
 
 ### When it stops
 It asks for what [always asks](#what-always-asks), a start or merge above the project's setting, a check that needs you, and a refused claim, and goes on with everything those don't hold up. **Pause** stops it starting and merging: hived refuses both, and it goes on answering. It works in turns: when a child reports, when you act on the dashboard or write to it. A change that sends it nothing, such as a new risk level, a new `autonomy` or turning conveyor on, is picked up at its next turn; `/hive:organise` gives it one.

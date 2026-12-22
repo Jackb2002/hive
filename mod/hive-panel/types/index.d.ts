@@ -98,6 +98,8 @@ export type ProjectState = {
     with_organiser?: string[]
     /** Which risk levels run unasked (T37), while on; absent from an older hived. */
     autonomy?: 'careful' | 'balanced' | 'hands-off'
+    /** Task id → why it is the person's, where its rating doesn't say; absent when empty. */
+    yours?: Record<string, string>
   }
 }
 

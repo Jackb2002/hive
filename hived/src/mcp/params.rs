@@ -101,7 +101,7 @@ impl JsonSchema for AlwaysAsk {
         json_schema!({
             "type": "string",
             "enum": names,
-            "description": "Why the task asks the person whatever the autonomy setting",
+            "description": "Why the task asks the person whatever the autonomy setting. `sent-back` and `proposed` are hived's own",
         })
     }
 }

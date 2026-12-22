@@ -67,6 +67,15 @@ fn floor(conn: &Connection) -> rusqlite::Result<i64> {
         .unwrap_or(0))
 }
 
+/// The newest event when migration 0010 ran: tasks the person added before it aren't actions.
+fn added_floor(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COALESCE(MAX(added), 0) FROM delivery_floor",
+        [],
+        |r| r.get(0),
+    )
+}
+
 /// Action ids taken now, with the session that took each: deliveries in order, a `returned`
 /// one giving its action back.
 fn taken(conn: &Connection, project: &str) -> rusqlite::Result<HashMap<i64, Option<String>>> {
@@ -386,6 +395,18 @@ fn resolve(
         gone = ended(conn, project, &now)?;
         to = to_task(Some(now));
     }
+    // Under conveyor, an answer to a question on no task, from a session that has ended and was no
+    // child: often
+    // the organiser's own (`Start T7?`), so the organiser there is now takes it.
+    if gone
+        && e.kind == EventKind::QuestionAnswered
+        && e.task.is_none()
+        && let Some(s) = &to.session
+        && !was_child(conn, project, s, question.as_deref())?
+        && conveyor_on(conn, project)?
+    {
+        (to, gone) = (organiser, false);
+    }
     Ok(Some(Delivery {
         event: id,
         kind: e.kind,
@@ -396,6 +417,25 @@ fn resolve(
         since: e.ts.clone(),
         gone,
     }))
+}
+
+/// Whether `session`, which asked `question`, was a child: it claimed a task, or asked from a
+/// linked worktree.
+fn was_child(
+    conn: &Connection,
+    project: &str,
+    session: &str,
+    question: Option<&str>,
+) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM assignments WHERE project = ?1 AND session = ?2)
+             OR EXISTS (SELECT 1 FROM events
+                  WHERE project = ?1 AND session = ?2 AND kind = 'question.open'
+                    AND json_extract(data, '$.id') = ?3
+                    AND json_extract(data, '$.worktree') IS NOT NULL)",
+        params![project, session, question],
+        |r| r.get(0),
+    )
 }
 
 /// Whether hive has yet to rate the task: no level, or the one the person set.
@@ -534,7 +574,7 @@ fn sent_back(
         .task
         .as_deref()
         .map(|t| {
-            format!(" {t} asks the person about everything from now on, until they set its risk.")
+            format!(" {t} asks the person about everything from now on, until they settle its risk on the dashboard.")
         })
         .unwrap_or_default();
     Ok(format!(
@@ -545,7 +585,7 @@ fn sent_back(
 /// The actions by you after the floor, not taken, not on a `done` task (a decision sent back
 /// excepted), oldest first; with `only`, just that event.
 fn candidates(conn: &Connection, project: &str, only: Option<i64>) -> rusqlite::Result<Vec<Event>> {
-    let floor = floor(conn)?;
+    let (floor, added) = (floor(conn)?, added_floor(conn)?);
     let kinds: Vec<String> = ACTIONS
         .iter()
         .map(|k| format!("'{}'", k.as_str()))
@@ -557,13 +597,14 @@ fn candidates(conn: &Connection, project: &str, only: Option<i64>) -> rusqlite::
              WHERE project = ?1 AND id > ?2 AND agent = ?3 AND kind IN ({})
                AND json_extract(data, '$.{UNVERIFIED}') IS NULL
                AND (?4 IS NULL OR id = ?4)
+               AND (kind != 'task.added' OR id > ?5)
                AND (kind = 'decision.returned'
                     OR NOT EXISTS (SELECT 1 FROM tasks t
                                WHERE t.project = e.project AND t.id = e.task AND t.stage = 'done'))
              ORDER BY id",
             kinds.join(", ")
         ))?
-        .query_map(params![project, floor, YOU, only], event_from_row)?
+        .query_map(params![project, floor, YOU, only, added], event_from_row)?
         .collect::<rusqlite::Result<_>>()?;
     Ok(events
         .into_iter()

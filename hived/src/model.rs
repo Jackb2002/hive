@@ -295,10 +295,12 @@ pub enum AlwaysAsk {
     Check,
     Spec,
     SentBack,
+    /// A session building another task added it. Only hived sets it.
+    Proposed,
 }
 
 impl AlwaysAsk {
-    pub const ALL: [AlwaysAsk; 7] = [
+    pub const ALL: [AlwaysAsk; 8] = [
         AlwaysAsk::DataLoss,
         AlwaysAsk::Money,
         AlwaysAsk::Outside,
@@ -306,6 +308,7 @@ impl AlwaysAsk {
         AlwaysAsk::Check,
         AlwaysAsk::Spec,
         AlwaysAsk::SentBack,
+        AlwaysAsk::Proposed,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -317,6 +320,7 @@ impl AlwaysAsk {
             AlwaysAsk::Check => "check",
             AlwaysAsk::Spec => "spec",
             AlwaysAsk::SentBack => "sent-back",
+            AlwaysAsk::Proposed => "proposed",
         }
     }
 
@@ -330,7 +334,14 @@ impl AlwaysAsk {
             AlwaysAsk::Check => "a failing check hive can't fix",
             AlwaysAsk::Spec => "a spec too unclear to build",
             AlwaysAsk::SentBack => "you sent back a decision on it",
+            AlwaysAsk::Proposed => "a session building another task added it",
         }
+    }
+
+    /// Whether only hived sets it: what happened to the task, not what is in it. The person
+    /// setting a level settles it.
+    pub fn hiveds_own(self) -> bool {
+        matches!(self, AlwaysAsk::SentBack | AlwaysAsk::Proposed)
     }
 }
 

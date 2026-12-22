@@ -689,7 +689,7 @@ fn send_back_makes_the_task_high_risk_and_tells_the_organiser() {
         "“not like that”",
         "Stop",
         "ask the person",
-        "from now on, until they set its risk",
+        "from now on, until they settle its risk",
     ] {
         assert!(text.contains(part), "{part}: {text}");
     }
@@ -893,8 +893,11 @@ async fn the_routes_carry_risk_and_conveyor_and_take_send_backs() {
     let p = project("routes", OFF);
     let addr = serve(&p).await;
     let tasks = "/api/projects/kiln/tasks";
-    // A start needs done-when items.
-    let body = json!({"title": "a", "risk": "low", "done_when": ["tests pass"]}).to_string();
+    // A start needs files and done-when items.
+    let body = json!({
+        "title": "a", "risk": "low", "files": ["a/**"], "done_when": ["tests pass"],
+    })
+    .to_string();
     let (st, v) = send(addr, "POST", tasks, TOKEN, &body).await;
     assert_eq!((st, &v["risk"]), (200, &json!("low")), "{v}");
     let (st, v) = send(addr, "POST", tasks, TOKEN, r#"{"title":"b"}"#).await;

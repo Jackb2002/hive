@@ -15,6 +15,7 @@ use crate::model::{AlwaysAsk, Autonomy, Question, QuestionStatus, Risk};
 use crate::tools::{DecideAction, DecideInput, Decision, ToolResult};
 use rusqlite::{Transaction, TransactionBehavior};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 /// Who the decisions' events name.
 const ORGANISER: &str = "organiser";
@@ -47,8 +48,17 @@ const OWN_RULES: [&str; 3] = [
 /// Whether a task with these `files` could change one of [`OWN_RULES`].
 pub(super) fn own_rules(files: &[String]) -> bool {
     let own: Vec<String> = OWN_RULES.iter().map(|f| f.to_string()).collect();
-    super::overlap::lists_overlap(files, &own)
+    // `docs/../hive.toml` is the same file under a name no pattern check sees through.
+    let up = |f: &String| f.split(['/', '\\', '{', '}', ',']).any(|p| p == "..");
+    files.iter().any(up) || super::overlap::lists_overlap(files, &own)
 }
+
+/// Why a task whose files are hive's own rules is the person's.
+const OWN_RULES_ASK: &str = "its files could change hive's own rules or permissions (hive.toml or \
+                             .claude settings)";
+/// Why a task whose checks beat hive is the person's.
+const GATE_ASKS: &str =
+    "its checks have used up their retries more than once: hive couldn't fix them";
 
 /// The one rule for "may hive decide on this task": `None` when it may, else why it is the
 /// person's, in words the organiser can quote. `decide`, what the dashboard says the organiser
@@ -75,8 +85,13 @@ fn persons(
     }
     if own_rules(&row.task.files) {
         return Ok(Some(format!(
-            "{id} always asks, whatever the autonomy setting: its files could change hive's own \
-             rules or permissions (hive.toml or .claude settings): the person decides"
+            "{id} always asks, whatever the autonomy setting: {OWN_RULES_ASK}: the person decides"
+        )));
+    }
+    if sent_back_since(conn, project, id)? {
+        return Ok(Some(format!(
+            "{id} always asks, whatever the autonomy setting: {}: the person decides",
+            AlwaysAsk::SentBack.words()
         )));
     }
     let Some(risk) = row.risk else {
@@ -97,12 +112,45 @@ fn persons(
         )));
     }
     if row.task.stage == Stage::NeedsYou && gate_beaten(conn, project, row)? {
-        return Ok(Some(format!(
-            "{id}'s checks have used up their retries more than once: hive couldn't fix them, so \
-             the person decides"
-        )));
+        return Ok(Some(format!("{id} is the person's: {GATE_ASKS}")));
     }
     Ok(None)
+}
+
+/// What [`persons`] finds that the task's own rating doesn't say, for the dashboard: `None` when
+/// the rating says it all.
+fn unsaid(conn: &Connection, project: &str, row: &TaskRow) -> rusqlite::Result<Option<String>> {
+    if row.asks.is_some() || row.task.stage == Stage::Done {
+        return Ok(None);
+    }
+    Ok(if own_rules(&row.task.files) {
+        Some(OWN_RULES_ASK.into())
+    } else if sent_back_since(conn, project, &row.task.id)? {
+        Some(AlwaysAsk::SentBack.words().into())
+    } else if row.task.stage == Stage::NeedsYou && gate_beaten(conn, project, row)? {
+        Some(GATE_ASKS.into())
+    } else {
+        None
+    })
+}
+
+/// Whether the person sent back a decision on `task` and hasn't set or cleared its level since.
+/// This hived marks the task `sent-back` as well; one from before T37 only raises its level.
+fn sent_back_since(conn: &Connection, project: &str, task: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        &format!(
+            "SELECT COALESCE(MAX(id) FILTER (WHERE kind = 'decision.returned'), 0)
+                    > COALESCE(MAX(id) FILTER (WHERE kind = 'task.edited'
+                        AND EXISTS (SELECT 1 FROM json_each(data, '$.fields') f
+                                    WHERE f.value = 'risk')), 0)
+             FROM events
+             WHERE project = ?1 AND task = ?2 AND agent = ?3
+               AND kind IN ('decision.returned', 'task.edited')
+               AND json_extract(data, '$.{UNVERIFIED}') IS NULL"
+        ),
+        params![project, task, YOU],
+        |r| r.get(0),
+    )
 }
 
 /// Whether `row`, in `needs-you`, is there for `gate-exhausted` for the second time or more.
@@ -387,6 +435,11 @@ impl SqliteStore {
                     ));
                 }
                 may(id)?;
+                if view.task.files.is_empty() {
+                    return refused(format!(
+                        "{id} doesn't say which files it may change: work them out first (edit_task)"
+                    ));
+                }
                 if view.task.done_when.is_empty() {
                     return refused(format!(
                         "{id} has no done-when items yet: work them out first (edit_task)"
@@ -563,10 +616,12 @@ impl SqliteStore {
                         set.words()
                     ));
                 }
-                if asks == Some(AlwaysAsk::SentBack) {
-                    return refused(
-                        "`sent-back` is set only when the person sends a decision back",
-                    );
+                if let Some(own) = asks.filter(|a| a.hiveds_own()) {
+                    return refused(format!(
+                        "only hived sets `{}` ({}): give the risk itself",
+                        own.as_str(),
+                        own.words()
+                    ));
                 }
                 // A new reason alone never replaces the one beside the person's level.
                 let same = row.risk == Some(level)
@@ -633,16 +688,19 @@ impl SqliteStore {
         }
 
         if let (Some((level, _, asks)), Some(id)) = (rated, &task) {
+            let (stored, medium) = risk_columns(Some(level), asks.is_some());
             tx.execute(
-                "UPDATE tasks SET risk = ?3, risk_reason = ?4, asks = ?5, updated_at = ?6
+                "UPDATE tasks SET risk = ?3, risk_reason = ?4, asks = ?5, updated_at = ?6,
+                   risk_level = ?7
                  WHERE project = ?1 AND id = ?2",
                 params![
                     project,
                     id,
-                    level.as_str(),
+                    stored,
                     reason,
                     asks.map(AlwaysAsk::as_str),
-                    time::now()
+                    time::now(),
+                    medium
                 ],
             )
             .map_err(storage)?;
@@ -736,9 +794,15 @@ impl SqliteStore {
             if !said.is_empty() {
                 why = format!("{why}: {}", said.join(" "));
             }
+            // What is risky in the task stays its mark, with its reason: only clearing the level
+            // lifts that, while setting one is enough for `sent-back`.
             tx.execute(
-                "UPDATE tasks SET risk = 'high', risk_reason = ?4, asks = 'sent-back',
-                   updated_at = ?3 WHERE project = ?1 AND id = ?2",
+                "UPDATE tasks SET risk = 'high', risk_level = NULL, updated_at = ?3,
+                   risk_reason = CASE WHEN asks IS NULL OR asks IN ('sent-back', 'proposed')
+                                 THEN ?4 ELSE risk_reason END,
+                   asks = CASE WHEN asks IS NULL OR asks IN ('sent-back', 'proposed')
+                          THEN 'sent-back' ELSE asks END
+                 WHERE project = ?1 AND id = ?2",
                 params![project, t, now, why],
             )
             .map_err(fail)?;
@@ -803,20 +867,23 @@ impl SqliteStore {
         let autonomy = conveyor_setting(&root);
         let on = autonomy.is_some();
         let decisions = decisions(&self.lock(), project)?;
-        let with_organiser = if on {
-            self.with_organiser(project)?
+        let (with_organiser, yours) = if on {
+            self.whose(project)?
         } else {
-            vec![]
+            Default::default()
         };
         Ok(Conveyor {
             on,
             decisions,
             with_organiser,
             autonomy,
+            yours,
         })
     }
 
-    fn with_organiser(&self, project: &str) -> anyhow::Result<Vec<String>> {
+    /// The needs-you items the organiser has first, and why tasks are the person's that their
+    /// rating doesn't say.
+    fn whose(&self, project: &str) -> anyhow::Result<(Vec<String>, BTreeMap<String, String>)> {
         let wanted = |_: &Connection| Ok(vec![project.to_string()]);
         self.in_tx(
             TransactionBehavior::Deferred,
@@ -827,7 +894,14 @@ impl SqliteStore {
                 let views = task_views(tx, project, policy)?;
                 let questions = load_questions(tx, project, true)?;
                 let items = state::needs_you(tx, project, &views, &questions, policy)?;
-                Ok(organiser_items(tx, project, policy, &views, &items)?)
+                let mut yours = BTreeMap::new();
+                for row in load_tasks(tx, project)? {
+                    if let Some(why) = unsaid(tx, project, &row)? {
+                        yours.insert(row.task.id, why);
+                    }
+                }
+                let items = organiser_items(tx, project, policy, &views, &items)?;
+                Ok((items, yours))
             },
         )
     }

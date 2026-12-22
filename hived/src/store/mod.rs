@@ -234,12 +234,27 @@ where
     })
 }
 
+/// A task's level in SQL: one a hived from before T37 can't read or mustn't decide on is kept as
+/// `high` with the real level in `risk_level` (migration 0010).
+const RISK_SQL: &str =
+    "CASE WHEN risk = 'high' AND risk_level IS NOT NULL THEN risk_level ELSE risk END";
+
+/// What `risk` and `risk_level` hold for a level, on a task that always asks or not.
+fn risk_columns(risk: Option<Risk>, asks: bool) -> (Option<&'static str>, Option<&'static str>) {
+    match risk {
+        Some(r) if r == Risk::Medium || (asks && r == Risk::Low) => {
+            (Some(Risk::High.as_str()), Some(r.as_str()))
+        }
+        other => (other.map(Risk::as_str), None),
+    }
+}
+
 /// Every task of a project in board order, with `owner` from open assignments.
 pub(crate) fn load_tasks(conn: &Connection, project: &str) -> rusqlite::Result<Vec<TaskRow>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, title, stage, depends, files, spec, done_when, blocked_from, blocked_reason, stage_since, role, risk, risk_reason, risk_person, asks
-         FROM tasks WHERE project = ?1",
-    )?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id, title, stage, depends, files, spec, done_when, blocked_from, blocked_reason, stage_since, role, {RISK_SQL}, risk_reason, risk_person, asks
+         FROM tasks WHERE project = ?1"
+    ))?;
     let mut rows = stmt
         .query_map([project], |r| {
             let blocked_from: Option<String> = r.get(7)?;
@@ -287,10 +302,10 @@ pub(crate) fn load_tasks(conn: &Connection, project: &str) -> rusqlite::Result<V
 
 /// The ratings of the project's tasks that have a level.
 pub(crate) fn load_risks(conn: &Connection, project: &str) -> rusqlite::Result<Risks> {
-    conn.prepare(
-        "SELECT id, risk, risk_reason, risk_person, asks FROM tasks
-         WHERE project = ?1 AND risk IS NOT NULL",
-    )?
+    conn.prepare(&format!(
+        "SELECT id, {RISK_SQL}, risk_reason, risk_person, asks FROM tasks
+         WHERE project = ?1 AND risk IS NOT NULL"
+    ))?
     .query_map([project], |r| {
         let risk = parse_name::<Risk>(r.get(1)?)?;
         let person = r
@@ -301,7 +316,8 @@ pub(crate) fn load_risks(conn: &Connection, project: &str) -> rusqlite::Result<R
             .get::<_, Option<String>>(4)?
             .map(parse_name::<AlwaysAsk>)
             .transpose()?;
-        let by = if person == Some(risk) && asks.is_none() {
+        let marked = asks.is_some_and(AlwaysAsk::hiveds_own);
+        let by = if person == Some(risk) && !marked {
             RatedBy::You
         } else {
             RatedBy::Hive

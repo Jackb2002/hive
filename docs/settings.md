@@ -28,4 +28,4 @@ Starter `hive.toml` files in `templates/presets/`; pick one, then adjust.
 | [Careful](../templates/presets/careful.toml) | Shared or long-lived code | Every role except Designer; you approve plans and every merge; 2 in parallel |
 | [UI-heavy](../templates/presets/ui-heavy.toml) | Apps like kiln | Designer on, design review on UI tasks, manual checks on; 3 in parallel |
 
-All of these can be edited on the dashboard's settings screen (v2), which also applies presets. With `approve_plans = "yes"`, a new plan, and an idea hive worked out for you, waits in `spec` for your yes, under every autonomy setting.
+All of these can be edited on the dashboard's settings screen (v2), which also applies presets. With `approve_plans = "yes"`, a new plan waits in `spec` for your yes, under every autonomy setting. So does an idea hive worked out for you; one you added straight to `planned` stays there, and hive asks before it starts it.

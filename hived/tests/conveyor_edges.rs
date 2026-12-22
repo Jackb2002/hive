@@ -1006,7 +1006,8 @@ fn a_send_back_on_a_removed_task_records_and_changes_no_other_task() {
     let p = project("removed", ON);
     let (gone, keep) = (p.low(), p.low());
     let d = start(&p.org, &gone).unwrap();
-    p.org.remove_task(TaskIdInput { id: gone.clone() }).unwrap();
+    // The person set its risk, so only they can remove it.
+    p.org.act_remove_task("kiln", &gone).unwrap();
     let back = p.send_back(&d).unwrap();
     assert!(back.returned);
     assert_eq!(p.risk(&keep), Some(Risk::Low));
@@ -1077,6 +1078,7 @@ fn a_send_back_of_another_projects_decision_or_a_non_decision_is_not_found() {
             "other",
             AddTaskInput {
                 title: "theirs".into(),
+                files: vec!["b/**".into()],
                 done_when: vec!["tests pass".into()],
                 risk: Some(Risk::Low),
                 ..Default::default()
@@ -1132,6 +1134,7 @@ fn two_projects_keep_risk_decisions_and_pauses_apart() {
             "other",
             AddTaskInput {
                 title: "same id space".into(),
+                files: vec!["b/**".into()],
                 done_when: vec!["tests pass".into()],
                 risk: Some(Risk::Low),
                 ..Default::default()

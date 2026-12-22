@@ -141,6 +141,10 @@ pub struct Conveyor {
     /// `[organiser] autonomy` (T37); `None` unless `on`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autonomy: Option<crate::model::Autonomy>,
+    /// Task id → why it is the person's, where its own rating doesn't say (its files, its
+    /// checks). Left out when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub yours: BTreeMap<String, String>,
 }
 
 /// Why a write route failed, and so its status: `404` unknown project, task or question,

@@ -1099,6 +1099,7 @@ const ASKS = {
   check: "a failing check hive can't fix",
   spec: "a spec too unclear to build",
   "sent-back": "you sent back a decision on it",
+  proposed: "a session building another task added it",
 };
 /** The levels each `[organiser] autonomy` runs unasked, and how that reads. */
 const AUTONOMY_ALLOWS = { careful: ["low"], balanced: ["low", "medium"], "hands-off": ["low", "medium", "high"] };
@@ -1130,10 +1131,14 @@ function riskBadge(t) {
 
 /** One line on why hive is asking about this task, when its risk or `asks` is the reason. */
 function whyAsked(t) {
-  if (!t?.risk || !S.state?.conveyor?.on) return null;
+  if (!t || !S.state?.conveyor?.on) return null;
+  // Its files or its beaten checks: hived says so, since its rating doesn't.
+  const own = S.state.conveyor.yours?.[t.id];
+  if (own) return `Always asks: ${own}.`;
+  if (!t.risk) return null;
   if (t.asks) {
     const words = ASKS[t.asks] || t.asks;
-    // A sent-back task's reason already starts with the words.
+    // The reason hived gives a sent-back or proposed task already starts with the words.
     let more = t.risk_reason || "";
     if (more.startsWith(words)) more = more.slice(words.length).replace(/^:\s*/, "");
     return `Always asks: ${words}.${more ? ` ${more}` : ""}`;
@@ -1149,9 +1154,11 @@ function riskFacts(t) {
   const badge = riskBadge(t);
   if (!badge) return false;
   const key = `drawer:${t.id}:unrate`;
+  const own = S.state?.conveyor?.yours?.[t.id];
   return ["Risk", badge,
     t.risk ? h("span", { class: "faint small" }, ` ${t.risk_by === "you" ? "set by you" : "rated by hive"}`) : null,
     t.risk_reason ? h("div", { class: "risk-reason" }, t.risk_reason) : null,
+    own ? h("div", null, `It asks you whatever the setting: ${own}.`) : null,
     t.asks ? h("div", null, `It asks you whatever the setting: ${ASKS[t.asks] || t.asks}.`) : null,
     t.asks ? h("button", {
       class: "btn quiet", type: "button", "data-fk": key, disabled: !!S.ui.busy[key] || isStale(),
@@ -1838,9 +1845,11 @@ function openTaskForm(t) {
     ROLES.filter(([k]) => k !== "developer").map(([k, label]) => h("option", { value: k, selected: t?.role === k }, label)),
     h("option", { value: "developer", selected: t?.role === "developer" }, "Developer"));
   const stage = edit ? null : h("select", { name: "stage" }, STARTING.map((x) => h("option", { value: x }, STAGE_LABEL[x] || x)));
-  // Only the person's own level shows as picked; a level hive gave is "Hive decides".
-  const theirs = t?.risk_by === "you" ? t.risk : "";
-  const hives = t?.risk && !theirs ? `Hive decides (${t.risk} now)` : "Hive decides";
+  // Under conveyor only the person's own level shows as picked; a level hive gave is "Hive
+  // decides". Without it nothing rates tasks, so whatever level there is shows.
+  const rates = !!S.state?.conveyor?.on;
+  const theirs = (!rates || t?.risk_by === "you") && t?.risk || "";
+  const hives = !rates ? "Not set (counts as high)" : t?.risk && !theirs ? `Hive decides (${t.risk} now)` : "Hive decides";
   const risk = h("select", { name: "risk" },
     [["", hives], ["low", "Low"], ["medium", "Medium"], ["high", "High"]].map(([v, label]) =>
       h("option", { value: v, selected: theirs === v }, label)));

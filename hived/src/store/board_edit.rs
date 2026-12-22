@@ -39,7 +39,7 @@ fn risk_reason(text: Option<&str>) -> ToolResult<Option<String>> {
     let Some(t) = text.map(str::trim).filter(|t| !t.is_empty()) else {
         return Ok(None);
     };
-    if t.contains(super::BREAKS) {
+    if t.contains(BREAKS) {
         return Err(ToolError::BadTask("`risk_reason` must be one line".into()));
     }
     Ok(Some(t.to_string()))
@@ -135,10 +135,10 @@ fn one_line(text: &str, what: &str) -> ToolResult<String> {
     if t.is_empty() {
         return Err(ToolError::BadTask(format!("{what} is empty")));
     }
-    if t.contains('\n') || t.contains('\r') {
+    if t.contains(BREAKS) {
         return Err(ToolError::BadTask(format!(
             "{what} must be one line: `{}`",
-            t.lines().next().unwrap_or_default()
+            t.split(BREAKS).next().unwrap_or_default()
         )));
     }
     Ok(t.to_string())
@@ -330,11 +330,21 @@ impl SqliteStore {
         if input.risk.is_none() && reason.is_some() {
             return Err(ToolError::BadTask("`risk_reason` goes with `risk`".into()));
         }
-        if !person && !child && input.risk.is_some() && reason.is_none() {
+        let conveyor = super::deliveries::conveyor_on(tx, project).map_err(storage)?;
+        if conveyor && !person && !child && input.risk.is_some() && reason.is_none() {
             return Err(ToolError::BadTask(
                 "say why in `risk_reason`: one line".into(),
             ));
         }
+        // What a child adds is a proposal: nobody asked for it, so it waits for the person.
+        let (risk, reason, asks) = if conveyor && child {
+            let words = AlwaysAsk::Proposed.words();
+            let why = reason.map_or_else(|| words.to_string(), |r| format!("{words}: {r}"));
+            (Some(Risk::High), Some(why), Some(AlwaysAsk::Proposed))
+        } else {
+            (input.risk, reason, None)
+        };
+        let (stored, level) = risk_columns(risk, asks.is_some());
         let depends = check_depends(&rows, None, &input.depends)?;
         let spec = spec(&input.spec)?;
         let files = files(&input.files)?;
@@ -356,8 +366,9 @@ impl SqliteStore {
         let now = time::now();
         tx.execute(
             "INSERT INTO tasks (project, id, title, stage, depends, files, spec, done_when,
-                                stage_since, updated_at, role, risk, risk_reason, risk_person)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11, ?12, ?13)",
+                                stage_since, updated_at, role, risk, risk_level, risk_reason,
+                                risk_person, asks)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 project,
                 id,
@@ -369,9 +380,11 @@ impl SqliteStore {
                 serde_json::to_string(&done_when).map_err(storage)?,
                 now,
                 input.role.map(|r| r.as_str()),
-                input.risk.map(Risk::as_str),
+                stored,
+                level,
                 reason,
-                input.risk.filter(|_| person).map(Risk::as_str)
+                risk.filter(|_| person).map(Risk::as_str),
+                asks.map(AlwaysAsk::as_str)
             ],
         )
         .map_err(storage)?;
@@ -480,10 +493,14 @@ impl SqliteStore {
         if fields.is_empty() {
             return self.view(tx, project, &input.id, policy);
         }
+        let (stored, level) = risk_columns(
+            rated.as_ref().map_or(found.risk, |r| r.risk),
+            rated.as_ref().map_or(found.asks, |r| r.asks).is_some(),
+        );
         tx.execute(
             "UPDATE tasks SET title = ?3, depends = ?4, files = ?5, spec = ?6, done_when = ?7,
                role = ?8, updated_at = ?9, risk = ?10, risk_reason = ?11, risk_person = ?12,
-               asks = ?13
+               asks = ?13, risk_level = ?14
              WHERE project = ?1 AND id = ?2",
             params![
                 project,
@@ -495,10 +512,7 @@ impl SqliteStore {
                 serde_json::to_string(&new.done_when).map_err(storage)?,
                 new.role.map(|r| r.as_str()),
                 time::now(),
-                rated
-                    .as_ref()
-                    .map_or(found.risk, |r| r.risk)
-                    .map(Risk::as_str),
+                stored,
                 rated.as_ref().map_or(&found.risk_reason, |r| &r.reason),
                 rated
                     .as_ref()
@@ -507,7 +521,8 @@ impl SqliteStore {
                 rated
                     .as_ref()
                     .map_or(found.asks, |r| r.asks)
-                    .map(AlwaysAsk::as_str)
+                    .map(AlwaysAsk::as_str),
+                level
             ],
         )
         .map_err(storage)?;
@@ -556,7 +571,8 @@ impl SqliteStore {
     }
 
     /// What an edit leaves the task's rating as, or `None` when it changes nothing. The person
-    /// may set anything, and it becomes the floor. A child rates nothing. Another session may
+    /// may set anything, and it becomes the floor; a level settles what hived marked itself, but
+    /// not what is risky in the task: that asks until they clear the level. A child rates nothing. Another session may
     /// give a first level or raise one, with a reason: lowering is `decide`'s `rate`.
     fn rating_after(
         &self,
@@ -580,11 +596,15 @@ impl SqliteStore {
             asks: row.asks,
         };
         if self.actor.is_some() {
+            let asks = to.and(row.asks).filter(|a| !a.hiveds_own());
             let after = Rated {
                 risk: to,
-                reason: to.and(reason),
+                reason: match asks {
+                    Some(_) => reason.or_else(|| row.risk_reason.clone()),
+                    None => to.and(reason),
+                },
                 person: to,
-                asks: None,
+                asks,
             };
             return Ok((after != before).then_some(after));
         }
@@ -627,12 +647,12 @@ impl SqliteStore {
                 "{id}'s level and its reason are the person's to change"
             ));
         }
-        let Some(reason) = reason else {
+        if reason.is_none() && super::deliveries::conveyor_on(conn, project).map_err(storage)? {
             return refuse("say why in `risk_reason`: one line".into());
-        };
+        }
         Ok(Some(Rated {
             risk: Some(to),
-            reason: Some(reason),
+            reason,
             ..before
         }))
     }
