@@ -2,6 +2,8 @@
 
 [← roadmap](roadmap.md)
 
+**Built (by 2026-12-20). Kept as history; for how hive works now see [hived](components/hived.md) and [architecture](architecture.md).**
+
 How v1 ([hived](components/hived.md) + the read-only [dashboard](components/dashboard.md)) is built, on top of the [hived contract](hived-contract.md). `hived/Cargo.toml` and `hived/Cargo.lock` are serial files, so new crates come in H0 alone.
 
 | Id | Task | files | depends |

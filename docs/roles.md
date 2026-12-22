@@ -24,10 +24,10 @@ Each role is a subagent with its own short prompt and **only the tools its job n
 | Stage | Role |
 |---|---|
 | `spec` | Product (what and why), Architect (how it splits) |
-| design step (when a task has UI) | Designer |
+| design step, and the check of the built UI (UI tasks, with `[workflow] design_review = "ui-tasks"`) | Designer, run inside `/hive:build` |
 | `building` | Developer |
-| `verifying` | the gate, then Tester |
-| `review` | Reviewer, plus Designer for UI tasks |
+| `verifying` | the gate alone |
+| `review` | Reviewer and Tester, run by `/hive:review` |
 | measurement tasks | Analyst |
 | docs tasks | Writer |
 

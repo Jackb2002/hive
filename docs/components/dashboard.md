@@ -1,4 +1,4 @@
-# Live dashboard (v1)
+# Live dashboard
 
 [← plan](../../PLAN.md)
 
@@ -20,24 +20,25 @@ A live control room for each project, served by [hived](hived.md). Open it in th
 | View | Shows |
 |---|---|
 | **Projects** | Every hive project: agents active, tasks per stage, items needing you |
-| **Board** | One column per [stage](../stages.md); cards show task, agent, level, branch, time in stage |
+| **Board** | One column per [stage](../stages.md) (Backlog, Spec, Needs you and Blocked only when they hold a task); cards show task, agent, level, branch, time in stage. **New task** and **Rules** buttons are on the board |
 | **Needs you** | Pinned at the top; see below |
 | **Agents** | Each agent with level, model, current task, and how long it's been working |
-| **Task detail** | The task's spec link, done-when checklist, its full event timeline, gate results, review findings |
+| **Task detail** | A drawer with the task's facts, actions, done-when checklist, gate runs, review findings and timeline |
 | **Event log** | Live list of events, filterable by task, agent or kind |
-| **Flow** | Time spent per stage, gate pass rate, retries per task, time waiting for you |
+| **Settings** | The project's `hive.toml` values and presets (`#/p/<project>/settings`) |
+
+A **Pause** button turns the project's checks off or on. The footer shows the build of the hived that serves the page.
 
 ## Needs you
-Everything waiting for a person, oldest first. You're needed for:
+Everything waiting for a person, oldest first. The reason is one of these:
 | Reason | Example |
 |---|---|
-| Approve a plan | A new board from `/hive:plan` |
-| Do manual checks | Click through a menu or hotkey the tests can't reach, then tick it |
-| Answer a question | An agent or `/hive:ask` raised one |
-| Grant a permission | Claude is waiting on an approval prompt |
-| Decide after the gate gives up | Tests still failing after the retry limit |
-| Approve a contract change | A task wants to change `kiln-core` |
-| Merge | A reviewed branch is ready |
+| `manual-check` | Click through a menu or hotkey the tests can't reach, then tick it |
+| `answer` | An agent or `/hive:ask` raised a question |
+| `permission` | Claude is waiting on an approval prompt |
+| `decision` | A plan waiting for your approval (with `approve_plans = "yes"`), or a task moved here with another reason |
+| `gate-exhausted` | Tests still failing after the retry limit |
+| `merge` | A reviewed branch is ready to merge |
 
 Everything else should flow without you. Time spent in this lane is the main measure of how well hive runs.
 
@@ -45,7 +46,7 @@ Everything else should flow without you. Time spent in this lane is the main mea
 Plain HTML and a small script served by hived; live updates from `/api/projects/{p}/stream`. No build step, so agents can change it easily.
 
 ## Actions (v2)
-On needs-you items, cards and the task panel: tick a manual check, answer a question, approve a merge (with a note), send a task back to building, release a claim. Each sends the token from the page ([v2 contract](../v2-plan.md#safety-for-write-routes)); errors show hived's own text. A settings screen (`#/p/<project>/settings`) edits `hive.toml` with presets. `?demo` fakes the write routes in the page for trying the UI without a real project.
+On needs-you items, cards and the task panel: tick a manual check, answer a question, approve a merge (with a note), send a task back to building, release a claim. On `spec` cards, approve a plan (when `approve_plans` is `yes`). Each sends the token from the page ([v2 contract](../v2-plan.md#safety-for-write-routes)); errors show hived's own text. A settings screen (`#/p/<project>/settings`) edits `hive.toml` with presets. `?demo` fakes the write routes in the page for trying the UI without a real project.
 
 ## Editing the board (T24)
 The board lives only in hived, so the dashboard is where a person changes it by hand (a session can too, through the [tools](skills.md#hive-needs-hived)). Each form sends the token, shows hived's own error text, and leaves stages, claims and ticks alone.
@@ -62,7 +63,7 @@ The dashboard holds a copy of `Stage::can_move_to` (same table as [hived-contrac
 |---|---|---|---|
 | **Lit** | `from.can_move_to(col)` and not Done | accent border and tint (`--accent`), label "Drop to move" in the header | opens the question |
 | **Refuses** | Done, only when the card is in `review` or `needs-you` (so `can_move_to` says yes but merges aren't done here) | lit dashed, with the lock text "Merges go through the organiser" in the column | nothing is sent; the message stays on the card (see below) |
-| **Dimmed** | everything else, including the card's own column | 40% opacity, `cursor: not-allowed` | nothing; the card snaps back, one-line message "T3 can't go from building to planning" under the card |
+| **Dimmed** | everything else, including the card's own column | 40% opacity, `cursor: not-allowed` | nothing; the card snaps back, one-line message "T3 can't go from building to planned" under the card |
 
 Per source:
 | From | Lit | Question (below) |
@@ -90,7 +91,6 @@ One inline strip under the card, in the target column, reusing the action form u
 | verifying → review, verifying/review → needs-you | "Move T3 to Review?" / "Move T3 to Needs you? Why does it need a person?" | needs-you: required | **Move** / Cancel | move |
 | building → planned | "Release T3? Its session is told to stop; the work stays on its branch." | no | **Release** / Cancel | `POST …/release` (existing) |
 | any → blocked | "Block T3? What is it waiting on?" | required | **Block** / Cancel | move `{to:"blocked", reason}` |
-| blocked → its old stage | "Unblock T3 back to Building?" | no | **Unblock** / Cancel | the existing unblock action |
 | planned → building | "Start T3 now?" (see next) | no | **Start** / Cancel | move `{to:"building"}` |
 
 - **Yes:** button says "Sending…" (busy); on success a `✓` line ("T3 moved to Review") and the card slides to its new column with the next refresh. **Cancel / Escape / click away:** the strip closes and the card is exactly where it was; nothing is sent.
@@ -106,9 +106,12 @@ hived's checks, in order, each a refusal whose text the card shows:
 |---|---|
 | project paused (`paused` on GET /api/projects/{p}) | "Paused by <by> since <time>: nothing starts until it's resumed." (`Paused` has `since`, `by`; no free-text reason) |
 | a dependency isn't done | "T3 can't start: waiting for T1, T2." (ids of the undone ones) |
-| files overlap a task in building/verifying/review | "T3 can't start: it changes files T5 is using (src/app.rs)." |
+| files overlap a task in building/verifying/review (only with the default `overlap = "refuse"`) | "T3 can't start: it changes files T5 is using (src/app.rs)." |
+| touches serial files (either overlap setting) | "T3 can't start: it touches serial files (Cargo.lock), and so does T5. They run one at a time." |
 | already requested and not yet claimed | "Already asked to start T3." |
 | otherwise | recorded |
+
+With `overlap = "rebase"`, a card whose `files` overlap a task at work shows an `overlaps T5` badge instead of a refusal. Serial files are refused under either setting. See [overlapping tasks](organiser.md#overlapping-tasks).
 
 - Hived's refusals are 409 `Conflict` (400 for a move it doesn't allow). Built in `hived/src/store/actions.rs` (`start_as_you`), answered `200 {requested:true, task}`.
 - **Before dropping** the page also helps with what it already has: if `!t.ready` the question text is replaced by the refusal ("Start T3? It isn't ready yet: waiting for T1") and **Start** is off; while `S.state.paused` the Building column is **Refuses** with the paused text. The page never tries to compute overlaps; it relies on hived's text on the drop.
@@ -117,7 +120,7 @@ hived's checks, in order, each a refusal whose text the card shows:
 - **If it never clears:** after 2 minutes the chip text becomes `still waiting for the organiser session` (using the T17 delivery line when `deliveries` has it), the card becomes draggable again and the person may ask again (hived refuses a second ask before the 2 minutes with "Already asked to start T3."). No "Withdraw" (YAGNI).
 
 ### How the organiser gets it (T17)
-`start.requested` is one more T17 pending action, no new delivery route: `delivery_target` → the organiser; `delivery_text` → "The person asked to start T3: run `/hive:organise start T3`." Needs hived's migration adding `start.requested` next to `action.delivered`, a line in [events](events.md), and `/hive:organise` listing pending requests (so it runs without the panel too). In the desktop app the panel mod in the organiser session takes it and submits the prompt; it needs no change. A request that `start_requested` no longer shows (see above) is no longer pending. A `start.requested` posted over `POST /events` is always marked `data.unverified`, whoever it names.
+`start.requested` is one more T17 pending action, no new delivery route: `delivery_target` → the organiser; `delivery_text` → "The person asked to start T3: run `/hive:organise start T3`." hived's migration `0007` adds `start.requested` next to `action.delivered`, [events](../events.md) lists it, and `/hive:organise` lists pending requests (so it runs without the panel too). In the desktop app the panel mod in the organiser session takes it and submits the prompt; it needs no change. A request that `start_requested` no longer shows (see above) is no longer pending. A `start.requested` posted over `POST /events` is always marked `data.unverified`, whoever it names.
 **Panel band** (mod/hive-panel), one line while one is pending: `▶ T3 start requested`. Several: `▶ start requested: T3, T5`. It goes with the claim.
 
 ### Keyboard

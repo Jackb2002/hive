@@ -38,7 +38,7 @@ This page documents the board's fields and rules, and the Markdown that `hived e
 | `depends` | `none`, or task ids separated by commas (`T1, T2`). They must be on the board and may not make a cycle |
 | `owner` | `none`, or the branch of the task's open claim |
 | `role` | Optional: `product` · `architect` · `designer` · `developer` · `tester` · `reviewer` · `analyst` · `writer` ([roles](roles.md)). Left out means `developer`; an unknown role is an error |
-| `files` | glob patterns of files this task may touch, separated by commas; a comma inside `{…}` belongs to the pattern (`src/{a,b}.rs`). Tasks that could be ready at the same time must not overlap (see rules) |
+| `files` | glob patterns of files this task may touch, separated by commas; a comma inside `{…}` belongs to the pattern (`src/{a,b}.rs`). Tasks that could be ready at the same time must not overlap, unless the project sets `[organiser] overlap = "rebase"` ([overlapping tasks](components/organiser.md#overlapping-tasks)) |
 | `spec` | link to the doc section describing the work, on one line |
 | `done-when` | checklist that can be checked objectively; the gates cover tests and lint on top. An item starting with `Manual check:` needs a person: see [manual items](#manual-items). Items are ticked only through `tick` |
 
@@ -49,9 +49,9 @@ The project's rules (`get_rules`, `set_rules`; `## Rules` in the export): one-li
 The gate can only check what tests and lint can. Anything else (a click, a hotkey in another app, a permission prompt) is a done-when item starting with `Manual check:`. A task with unticked manual items goes to `needs-you` after the gate passes, not to `review`; a person ticks them, then it moves on.
 
 ## Rules
-The planner plans by these; hived enforces ids and readiness, and refuses a claim whose `files` overlap a task in progress.
+The planner plans by these; hived enforces ids, readiness and serial files. By default, hived refuses a claim whose `files` overlap a task in progress. With `[organiser] overlap = "rebase"`, overlapping tasks may run together and `/hive:merge` rebases each one ([overlapping tasks](components/organiser.md#overlapping-tasks)).
 - Task ids are never reused: a removed task's id is never given out again.
 - A task is only ready when every task in `depends` is `done`.
 - A task in contract phase (shared interfaces) has no siblings in parallel.
 - **Overlap** only matters between tasks that could be ready together: two tasks where neither depends on the other, directly or through other tasks. Tasks already ordered by `depends` may touch the same files.
-- **Serial files** (`project.serial_files` in [hive.toml](config.md), such as lock files): every task that touches one must be ordered by `depends` after every other task that touches it. Usually the planner gathers those changes into one early task.
+- **Serial files** (`project.serial_files` in [hive.toml](config.md), such as lock files): every task that touches one must be ordered by `depends` after every other task that touches it. Usually the planner gathers those changes into one early task. hived never lets two serial-file tasks run at once, whatever the overlap setting.

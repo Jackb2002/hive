@@ -1,8 +1,8 @@
-# hived: the hive server (v1)
+# hived: the hive server
 
 [← plan](../../PLAN.md)
 
-**Why:** in v0 each worktree has its own copy of the board and the event log, so parallel sessions can't see each other and there's nothing to show live ([architecture](../architecture.md#the-known-problem-in-v0)).
+**Why:** in v0 each worktree had its own copy of the board and the event log, so parallel sessions couldn't see each other and nothing could be shown live ([architecture](../architecture.md#the-known-problem-in-v0)). hived fixed that.
 
 **What:** one small Rust program per machine, serving every hive project. It holds the board (tasks and the project's rules) and the events. Since T24 it is the only place the board lives: sessions read and change it through the MCP tools, the dashboard through HTTP, and `hived export <project>` prints it as [Markdown](../board-format.md) for reading. Nothing writes a board file into the repo ([contract](../hived-contract.md#the-board-lives-in-hived-t24)).
 
@@ -18,42 +18,58 @@
 | Table | Holds |
 |---|---|
 | `projects` | name, root path, `hive.toml` snapshot |
-| `tasks` | id, title, [stage](../stages.md), depends, files globs, spec link, done-when |
+| `tasks` | id, title, [stage](../stages.md), depends, files globs, spec link, done-when, [role](../roles.md) |
 | `agents` | role, [level](agents.md), model |
 | `assignments` | task ↔ agent ↔ session ↔ branch/worktree, start and end times |
 | `events` | every [event](../events.md), append-only |
 | `questions` | open and answered questions |
 | `boards` | each project's rules, intro, and the highest task id given out |
+| `delivery_floor` | Internal. The newest event id when migration `0005` ran; older actions are never pending |
 
 ## MCP tools (agents and skills use these)
 | Tool | Does |
 |---|---|
 | `list_tasks(stage?)` | Tasks, optionally filtered by stage |
-| `next_ready()` | Ready tasks whose `files` don't overlap anything in progress |
-| `claim_task(id, agent, level, branch)` | Atomic: fails if already claimed, not ready, or its files overlap a task in progress. Moves it to `building`; sends `task.claim` |
+| `next_ready()` | Ready tasks. With the default `overlap = "refuse"`, it leaves out tasks whose `files` overlap a task in progress. With `"rebase"`, it includes them and lists their `overlaps` ([overlapping tasks](organiser.md#overlapping-tasks)) |
+| `claim_task(id, agent, level, branch)` | Atomic: fails if already claimed, not ready, or serial files are held by another task. With the default `overlap = "refuse"`, it also fails when `files` overlap a task in progress. Moves it to `building`; sends `task.claim` |
 | `move_task(id, to, reason?)` | Changes stage, checking the move is [allowed](../hived-contract.md#stage-moves) |
 | `release_task(id)` | Gives up a claim; the task goes back to `planned` |
-| `ask(question, task?)` / `answer(id, text)` | Questions; an open question puts its task in `needs-you`, unless it is in `spec`, `needs-you` or `done` |
+| `tick(id, item, done?)` | Ticks a done-when item by its 1-based position (`done` defaults to true); sends `task.tick` |
+| `ask(question, task?, about?, context?)` / `answer(id, text)` | Questions. `about: "hive"` marks a question about hive itself. An open question puts its task in `needs-you`, unless it is in `spec`, `needs-you` or `done` |
 | `roundup()` | Status counts, ready tasks, open questions, next step ([roundup](roundup.md)) |
 | `add_task(…)` / `edit_task(id, …)` / `remove_task(id)` | Change the board's tasks; hived gives out the ids and never reuses one |
 | `get_rules()` / `set_rules(rules, intro?)` | The board's rules and intro |
 
-## HTTP (dashboard and hooks)
+## HTTP (dashboard, hooks and the panel)
+Every route checks the `Host` header. Reads need no login. Write routes, marked (token), need the header `X-Hive-Token` with the token from `~/.hive/token`. Hooks and gates use the routes with no token. Full shapes: [contract](../hived-contract.md#http).
+
 | Route | Does |
 |---|---|
-| `GET /` | The [dashboard](dashboard.md) |
-| `POST /events` | Hooks send events here |
-| `GET /api/projects`, `GET /api/projects/{p}` | Current state as JSON |
+| `GET /`, `GET /assets/{file}` | The [dashboard](dashboard.md) and its CSS and JS |
+| `POST /events` | Hooks send events here (no token) |
+| `POST /gate`, `POST /gate/release` | Stop gates ask for a slot and give it back ([one gate at a time](hooks.md#one-gate-at-a-time)); no token |
+| `GET /api/build`, `POST /api/handover` | The serving build; a newer hived takes the port over (token) |
+| `GET /api/projects`, `GET /api/projects/{p}` | Current state as JSON. The project route also has `gates` and `overlaps` |
 | `GET /api/projects/{p}/stream` | Live stream of events (server-sent events) |
-| `POST /api/projects/{p}/tasks`, `PATCH`/`DELETE /api/projects/{p}/tasks/{id}`, `GET`/`PUT /api/projects/{p}/rules` | The dashboard's board editing ([contract](../hived-contract.md#http)) |
+| `GET /api/projects/{p}/events` | Events for a task timeline or a retro, with `after`, `task`, `kind` and `limit` filters |
+| `GET /api/presets` | The presets in `templates/presets/` |
+| `GET` / `PUT /api/projects/{p}/settings` | Read and write `hive.toml` values (token on PUT) |
+| `POST /api/projects/{p}/pause`, `POST /api/projects/{p}/resume` | Pause or resume the project's checks (token) |
+| `GET` / `PUT /api/projects/{p}/rules` | The board's rules and intro (token on PUT) |
+| `POST /api/projects/{p}/tasks` | Add a task (token) |
+| `PATCH` / `DELETE /api/projects/{p}/tasks/{id}` | Edit or remove a task (token) |
+| `POST /api/projects/{p}/tasks/{id}/move`, `…/tick`, `…/release`, `…/approve` | Move a stage, tick an item, release a claim, approve a merge (token) |
+| `POST /api/projects/{p}/questions/{id}/answer` | Answer a question (token) |
+| `GET /api/projects/{p}/deliveries` | Actions waiting for a session (no token) |
+| `POST /api/projects/{p}/deliveries/{event}`, `…/deliveries/{event}/return` | A session takes an action, or gives it back (token) |
 
-Binds to `127.0.0.1` only. No login; it never leaves the machine.
+Binds to `127.0.0.1` only. It never leaves the machine. The token file is created on first start.
 
 ## Contract
 Schema, types, stage moves, tool inputs/outputs/errors and JSON shapes: **[hived contract](../hived-contract.md)**. Code: `hived/` (a Cargo project; logic in the library, `hived` binary on top).
 
 ## Crates
-`tokio`, `axum` (web server and live stream), `rusqlite` (SQLite; [why not sqlx](../hived-contract.md#crates)), `rmcp` (official Rust MCP SDK, added with the MCP server), `serde`/`serde_json`, `anyhow`/`thiserror`, `globset` (file-overlap checks, added with storage).
+`tokio`, `axum` (web server), `tokio-stream` (the live stream), `rusqlite` (SQLite; [why not sqlx](../hived-contract.md#crates)), `rmcp` (official Rust MCP SDK), `serde`/`serde_json`, `anyhow`/`thiserror`, `globset` (file-overlap checks), `getrandom` (the token).
 
 ## Starting it
 - **Declared in** `.claude-plugin/plugin.json` (`mcpServers`), not a root `.mcp.json`, so hive's own sessions don't get a second copy.
