@@ -1,5 +1,6 @@
 //! Events (docs/events.md): one JSON object per change. The dashboard is built from these.
 
+use crate::model::{AlwaysAsk, Risk};
 use crate::model::{Level, Stage, UnknownName};
 use crate::tools::DecideAction;
 use serde::{Deserialize, Serialize};
@@ -311,6 +312,13 @@ pub struct DecidedData {
     pub item: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// For `rate` (T37): the level given, the one before and why the task always asks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<Risk>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<Risk>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks: Option<AlwaysAsk>,
 }
 
 /// `decision.returned` (T21): the person sent back the decision with event id `event`.

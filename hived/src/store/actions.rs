@@ -212,8 +212,11 @@ impl SqliteStore {
         project: &str,
         input: EditTaskInput,
         risk: Option<Option<crate::model::Risk>>,
+        reason: Option<String>,
     ) -> Result<TaskView, ActionError> {
-        Ok(self.acting_for(project)?.edit_task_risk(input, risk)?)
+        Ok(self
+            .acting_for(project)?
+            .edit_task_risk(input, risk, reason)?)
     }
 
     pub(crate) fn remove_task_as_you(

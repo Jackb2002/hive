@@ -61,6 +61,8 @@ function world(on: On) {
         { id: 1, ts: SINCE, project: 'kiln', kind: 'organiser.decided', task: 'T1', data: { action: 'start', reason: 'ready and low risk' } },
         { id: 2, ts: SINCE, project: 'kiln', kind: 'organiser.decided', task: 'T1', data: { action: 'pass', reason: 'needs your eyes' } },
         { id: 3, ts: SINCE, project: 'kiln', kind: 'decision.returned', task: 'T1', data: { action: 'start', note: 'not yet' } },
+        { id: 4, ts: SINCE, project: 'kiln', kind: 'organiser.decided', task: 'T1', data: { action: 'rate', risk: 'medium', was: 'high', reason: 'a route' } },
+        { id: 5, ts: SINCE, project: 'kiln', kind: 'organiser.decided', task: 'T1', data: { action: 'rate', risk: 'high', asks: 'money', reason: 'paid API' } },
       ])
     if (url.startsWith('/api/projects/kiln/stream')) return reply(500, '')
     if (url.startsWith('/api/projects/kiln/deliveries')) return reply(200, [])
@@ -125,6 +127,36 @@ test('a hived without conveyor shows no conveyor line and toasts as before', asy
   expect(w.toasts).toEqual(['hive · Q1 needs an answer'])
   expect(await ui.find({ type: 'Text', text: /conveyor/ })).toBeFalsy()
   expect(await ui.find({ type: 'Text', text: /with the organiser/ })).toBeFalsy()
+})
+
+test('the conveyor line names a looser autonomy setting', async ($, on) => {
+  const w = world(on)
+  w.snap.conveyor = { on: true, decisions: [], with_organiser: [], autonomy: 'careful' }
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await settle(w)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /^conveyor on$/ })).toBeTruthy()
+
+  w.snap.conveyor = { on: true, decisions: [], with_organiser: [], autonomy: 'hands-off' }
+  await poll(w)
+  expect(await ui.find({ type: 'Text', text: /^conveyor on · hands-off$/ })).toBeTruthy()
+
+  w.snap.conveyor = { on: true, decisions: [], with_organiser: [], autonomy: 'balanced' }
+  w.snap.paused = { since: SINCE, by: 'dashboard' }
+  await poll(w)
+  expect(await ui.find({ type: 'Text', text: /^conveyor on · balanced, paused$/ })).toBeTruthy()
+})
+
+test('the timeline puts a rating in words', async ($, on) => {
+  const w = world(on)
+  w.snap.needs_you = [ask('T1', 'Q1')]
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await settle(w)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'open:T1' })
+  await settle(w)
+  expect(await ui.find({ type: 'Text', text: /organiser rated it medium risk \(was high\): a route/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /organiser rated it high risk, always asks: money: paid API/ })).toBeTruthy()
 })
 
 test('the timeline puts the two conveyor events in words', async ($, on) => {

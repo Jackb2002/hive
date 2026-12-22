@@ -145,19 +145,19 @@ impl<T: HiveTools + Send + Sync + 'static> HiveServer<T> {
     }
 
     #[tool(
-        description = "Add a task to the board. hived gives it the next id (T<n>) and returns it. `depends` must name tasks already on the board; `stage` is planned unless you pass backlog or spec. Give a `risk`: low only if the checks or a revert would catch a mistake; without one it counts as high."
+        description = "Add a task to the board. hived gives it the next id (T<n>) and returns it. `depends` must name tasks already on the board; `stage` is planned unless you pass backlog or spec. Give a `risk` (low, medium or high) with a one-line `risk_reason`: low only if the checks or a revert would catch a mistake. A task's own session may only give high."
     )]
     async fn add_task(&self, Parameters(p): Parameters<AddTaskParams>) -> CallToolResult {
         self.run(move |t| with_risk(t, t.add_task(p.into())?)).await
     }
 
     #[tool(
-        description = "Change a task's title, spec, files, done-when items, depends, role or risk (only up to high: the person lowers it); only the fields you pass change. A new done_when list keeps the tick of any item whose text is unchanged. Stage, claim and ticks change only through claim_task, move_task, release_task and tick."
+        description = "Change a task's title, spec, files, done-when items, depends, role or risk (a first level or a raise, with `risk_reason`; lower one with decide's rate); only the fields you pass change. A new done_when list keeps the tick of any item whose text is unchanged. Stage, claim and ticks change only through claim_task, move_task, release_task and tick."
     )]
     async fn edit_task(&self, Parameters(p): Parameters<EditTaskParams>) -> CallToolResult {
         self.run(move |t| {
-            let risk = p.risk;
-            with_risk(t, t.edit_task_risk(p.into(), risk)?)
+            let (risk, reason) = (p.risk, p.risk_reason.clone());
+            with_risk(t, t.edit_task_risk(p.into(), risk, reason)?)
         })
         .await
     }
@@ -178,7 +178,7 @@ impl<T: HiveTools + Send + Sync + 'static> HiveServer<T> {
     }
 
     #[tool(
-        description = "For the organiser, under `[organiser] conveyor = \"on\"`: make a call for the person and record it with a one-line reason, before (start, merge) or as (answer, tick) you act on it. start and merge only record: you then start the child, or run /hive:merge. Only low-risk tasks; a task with no risk level counts as high. pass records that you can't settle it, so it's the person's. Refused for child sessions."
+        description = "For the organiser, under `[organiser] conveyor = \"on\"`: make a call for the person and record it with a one-line reason, before (start, merge) or as (answer, tick) you act on it. start and merge only record: you then start the child, or run /hive:merge. rate gives a task low, medium or high (with `asks` when it must always ask). Only tasks the project's `autonomy` allows, and never one that always asks. pass records that you can't settle it, so it's the person's. Refused for child sessions."
     )]
     async fn decide(&self, Parameters(p): Parameters<DecideParams>) -> CallToolResult {
         self.run(move |t| t.decide(p.into())).await
@@ -198,7 +198,7 @@ impl<T: HiveTools + Send + Sync + 'static> HiveServer<T> {
 )]
 impl<T: HiveTools + Send + Sync + 'static> ServerHandler for HiveServer<T> {}
 
-/// Each view with its `overlaps` and `risk`.
+/// Each view with its `overlaps` and rating.
 fn listed<T: HiveTools>(tools: &T, views: Vec<TaskView>) -> ToolResult<Vec<Listed>> {
     let mut overlaps = tools.overlaps()?;
     let risks = tools.risks()?;
@@ -208,7 +208,7 @@ fn listed<T: HiveTools>(tools: &T, views: Vec<TaskView>) -> ToolResult<Vec<Liste
         .collect())
 }
 
-/// `view` with its `risk`.
+/// `view` with its rating.
 fn with_risk<T: HiveTools>(tools: &T, view: TaskView) -> ToolResult<Listed> {
     Ok(Listed::new(view, &mut Default::default()).with_risk(&tools.risks()?))
 }

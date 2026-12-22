@@ -352,6 +352,13 @@ function columns(ui: UI, s: ProjectState, wide: boolean, now: number, hs: Handle
   )
 }
 
+/** "conveyor on", naming the autonomy setting when it is looser than careful. */
+function conveyorLine(autonomy: string | undefined, paused: boolean): string {
+  const looser = autonomy && autonomy !== 'careful' ? ` · ${autonomy}` : ''
+
+  return `conveyor on${looser}${paused ? ', paused' : ''}`
+}
+
 /** The pause switch (T14): a Pause button, or while paused a line saying so and a Resume button. */
 function pauseRow(ui: UI, s: ProjectState, pending: Pending, hs: Handlers) {
   const { Box, Text, Button } = ui
@@ -361,7 +368,7 @@ function pauseRow(ui: UI, s: ProjectState, pending: Pending, hs: Handlers) {
 
   return (
     <Box flexDirection="column">
-      {s.conveyor?.on && <Text dimColor>{p ? 'conveyor on, paused' : 'conveyor on'}</Text>}
+      {s.conveyor?.on && <Text dimColor>{conveyorLine(s.conveyor.autonomy, !!p)}</Text>}
       <Box flexDirection="row" gap={1}>
         {p && (
           <Text color="warning" bold wrap="truncate-end">
@@ -445,7 +452,10 @@ function eventLine(e: HiveEvent): string {
   else if (e.kind === 'gate.run') what = `gate ${d.passed === false || d.ok === false ? 'failed' : 'ran'}`
   else if (e.kind === 'merge.approved') what = `merge approved${d.note ? `: ${d.note}` : ''}`
   else if ((e.kind === 'organiser.decided' || e.kind === 'decision.returned') && d.unverified) what = `${e.kind} (posted, not hived's own)`
-  else if (e.kind === 'organiser.decided') {
+  else if (e.kind === 'organiser.decided' && d.action === 'rate') {
+    const note = d.asks ? `, always asks: ${d.asks}` : d.was ? ` (was ${d.was})` : ''
+    what = `organiser rated it ${d.risk ?? '?'} risk${note}${d.reason ? `: ${d.reason}` : ''}`
+  } else if (e.kind === 'organiser.decided') {
     const did = d.action === 'pass' ? 'passed it to you' : `decided (${d.action ?? '?'})`
     what = `organiser ${did}${d.reason ? `: ${d.reason}` : ''}`
   } else if (e.kind === 'decision.returned') what = `decision sent back (${d.action ?? '?'})${d.note ? `: ${d.note}` : ''}`

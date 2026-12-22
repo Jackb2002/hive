@@ -635,15 +635,18 @@ impl HiveTools for SqliteStore {
     }
 
     fn edit_task(&self, input: EditTaskInput) -> ToolResult<TaskView> {
-        self.edit_task_risk(input, None)
+        self.edit_task_risk(input, None, None)
     }
 
     fn edit_task_risk(
         &self,
         input: EditTaskInput,
         risk: Option<Option<Risk>>,
+        reason: Option<String>,
     ) -> ToolResult<TaskView> {
-        self.write(|tx, project, policy| self.edit_task_in(tx, project, input, risk, policy))
+        self.write(|tx, project, policy| {
+            self.edit_task_in(tx, project, input, (risk, reason), policy)
+        })
     }
 
     fn remove_task(&self, input: TaskIdInput) -> ToolResult<TaskView> {

@@ -6,7 +6,7 @@ use super::import::import_tasks;
 use super::*;
 use crate::board::{self, Board, Extras};
 use crate::event::EventKind;
-use crate::model::{Risk, Task};
+use crate::model::{AlwaysAsk, Risk, Task};
 use crate::tools::{
     AddTaskInput, BoardRules, EditTaskInput, SetRulesInput, TaskIdInput, ToolResult,
 };
@@ -24,6 +24,26 @@ const REMOVABLE: [Stage; 5] = [
     Stage::Blocked,
     Stage::Done,
 ];
+
+/// A task's risk columns.
+#[derive(PartialEq)]
+struct Rated {
+    risk: Option<Risk>,
+    reason: Option<String>,
+    person: Option<Risk>,
+    asks: Option<AlwaysAsk>,
+}
+
+/// A `risk_reason`: trimmed, one line, blank meaning none.
+fn risk_reason(text: Option<&str>) -> ToolResult<Option<String>> {
+    let Some(t) = text.map(str::trim).filter(|t| !t.is_empty()) else {
+        return Ok(None);
+    };
+    if t.contains(BREAKS) {
+        return Err(ToolError::BadTask("`risk_reason` must be one line".into()));
+    }
+    Ok(Some(t.to_string()))
+}
 
 /// What [`SqliteStore::import_board_once`] did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -115,10 +135,10 @@ fn one_line(text: &str, what: &str) -> ToolResult<String> {
     if t.is_empty() {
         return Err(ToolError::BadTask(format!("{what} is empty")));
     }
-    if t.contains('\n') || t.contains('\r') {
+    if t.contains(BREAKS) {
         return Err(ToolError::BadTask(format!(
             "{what} must be one line: `{}`",
-            t.lines().next().unwrap_or_default()
+            t.split(BREAKS).next().unwrap_or_default()
         )));
     }
     Ok(t.to_string())
@@ -296,16 +316,35 @@ impl SqliteStore {
                 "a new task starts in backlog, spec or planned, not `{stage}`"
             )));
         }
-        if self.actor.is_none()
-            && input.risk == Some(Risk::Low)
-            && (self.worktree || self.holds_a_claim(tx, project).map_err(storage)?)
-        {
+        let person = self.actor.is_some();
+        let child =
+            !person && (self.worktree || self.holds_a_claim(tx, project).map_err(storage)?);
+        if child && input.risk.is_some_and(|r| r != Risk::High) {
             return Err(ToolError::BadTask(
-                "a task's own session can't add a low-risk task: add it without a \
-                 risk level, and the person can lower it on the dashboard"
+                "a task's own session can't add a low-risk or medium-risk task: add it without \
+                 a risk level, or as high"
                     .into(),
             ));
         }
+        let reason = risk_reason(input.risk_reason.as_deref())?;
+        if input.risk.is_none() && reason.is_some() {
+            return Err(ToolError::BadTask("`risk_reason` goes with `risk`".into()));
+        }
+        let conveyor = super::deliveries::conveyor_on(tx, project).map_err(storage)?;
+        if conveyor && !person && !child && input.risk.is_some() && reason.is_none() {
+            return Err(ToolError::BadTask(
+                "say why in `risk_reason`: one line".into(),
+            ));
+        }
+        // What a child adds is a proposal: nobody asked for it, so it waits for the person.
+        let (risk, reason, asks) = if conveyor && child {
+            let words = AlwaysAsk::Proposed.words();
+            let why = reason.map_or_else(|| words.to_string(), |r| format!("{words}: {r}"));
+            (Some(Risk::High), Some(why), Some(AlwaysAsk::Proposed))
+        } else {
+            (input.risk, reason, None)
+        };
+        let (stored, level) = risk_columns(risk, asks.is_some());
         let depends = check_depends(&rows, None, &input.depends)?;
         let spec = spec(&input.spec)?;
         let files = files(&input.files)?;
@@ -327,8 +366,9 @@ impl SqliteStore {
         let now = time::now();
         tx.execute(
             "INSERT INTO tasks (project, id, title, stage, depends, files, spec, done_when,
-                                stage_since, updated_at, role, risk)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11)",
+                                stage_since, updated_at, role, risk, risk_level, risk_reason,
+                                risk_person, asks)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 project,
                 id,
@@ -340,7 +380,11 @@ impl SqliteStore {
                 serde_json::to_string(&done_when).map_err(storage)?,
                 now,
                 input.role.map(|r| r.as_str()),
-                input.risk.map(Risk::as_str)
+                stored,
+                level,
+                reason,
+                risk.filter(|_| person).map(Risk::as_str),
+                asks.map(AlwaysAsk::as_str)
             ],
         )
         .map_err(storage)?;
@@ -363,7 +407,7 @@ impl SqliteStore {
         tx: &Transaction<'_>,
         project: &str,
         input: EditTaskInput,
-        risk: Option<Option<Risk>>,
+        rating: (Option<Option<Risk>>, Option<String>),
         policy: &Policy,
     ) -> ToolResult<TaskView> {
         let rows = load_tasks(tx, project).map_err(storage)?;
@@ -372,11 +416,7 @@ impl SqliteStore {
             .find(|r| r.task.id == input.id)
             .ok_or_else(|| ToolError::UnknownTask(input.id.clone()))?;
         let old = found.task.clone();
-        let old_risk = found.risk;
-        let new_risk = risk.unwrap_or(old_risk);
-        if new_risk != old_risk {
-            self.check_risk_change(tx, project, &input.id, new_risk)?;
-        }
+        let rated = self.rating_after(tx, project, found, rating)?;
         let mut new = old.clone();
         if let Some(t) = &input.title {
             new.title = title(t)?;
@@ -386,6 +426,23 @@ impl SqliteStore {
         }
         if let Some(f) = &input.files {
             new.files = files(f)?;
+        }
+        // What a task may change decides whether it always asks, so its builder can't take
+        // hive's own rules out of the list.
+        if new.files != old.files
+            && super::conveyor::own_rules(&old.files)
+            && !super::conveyor::own_rules(&new.files)
+            && self.actor.is_none()
+            && (self.worktree
+                || self.holds_a_claim(tx, project).map_err(storage)?
+                || self.ever_claimed(tx, project, &input.id).map_err(storage)?)
+            && super::deliveries::conveyor_on(tx, project).map_err(storage)?
+        {
+            return Err(ToolError::BadTask(format!(
+                "{}'s files could change hive's own rules, so it always asks: a session that \
+                 builds tasks can't take them out",
+                input.id
+            )));
         }
         if let Some(d) = &input.depends {
             new.depends = check_depends(&rows, Some(&input.id), d)?;
@@ -425,7 +482,7 @@ impl SqliteStore {
             ("depends", new.depends != old.depends),
             ("files", new.files != old.files),
             ("role", new.role != old.role),
-            ("risk", new_risk != old_risk),
+            ("risk", rated.is_some()),
             ("spec", new.spec != old.spec),
             ("done_when", new.done_when != old.done_when),
         ] {
@@ -436,9 +493,14 @@ impl SqliteStore {
         if fields.is_empty() {
             return self.view(tx, project, &input.id, policy);
         }
+        let (stored, level) = risk_columns(
+            rated.as_ref().map_or(found.risk, |r| r.risk),
+            rated.as_ref().map_or(found.asks, |r| r.asks).is_some(),
+        );
         tx.execute(
             "UPDATE tasks SET title = ?3, depends = ?4, files = ?5, spec = ?6, done_when = ?7,
-               role = ?8, updated_at = ?9, risk = ?10
+               role = ?8, updated_at = ?9, risk = ?10, risk_reason = ?11, risk_person = ?12,
+               asks = ?13, risk_level = ?14
              WHERE project = ?1 AND id = ?2",
             params![
                 project,
@@ -450,7 +512,17 @@ impl SqliteStore {
                 serde_json::to_string(&new.done_when).map_err(storage)?,
                 new.role.map(|r| r.as_str()),
                 time::now(),
-                new_risk.map(Risk::as_str)
+                stored,
+                rated.as_ref().map_or(&found.risk_reason, |r| &r.reason),
+                rated
+                    .as_ref()
+                    .map_or(found.risk_person, |r| r.person)
+                    .map(Risk::as_str),
+                rated
+                    .as_ref()
+                    .map_or(found.asks, |r| r.asks)
+                    .map(AlwaysAsk::as_str),
+                level
             ],
         )
         .map_err(storage)?;
@@ -480,33 +552,109 @@ impl SqliteStore {
         )
     }
 
-    /// Who may change a task's risk: the person, anything. A session may only raise it to
-    /// `high`, and the one holding the task's claim may not change it at all.
-    fn check_risk_change(
+    /// Whether this session ever held a claim on the task: it built it, so it may not rate it.
+    pub(super) fn ever_claimed(
         &self,
         conn: &Connection,
         project: &str,
-        id: &str,
-        to: Option<Risk>,
-    ) -> ToolResult<()> {
+        task: &str,
+    ) -> rusqlite::Result<bool> {
+        let Some(session) = &self.session else {
+            return Ok(false);
+        };
+        conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM assignments
+               WHERE project = ?1 AND task = ?2 AND session = ?3)",
+            params![project, task, session],
+            |r| r.get(0),
+        )
+    }
+
+    /// What an edit leaves the task's rating as, or `None` when it changes nothing. The person
+    /// may set anything, and it becomes the floor; a level settles what hived marked itself, but
+    /// not what is risky in the task: that asks until they clear the level. A child rates nothing. Another session may
+    /// give a first level or raise one, with a reason: lowering is `decide`'s `rate`.
+    fn rating_after(
+        &self,
+        conn: &Connection,
+        project: &str,
+        row: &TaskRow,
+        (risk, reason): (Option<Option<Risk>>, Option<String>),
+    ) -> ToolResult<Option<Rated>> {
+        let id = &row.task.id;
+        let reason = risk_reason(reason.as_deref())?;
+        let Some(to) = risk else {
+            return match reason {
+                None => Ok(None),
+                Some(_) => Err(ToolError::BadTask("`risk_reason` goes with `risk`".into())),
+            };
+        };
+        let before = Rated {
+            risk: row.risk,
+            reason: row.risk_reason.clone(),
+            person: row.risk_person,
+            asks: row.asks,
+        };
         if self.actor.is_some() {
-            return Ok(());
+            let asks = to.and(row.asks).filter(|a| !a.hiveds_own());
+            let after = Rated {
+                risk: to,
+                reason: match asks {
+                    Some(_) => reason.or_else(|| row.risk_reason.clone()),
+                    None => to.and(reason),
+                },
+                person: to,
+                asks,
+            };
+            return Ok((after != before).then_some(after));
         }
+        let new_reason = reason
+            .as_ref()
+            .is_some_and(|r| row.risk_reason.as_ref() != Some(r));
+        if to == row.risk && !new_reason {
+            return Ok(None);
+        }
+        let refuse = |why: String| Err(ToolError::BadTask(why));
         let claims = open_claims(conn, project).map_err(storage)?;
-        let own =
-            self.session.is_some() && claims.get(id).is_some_and(|c| c.session == self.session);
-        if own {
-            return Err(ToolError::BadTask(format!(
+        if self.session.is_some() && claims.get(id).is_some_and(|c| c.session == self.session) {
+            return refuse(format!(
                 "you hold the claim on {id}, so you can't change its risk"
-            )));
+            ));
         }
-        if to != Some(Risk::High) {
-            return Err(ToolError::BadTask(format!(
-                "only the person can lower {id}'s risk, on the dashboard: a session may only \
-                 raise it to high"
-            )));
+        if self.worktree
+            || self.holds_a_claim(conn, project).map_err(storage)?
+            || self.ever_claimed(conn, project, id).map_err(storage)?
+        {
+            return refuse(format!(
+                "this session builds tasks, so it can't rate {id}: the organiser or the \
+                 person does"
+            ));
         }
-        Ok(())
+        let Some(to) = to else {
+            return refuse(format!(
+                "only the person can clear {id}'s risk, on the dashboard"
+            ));
+        };
+        if row.risk.is_some_and(|was| to < was) {
+            return refuse(format!(
+                "edit_task can't lower {id}'s risk: the organiser does that with `decide`, \
+                 `action: \"rate\"`"
+            ));
+        }
+        // The reason shown beside the person's level, or what the task always asks for, stays.
+        if Some(to) == row.risk && (row.asks.is_some() || row.risk_person == row.risk) {
+            return refuse(format!(
+                "{id}'s level and its reason are the person's to change"
+            ));
+        }
+        if reason.is_none() && super::deliveries::conveyor_on(conn, project).map_err(storage)? {
+            return refuse("say why in `risk_reason`: one line".into());
+        }
+        Ok(Some(Rated {
+            risk: Some(to),
+            reason,
+            ..before
+        }))
     }
 
     pub(super) fn remove_task_in(
@@ -528,6 +676,18 @@ impl SqliteStore {
         };
         if let Some(branch) = &row.task.owner {
             return Err(cant(format!("it is claimed by {branch}")));
+        }
+        // Added again it would have no level set by the person and nothing it always asks for.
+        if self.actor.is_none()
+            && row.task.stage != Stage::Done
+            && (row.asks.is_some() || row.risk_person.is_some())
+            && super::deliveries::conveyor_on(tx, project).map_err(storage)?
+        {
+            return Err(cant(
+                "the person set its risk, or it always asks: only they can remove it, on the \
+                 dashboard"
+                    .into(),
+            ));
         }
         let asking: bool = tx
             .query_row(

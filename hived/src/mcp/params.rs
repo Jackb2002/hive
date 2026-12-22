@@ -7,7 +7,7 @@
 //! `Stage::ALL` / `Level::ALL`, so their names can't drift either; `QuestionAbout`'s is checked
 //! against serde by a test.
 
-use crate::model::{Level, QuestionAbout, Risk, Role, Stage};
+use crate::model::{AlwaysAsk, Level, QuestionAbout, Risk, Role, Stage};
 use crate::tools::{
     AddTaskInput, AnswerInput, AskInput, ClaimTaskInput, DecideAction, DecideInput, EditTaskInput,
     ListTasksInput, MoveTaskInput, SetRulesInput, TaskIdInput, TickInput,
@@ -71,7 +71,7 @@ impl JsonSchema for Risk {
         json_schema!({
             "type": "string",
             "enum": names,
-            "description": "How much the task could do harm (docs/components/organiser.md); none counts as high",
+            "description": "How much the task could do harm (docs/components/organiser.md); hive rates a task with none",
         })
     }
 }
@@ -86,7 +86,22 @@ impl JsonSchema for DecideAction {
         json_schema!({
             "type": "string",
             "enum": names,
-            "description": "start or merge a low-risk task, answer a question, tick a manual check, settle another decision, or pass it to the person",
+            "description": "start or merge a task, answer a question, tick a manual check, settle another decision, pass it to the person, or rate a task's risk",
+        })
+    }
+}
+
+impl JsonSchema for AlwaysAsk {
+    fn schema_name() -> Cow<'static, str> {
+        "AlwaysAsk".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        let names: Vec<&str> = AlwaysAsk::ALL.iter().map(|a| a.as_str()).collect();
+        json_schema!({
+            "type": "string",
+            "enum": names,
+            "description": "Why the task asks the person whatever the autonomy setting. `sent-back` and `proposed` are hived's own",
         })
     }
 }
@@ -273,9 +288,12 @@ pub struct AddTaskParams {
     /// `backlog`, `spec` or `planned` (the default).
     #[serde(default)]
     pub stage: Option<Stage>,
-    /// `low` or `high`; omit and it counts as high.
+    /// `low`, `medium` or `high`; omit it and hive rates the task later.
     #[serde(default)]
     pub risk: Option<Risk>,
+    /// One line: why that level. Needed with `risk`.
+    #[serde(default)]
+    pub risk_reason: Option<String>,
 }
 
 impl From<AddTaskParams> for AddTaskInput {
@@ -289,6 +307,7 @@ impl From<AddTaskParams> for AddTaskInput {
             role: p.role,
             stage: p.stage,
             risk: p.risk,
+            risk_reason: p.risk_reason,
         }
     }
 }
@@ -312,9 +331,12 @@ pub struct EditTaskParams {
     /// A role to set; `null` clears it (back to the default developer).
     #[serde(default, deserialize_with = "crate::tools::double_option")]
     pub role: Option<Option<Role>>,
-    /// You may only raise it to `high`; only the person can lower it, on the dashboard.
+    /// A first level, or a raise. Lower one with `decide`, `action: "rate"`.
     #[serde(default, deserialize_with = "crate::tools::double_option")]
     pub risk: Option<Option<Risk>>,
+    /// One line: why that level. Needed with a new `risk`.
+    #[serde(default)]
+    pub risk_reason: Option<String>,
 }
 
 impl From<EditTaskParams> for EditTaskInput {
@@ -337,7 +359,7 @@ pub struct DecideParams {
     pub action: DecideAction,
     /// One line: why.
     pub reason: String,
-    /// The task, `T3`: for start, merge, tick, settle and pass.
+    /// The task, `T3`: for start, merge, tick, settle, pass and rate.
     #[serde(default)]
     pub task: Option<String>,
     /// The question, `Q3`: for answer and pass.
@@ -350,6 +372,12 @@ pub struct DecideParams {
     /// For answer: the answer. For settle: what you decided.
     #[serde(default)]
     pub text: Option<String>,
+    /// For rate: the level.
+    #[serde(default)]
+    pub risk: Option<Risk>,
+    /// For rate: set when the task must always ask; its level is then `high`.
+    #[serde(default)]
+    pub asks: Option<AlwaysAsk>,
 }
 
 impl From<DecideParams> for DecideInput {
@@ -361,6 +389,8 @@ impl From<DecideParams> for DecideInput {
             question: p.question,
             item: p.item,
             text: p.text,
+            risk: p.risk,
+            asks: p.asks,
         }
     }
 }

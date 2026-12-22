@@ -7,7 +7,7 @@ The interfaces of [hived](components/hived.md) that v1's build tasks code agains
 ## Code layout
 | File | Holds |
 |---|---|
-| `hived/migrations/0001_init.sql` | The SQLite schema; later migrations: `0002` `task.tick`, `0003` `merge.approved` and `settings.changed`, `0004` `tasks.role`, `0005` `action.delivered`, `0006` `project.paused`/`project.resumed`, `0007` `start.requested`, `0008` the `boards` table and `task.added`, `task.edited`, `task.removed`, `rules.changed`, `0009` `tasks.risk`, `organiser.decided` and `decision.returned` |
+| `hived/migrations/0001_init.sql` | The SQLite schema; later migrations: `0002` `task.tick`, `0003` `merge.approved` and `settings.changed`, `0004` `tasks.role`, `0005` `action.delivered`, `0006` `project.paused`/`project.resumed`, `0007` `start.requested`, `0008` the `boards` table and `task.added`, `task.edited`, `task.removed`, `rules.changed`, `0009` `tasks.risk`, `organiser.decided` and `decision.returned`, `0010` `medium` risk (`tasks.risk_level`), `tasks.risk_reason`, `risk_person` and `asks`, and `delivery_floor.added` |
 | `hived/src/db.rs` | Opening `~/.hive/hive.db` (or `$HIVE_DB`), WAL, running migrations |
 | `hived/src/model.rs` | `Stage`, `Level`, `Task`, `CheckItem`, `Question`; the stage-move table |
 | `hived/src/event.rs` | `Event`, `EventKind`, typed `data` per kind, `Event::validate` |
@@ -28,7 +28,7 @@ One file, `~/.hive/hive.db`, shared by every `hived` process on the machine: WAL
 | Table | Key | Notes |
 |---|---|---|
 | `projects` | `name` (`project.name` in `hive.toml`) | `root` is the main checkout, `config` the `hive.toml` text |
-| `tasks` | `(project, id)` | `stage` checked against the [stages](stages.md); `depends`, `files`, `done_when` as JSON; `blocked_from` + `blocked_reason` while blocked; `stage_since`; `risk` is `low`, `high` or null ([conveyor](#conveyor-risk-and-decisions)) |
+| `tasks` | `(project, id)` | `stage` checked against the [stages](stages.md); `depends`, `files`, `done_when` as JSON; `blocked_from` + `blocked_reason` while blocked; `stage_since`; `risk` is `low`, `high` or null, with the real level in `risk_level` beside `high` for a medium task and for one that has `asks` (so a session still running a hived from before T37 can read the board, and takes it as high); `risk_reason` one line, `risk_person` the level you set (the floor for sessions), `asks` why it always asks ([conveyor](#conveyor-risk-and-decisions)) |
 | `agents` | `id` | One row per running agent instance: role, level, model, session, `stopped_at` |
 | `assignments` | `id` | task ↔ agent ↔ session ↔ branch/worktree. **A unique index allows one open assignment (no `ended_at`) per task: that is the atomic claim.** `end_reason`: released, done, abandoned |
 | `events` | `id` (autoincrement) | Append-only, `kind` checked against [events](events.md). `id` is the stream cursor. No foreign keys, so hooks can send before a project is registered |
@@ -92,12 +92,12 @@ One `hived --mcp` per session, bound to the project whose `hive.toml` is in its 
 | `answer(id, text)` | `Question` | `UnknownQuestion`, `AlreadyAnswered` | `question.answered` |
 | `tick(id, item, done?)` | `TaskView` | `UnknownTask`, `UnknownItem` | `task.tick` |
 | `roundup()` | `Roundup {counts, ready, open_questions, next_step}` | | |
-| `add_task(title, spec, files, done_when, depends?, role?, stage?, risk?)` | `TaskView` of the new task, id `T<n>`, with its `risk` | `BadTask` | `task.added {title}` |
-| `edit_task(id, title?, spec?, files?, done_when?, depends?, role?, risk?)` | `TaskView` with its `risk` | `UnknownTask`, `BadTask`, `FilesOverlap`, `SerialFiles` | `task.edited {fields}` (none when nothing changed) |
+| `add_task(title, spec, files, done_when, depends?, role?, stage?, risk?, risk_reason?)` | `TaskView` of the new task, id `T<n>`, with its `risk` | `BadTask` | `task.added {title}` |
+| `edit_task(id, title?, spec?, files?, done_when?, depends?, role?, risk?, risk_reason?)` | `TaskView` with its `risk` | `UnknownTask`, `BadTask`, `FilesOverlap`, `SerialFiles` | `task.edited {fields}` (none when nothing changed) |
 | `remove_task(id)` | `TaskView` as it was | `UnknownTask`, `CantRemove` | `task.removed {title}` |
 | `get_rules()` | `BoardRules {intro, rules}` | | |
 | `set_rules(rules, intro?)` | `BoardRules` | `BadTask` | `rules.changed {count}` |
-| `decide(action, reason, task?, question?, item?, text?)` | `Decision {event, ts, action, task?, question?, item?, reason, text?, returned}` | `NotDecided`, `UnknownTask`, `UnknownQuestion`, `UnknownItem`, `AlreadyAnswered` | `organiser.decided` (+ `question.answered` or `task.tick`) |
+| `decide(action, reason, task?, question?, item?, text?, risk?, asks?)` | `Decision {event, ts, action, task?, question?, item?, reason, text?, risk?, was?, asks?, returned}` | `NotDecided`, `UnknownTask`, `UnknownQuestion`, `UnknownItem`, `AlreadyAnswered` | `organiser.decided` (+ `question.answered` or `task.tick`) |
 
 **Changing the board.** `add_task`'s `stage` is `backlog`, `spec` or `planned` (the default); `depends` must name tasks on the board and may not make a cycle; `title` and each done-when item must be one non-empty line (an item starting `Manual check:` is a manual item); `spec` and each `files` pattern must be one line, its braces must balance, and it may have a comma only inside `{…}` (the export writes them as one comma list); `role` defaults to none (the Developer). `edit_task` changes only the fields given; `role: null` clears the role. A new `done_when` replaces the list, and an item whose text matches an old item keeps its tick (each old item lends its tick once). While the task is claimed its worker ticks by number, so every old item must stay at its position (new items go after the last; `BadTask` otherwise). A changed `files` or `depends` on a claimed or in-progress task is checked as `claim_task` checks it (`FilesOverlap`, `SerialFiles`). Neither touches the stage, the claim or the ticks of other items: stages move only through `claim_task`, `move_task` and `release_task`, ticks only through `tick`, exactly as before. `remove_task` deletes a task that is `backlog`, `spec`, `planned`, `blocked` or `done`, unclaimed, and that no other task depends on and that has no open question (`CantRemove` says which of these failed); its id is never given out again. `set_rules` replaces the rules (one line each; blank ones dropped) and, when given, the intro, which may not contain a line that reads as a board heading (`# Board:`, `## Rules`, `## T<n>: …`). Every change is one transaction with its event; the event's `agent` is none, or `you` from the dashboard (an edit isn't the claimed agent's doing).
 
@@ -114,23 +114,35 @@ A task is at work in `building`, `verifying` or `review`. `claim_task`, `ready`/
 ### Conveyor: risk and decisions
 What it is for: [conveyor mode](components/organiser.md#conveyor-mode).
 
-**`risk`** is `low`, `high` or none; none counts as high everywhere. It is on each task that has one in the answers of `list_tasks`, `next_ready`, `claim_task`, `add_task` and `edit_task`, the task routes and the project route, and left out otherwise. `hived export` doesn't print it.
-- You (the dashboard routes) may set or clear any task's.
-- A session may add a task with either level, except that a child may not add a `low` one. With `edit_task` it may only raise a level to `high`, and not on the task it has claimed (`BadTask`).
-- Changing a task's other fields leaves its level as it is.
+**`risk`** is `low`, `medium`, `high` or none. hive rates tasks; a task with none is never decided on, it is rated first. With it go `risk_reason` (one line), `risk_by` (`you` when it is the level you set, else `hive`) and `asks`, why the task asks under every setting: `data-loss`, `money`, `outside`, `security`, `check`, `spec`, `sent-back` (you sent back a decision on it) or `proposed` (a session building another task added it). hived alone sets the last two. They are on each task that has them in the answers of `list_tasks`, `next_ready`, `claim_task`, `add_task` and `edit_task`, the task routes and the project route, and left out otherwise. `hived export` prints none of them.
+- You (the dashboard routes) may set any level or clear it (`risk: null`), with or without a reason. Setting one clears `asks` when it is `sent-back` or `proposed`, also when the level stays the same; the others are about what the task does, so they stay, with their reason unless you give another. Clearing the level clears everything. The level you set is the floor for sessions.
+- A child (a session in a linked worktree, or holding a claim, or for one task any session that ever claimed it) rates nothing. It may add a task with no level or as `high`, and with conveyor on the task is then `high` and `proposed`.
+- Any other session gives a level, with conveyor on always with a one-line `risk_reason` (`BadTask` without): on a new task, on one that has none, or to raise one. Only `decide`'s `rate` lowers one.
+- Changing a task's other fields leaves its rating as it is.
+- With conveyor on, a session can't remove a task that has `asks` or a level you set unless it is done (`CantRemove`), and a child can't take the last pattern that meets hive's own rules (below) out of a task's `files` (`BadTask`).
+
+**Allowed** (`[organiser] autonomy`, read from the main checkout's `hive.toml` at each call: `careful` low, `balanced` low and medium, `hands-off` all; anything else is `careful`). One check says whether hive may decide on a task, for `decide` and for `with_organiser` alike. It may not when, in this order:
+1. the task has `asks`, or you sent back a decision on it and haven't set or cleared its risk since;
+2. its `files` could match `hive.toml`, `.claude/settings.json` or `.claude/settings.local.json` in the project root, or one of them has a `..` in it;
+3. it has no `risk`;
+4. `autonomy` doesn't allow its `risk`;
+5. it is in `needs-you` for `gate-exhausted`, not for the first time.
+
+The refusal (`NotDecided`) says which, with the task's reason. What hived can't see (the rest of the [always-ask list](components/organiser.md#what-always-asks)) the organiser marks with `rate` and `asks`.
 
 **`decide`** is the organiser making a call for you: hived does it and records it in one transaction. It is refused (`NotDecided`, with the reason) unless the main checkout's `hive.toml` has `[organiser] conveyor = "on"`, when `reason` isn't one line, on an item you hold (a `pass` or a send-back since the task came to wait, or ever for a question), and for a child: a session whose folder is in a linked worktree, or that holds an open claim in the project. hived can't prove who else is calling: any other session in the main checkout passes.
 
 | `action` | Takes | Does |
 |---|---|---|
-| `start` | A `planned`, ready, low-risk `task`, not already started with no claim, release or move since; not while paused | Records only |
-| `merge` | A low-risk `task` in `needs-you` for `merge`, with no open question and every manual item ticked by you, by `decide` or by a session in the main checkout that never claimed the task, when `[workflow] needs_you` is `failures` or `manual-checks`; not while paused | Records only |
-| `answer` | An open `question` and `text`. Its task is low risk; on no task, the session that asked has claimed no task that isn't, and isn't in a linked worktree without a claim. `question.open` and `task.tick` carry `worktree: true` from a session in one | Answers it, as `organiser` |
-| `tick` | A low-risk `task` and `item`, an unticked manual item | Ticks it, `by: "organiser"` |
-| `settle` | `text`, and a low-risk `task` if it is about one | Records only |
+| `start` | A `planned`, ready, allowed `task` with `files` and at least one done-when item, not already started with no claim, release or move since; not while paused | Records only |
+| `merge` | An allowed `task` in `needs-you` for `merge`, with no open question and every manual item ticked by you, by `decide` or by a session in the main checkout that never claimed the task, when `[workflow] needs_you` is `failures` or `manual-checks`; not while paused | Records only |
+| `answer` | An open `question` and `text`. Its task is allowed; on no task, the session that asked has claimed no task that isn't, and isn't in a linked worktree without a claim. `question.open` and `task.tick` carry `worktree: true` from a session in one | Answers it, as `organiser` |
+| `tick` | An allowed `task` and `item`, an unticked manual item | Ticks it, `by: "organiser"` |
+| `settle` | `text`, and an allowed `task` if it is about one | Records only |
 | `pass` | A `task` in `needs-you` or an open `question`, whatever the risk | Records that it is yours now |
+| `rate` | A `task` that isn't done and `risk`, or `asks` (not `sent-back` or `proposed`), which makes it `high`. Not below `risk_person`, not on a task that already has `asks`, not from a session that ever claimed it, and something must change. Also while paused | Sets `risk`, `risk_reason` (the `reason`) and `asks`; records `risk`, `was`, `asks` |
 
-**Sending one back** (`POST …/decisions/{event}/return`) writes `decision.returned` from you, makes the task high risk, reopens the question of an `answer`, and unticks the item of a `tick` unless the task is done. It is an [action](components/dashboard.md#actions-reach-the-session-theyre-for) for the organiser, delivered even when the task is done. A `pass` can't be sent back.
+**Sending one back** (`POST …/decisions/{event}/return`) writes `decision.returned` from you, sets the task's `risk` to `high` and its `asks` to `sent-back`, unless it already has `asks` for what the task does, which stays (so nothing on it is allowed until you set or clear its risk, or for those clear it), reopens the question of an `answer`, and unticks the item of a `tick` unless the task is done. It is an [action](components/dashboard.md#actions-reach-the-session-theyre-for) for the organiser, delivered even when the task is done. A `pass` can't be sent back.
 
 Only `decide` and that route write trusted events of these two kinds. One that comes in over `POST /events` or an events file is marked `unverified`, and is never listed, returned or delivered. `merge.approved`, `task.tick` and `needs-you` are marked the same way: a posted approval approves nothing, and `decide("merge")` ignores a posted tick or reason (a posted `needs-you` still changes the reason shown).
 
@@ -147,7 +159,7 @@ Binds 127.0.0.1 only, port 7473; `HIVE_PORT` overrides it, matching the hooks. E
 | `GET /api/projects` | `[ProjectSummary {name, root, agents_active, counts, needs_you}]` |
 | `GET /api/build` | `Build {version, commit, built, schema, started, pid}`: the serving hived (T19). `built` is Unix seconds, `started` a timestamp; the dashboard footer shows it |
 | `POST /api/handover` | Body: the asking hived's `Build`. If it is newer (higher `schema`, then later `built`), `200 {"handed_over": true, "from": Build}` and this web server stops (streams end; an `--mcp` keeps its MCP session, a plain `hived` exits); else `409` and nothing changes. Token. [Starting it](components/hived.md#starting-it) |
-| `GET /api/projects/{p}` | `ProjectState {name, root, tasks, rules, agents, needs_you, open_questions, events}` (`rules` is `BoardRules`) or `404`. `events` = latest 100, oldest first. Also `gates: [{branch?, agent?, state, position, task?}]` while a stop gate of this project runs or waits (left out otherwise; [the gate queue](#the-gate-queue)), and `overlaps` and `risk` on tasks that have them. `conveyor: {on, decisions, with_organiser}` while conveyor is on or there are decisions: the newest 30 decisions (`pass` left out), and the ids of the needs-you items the organiser has first, until the task moves, it passes them on or you send one back (an item counts by its question's id, else its task's). `needs_you` on `GET /api/projects` leaves those out |
+| `GET /api/projects/{p}` | `ProjectState {name, root, tasks, rules, agents, needs_you, open_questions, events}` (`rules` is `BoardRules`) or `404`. `events` = latest 100, oldest first. Also `gates: [{branch?, agent?, state, position, task?}]` while a stop gate of this project runs or waits (left out otherwise; [the gate queue](#the-gate-queue)), and `overlaps`, `risk`, `risk_reason`, `risk_by` and `asks` on tasks that have them. `conveyor: {on, autonomy?, decisions, with_organiser, yours?}` (`autonomy` only while on; `yours` maps a task's id to why it is yours when its rating doesn't say, 2 and 5 in the [list](#conveyor-risk-and-decisions)) while conveyor is on or there are decisions: the newest 30 decisions (`pass` left out), and the ids of the needs-you items the organiser has first, until the task moves, it passes them on or you send one back (an item counts by its question's id, else its task's). `needs_you` on `GET /api/projects` leaves those out |
 | `GET /api/projects/{p}/rules` | `BoardRules {intro, rules}` |
 | `PUT /api/projects/{p}/rules` | Body `{rules, intro?}`: `set_rules` as you. Token |
 | `POST /api/projects/{p}/tasks` | Body as `add_task`: the new `TaskView`. Token |

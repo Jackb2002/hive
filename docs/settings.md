@@ -14,7 +14,8 @@ Each project tailors hive to its workflow in `hive.toml`. The settings screen (v
 | When to involve you | Every merge, only failures, or manual checks only. With `failures` or `manual-checks`, `/hive:merge` merges clean reviews without waiting for your approval | `[workflow] needs_you` | works (v2) |
 | Parallel limit | How many task sessions run at once | `[organiser] max_children` | works (v2) |
 | Overlapping tasks | Refuse (default): tasks that share files run one after another. Rebase: they run at once and are rebased at merge ([how](components/organiser.md#overlapping-tasks)) | `[organiser] overlap` | works (v2) |
-| Conveyor | Off (default): the organiser asks before it starts or merges. On: low-risk tasks go from planned to merged and archived without asking; high-risk ones, and those with no risk level, still ask ([how](components/organiser.md#conveyor-mode)). No preset turns it on | `[organiser] conveyor` | works (v2) |
+| Conveyor | Off (default): the organiser asks before it starts or merges. On: tasks go from planned to merged and archived without asking, as far as the next setting allows ([how](components/organiser.md#conveyor-mode)). No preset turns it on | `[organiser] conveyor` | works (v2) |
+| How much runs unasked | Careful (default): only low-risk tasks. Balanced: low and medium. Hands-off: every level. hive rates each task itself; you only pick this. Whatever you pick, it [always asks](components/organiser.md#what-always-asks) about possible data loss, money, publishing, security and its own rules, checks it can't fix and unclear specs. Only used by conveyor; no preset changes it | `[organiser] autonomy` | works (v2) |
 | Push after merge | No (default), or yes: conveyor pushes the default branch after each merge | `[organiser] push_after_merge` | works (v2) |
 | Session housekeeping | Naming format, archive after merge | `[organiser]` | works (v2) |
 
@@ -27,4 +28,4 @@ Starter `hive.toml` files in `templates/presets/`; pick one, then adjust.
 | [Careful](../templates/presets/careful.toml) | Shared or long-lived code | Every role except Designer; you approve plans and every merge; 2 in parallel |
 | [UI-heavy](../templates/presets/ui-heavy.toml) | Apps like kiln | Designer on, design review on UI tasks, manual checks on; 3 in parallel |
 
-All of these can be edited on the dashboard's settings screen (v2), which also applies presets. `approve_plans` is read by the settings screen but nothing enforces it yet.
+All of these can be edited on the dashboard's settings screen (v2), which also applies presets. With `approve_plans = "yes"`, a new plan waits in `spec` for your yes, under every autonomy setting. So does an idea hive worked out for you; one you added straight to `planned` stays there, and hive asks before it starts it.

@@ -27,14 +27,19 @@ pub use import::EventImport;
 
 use crate::db;
 use crate::event::Event;
-use crate::model::{CheckItem, Level, Risk, Stage, Task};
-use crate::tools::{Claim, Overlap, Overlaps, Risks, TaskView, ToolError};
+use crate::model::{AlwaysAsk, Autonomy, CheckItem, Level, Risk, Stage, Task};
+use crate::tools::{Claim, Overlap, Overlaps, RatedBy, Rating, Risks, TaskView, ToolError};
 use anyhow::Context;
 use overlap::Pattern;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
+
+/// Every character that ends a line: none may be in a one-line reason.
+const BREAKS: [char; 7] = [
+    '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
+];
 
 /// The environment variable holding the Claude Code session id in `hived --mcp`.
 pub const SESSION_ENV: &str = "CLAUDE_CODE_SESSION_ID";
@@ -199,6 +204,10 @@ pub(crate) struct TaskRow {
     pub blocked_reason: Option<String>,
     pub stage_since: String,
     pub risk: Option<Risk>,
+    pub risk_reason: Option<String>,
+    /// The level the person set: a session never goes below it.
+    pub risk_person: Option<Risk>,
+    pub asks: Option<AlwaysAsk>,
 }
 
 /// `T12` → 12, for board order. Other ids sort after, by text.
@@ -225,12 +234,27 @@ where
     })
 }
 
+/// A task's level in SQL: one a hived from before T37 can't read or mustn't decide on is kept as
+/// `high` with the real level in `risk_level` (migration 0010).
+const RISK_SQL: &str =
+    "CASE WHEN risk = 'high' AND risk_level IS NOT NULL THEN risk_level ELSE risk END";
+
+/// What `risk` and `risk_level` hold for a level, on a task that always asks or not.
+fn risk_columns(risk: Option<Risk>, asks: bool) -> (Option<&'static str>, Option<&'static str>) {
+    match risk {
+        Some(r) if r == Risk::Medium || (asks && r == Risk::Low) => {
+            (Some(Risk::High.as_str()), Some(r.as_str()))
+        }
+        other => (other.map(Risk::as_str), None),
+    }
+}
+
 /// Every task of a project in board order, with `owner` from open assignments.
 pub(crate) fn load_tasks(conn: &Connection, project: &str) -> rusqlite::Result<Vec<TaskRow>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, title, stage, depends, files, spec, done_when, blocked_from, blocked_reason, stage_since, role, risk
-         FROM tasks WHERE project = ?1",
-    )?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id, title, stage, depends, files, spec, done_when, blocked_from, blocked_reason, stage_since, role, {RISK_SQL}, risk_reason, risk_person, asks
+         FROM tasks WHERE project = ?1"
+    ))?;
     let mut rows = stmt
         .query_map([project], |r| {
             let blocked_from: Option<String> = r.get(7)?;
@@ -256,6 +280,15 @@ pub(crate) fn load_tasks(conn: &Connection, project: &str) -> rusqlite::Result<V
                     .get::<_, Option<String>>(11)?
                     .map(parse_name)
                     .transpose()?,
+                risk_reason: r.get(12)?,
+                risk_person: r
+                    .get::<_, Option<String>>(13)?
+                    .map(parse_name)
+                    .transpose()?,
+                asks: r
+                    .get::<_, Option<String>>(14)?
+                    .map(parse_name)
+                    .transpose()?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -267,13 +300,37 @@ pub(crate) fn load_tasks(conn: &Connection, project: &str) -> rusqlite::Result<V
     Ok(rows)
 }
 
-/// The risk levels of the project's tasks that have one.
+/// The ratings of the project's tasks that have a level.
 pub(crate) fn load_risks(conn: &Connection, project: &str) -> rusqlite::Result<Risks> {
-    conn.prepare("SELECT id, risk FROM tasks WHERE project = ?1 AND risk IS NOT NULL")?
-        .query_map([project], |r| {
-            Ok((r.get(0)?, parse_name::<Risk>(r.get(1)?)?))
-        })?
-        .collect()
+    conn.prepare(&format!(
+        "SELECT id, {RISK_SQL}, risk_reason, risk_person, asks FROM tasks
+         WHERE project = ?1 AND risk IS NOT NULL"
+    ))?
+    .query_map([project], |r| {
+        let risk = parse_name::<Risk>(r.get(1)?)?;
+        let person = r
+            .get::<_, Option<String>>(3)?
+            .map(parse_name::<Risk>)
+            .transpose()?;
+        let asks = r
+            .get::<_, Option<String>>(4)?
+            .map(parse_name::<AlwaysAsk>)
+            .transpose()?;
+        let marked = asks.is_some_and(AlwaysAsk::hiveds_own);
+        let by = if person == Some(risk) && !marked {
+            RatedBy::You
+        } else {
+            RatedBy::Hive
+        };
+        let rating = Rating {
+            risk: Some(risk),
+            risk_reason: r.get(2)?,
+            risk_by: Some(by),
+            asks,
+        };
+        Ok((r.get(0)?, rating))
+    })?
+    .collect()
 }
 
 /// Open assignments by task id.
@@ -351,6 +408,8 @@ pub(crate) struct Policy {
     pub(crate) approve_plans: bool,
     /// `[organiser] conveyor = "on"`: the organiser may `decide`.
     pub(crate) conveyor: bool,
+    /// `[organiser] autonomy`: the risk levels it may decide on.
+    pub(crate) autonomy: Autonomy,
     /// Merges ask the person: unless `[workflow] needs_you` is `failures` or `manual-checks`.
     pub(crate) merges_ask: bool,
 }
@@ -380,6 +439,7 @@ impl Policy {
         serial: Vec::new(),
         approve_plans: false,
         conveyor: false,
+        autonomy: Autonomy::Careful,
         merges_ask: true,
     };
 
@@ -399,6 +459,7 @@ impl Policy {
                 .unwrap_or_default(),
             approve_plans: is("workflow.approve_plans", "yes"),
             conveyor: is("organiser.conveyor", "on"),
+            autonomy: Autonomy::parse(s.values.get("organiser.autonomy").map(String::as_str)),
             merges_ask: !(is("workflow.needs_you", "failures")
                 || is("workflow.needs_you", "manual-checks")),
         }

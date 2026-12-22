@@ -20,6 +20,7 @@ max_parallel = 1
 max_children = 2
 overlap = "refuse"
 conveyor = "off"
+autonomy = "careful"
 push_after_merge = "no"
 ```
 
@@ -33,7 +34,8 @@ Per-project choices and presets are described in [settings](settings.md).
 | `checks.on_stop` | Must pass before an agent can finish. Lint and tests |
 | `checks.max_stop_retries` | How many times the stop gate blocks before letting the agent stop and report failure |
 | `organiser.overlap` | `"rebase"` lets tasks whose `files` meet run at once, rebased at merge; anything else, or unset, means `"refuse"`. Serial files run alone under both, also while the task holding them waits in `needs-you` or `blocked`. Read from the main checkout's file ([overlapping tasks](components/organiser.md#overlapping-tasks)) |
-| `organiser.conveyor` | `"on"` lets the organiser start, merge and archive low-risk tasks without asking; anything else, or unset, means off. Read from the main checkout's file ([conveyor mode](components/organiser.md#conveyor-mode)) |
+| `organiser.conveyor` | `"on"` lets the organiser start, merge and archive the tasks `autonomy` allows without asking; anything else, or unset, means off. Read from the main checkout's file ([conveyor mode](components/organiser.md#conveyor-mode)) |
+| `organiser.autonomy` | How much risk runs unasked with conveyor on: `"careful"` low, `"balanced"` low and medium, `"hands-off"` every level; anything else, or unset, means `"careful"`. Some things [always ask](components/organiser.md#what-always-asks). Yours to choose: no session changes it. Read from the main checkout's file. Does nothing without conveyor |
 | `organiser.push_after_merge` | `"yes"` lets conveyor push the default branch to its upstream after a merge whose checks passed; anything else, or unset, means it never pushes. Does nothing without conveyor |
 | `checks.max_parallel` | How many stop gates may run `on_stop` at once, across every project on the machine; 1 if unset, or not a whole number from 1. A waiting gate goes by its own project's value ([one gate at a time](components/hooks.md#one-gate-at-a-time)) |
 

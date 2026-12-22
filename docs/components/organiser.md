@@ -30,7 +30,7 @@
 | **Merge order** | `/hive:merge`: serial-file tasks first, then one branch at a time (rebase, renumber migrations, merge, gate on the default branch, `done`). A conflict or a red gate goes back to `building`, and the child is told |
 | **Housekeeping** | After a merge, archives the child's session (and so its worktree) by itself; with `archive_after_merge = "no"` it asks first. Never clears or reuses one: a fresh context per task is the point |
 | **Friction** | Anything a child reports about hive itself becomes an `about: hive` question |
-| **Calls for you** | Only with [`conveyor = "on"`](#conveyor-mode): low-risk tasks run through without asking, each call recorded with its reason |
+| **Calls for you** | Only with [`conveyor = "on"`](#conveyor-mode): it rates each task's risk and runs those your [`autonomy`](#how-much-runs-unasked) setting allows without asking, each call recorded with its reason |
 
 ## Command: `/hive:organise`
 | Form | Does |
@@ -66,46 +66,89 @@ A branch that had no worktree is rebased in a temporary one, where dependencies 
 A child sent back rebases its own branch, resolves, renumbers if need be, runs the checks and reviews again (`/hive:build`, "Sent back").
 
 ## Conveyor mode
-By default the organiser asks before it starts or merges anything you didn't ask for. With `[organiser] conveyor = "on"` in [`hive.toml`](../config.md) it runs low-risk tasks through by itself: start, merge, checks on the default branch, roll out, archive, next. Off is the default, and with it off nothing on this page changes. hived reads the main checkout's file, never a task worktree's copy.
+By default the organiser asks before it starts or merges anything you didn't ask for. With `[organiser] conveyor = "on"` in [`hive.toml`](../config.md) it runs tasks through by itself: start, merge, checks on the default branch, roll out, archive, next. Off is the default, and with it off nothing on this page changes. hived reads the main checkout's file, never a task worktree's copy.
 
-### Risk decides what runs unasked
-Each task has a risk level, `low` or `high`. **A task with no level counts as high**, and so does anything in doubt.
+Two separate things decide what runs unasked:
+- **Risk belongs to a task, and hive decides it.** You never have to rate one.
+- **Autonomy belongs to a project, and you decide it**, once: how much risk may run without asking you.
 
-| | Low | High, or no level |
+### How much runs unasked
+`[organiser] autonomy`, also on the dashboard under Settings, Parallel work:
+
+| `autonomy` | Runs unasked | Asks you first |
 |---|---|---|
-| Start | By itself, when it's ready and a slot is free | Asks you once |
-| A child's question, a manual check, a decision | The organiser first, you if it can't settle it | You; the organiser adds what it found |
-| Merge | By itself, unless `[workflow] needs_you` is `every-merge` (the default) | You approve it |
+| `careful` (default, and for anything else written there) | Low risk | Medium and high |
+| `balanced` | Low and medium | High |
+| `hands-off` | Every level | Only what [always asks](#what-always-asks) |
 
-- **Set by** the planner when it adds the task ([how it rates](../../agents/planner.md)), and by you on the dashboard: Edit task, Risk. Tasks from before conveyor have none, so none of them runs through until you give it one.
-- **Only you can lower it.** A session can raise a task to `high` but not lower or clear it, and a child can't change its own task's risk or add a low-risk task.
-- **Changing a task's files or spec keeps its level**, so the organiser reads the task and its diff against the list below again before it starts and before it merges.
-- **On the dashboard** a card says `low risk` or `high risk`; while conveyor is on, a task with neither says `no risk level`.
+"Runs" means hive starts the task when it's ready and a slot is free, settles its questions, checks and decisions first ([below](#answer-first)), and merges it. hived holds the organiser to the setting: it refuses the calls the setting doesn't allow. No session may change `autonomy` or turn conveyor on.
 
-**Always high, whatever the task's level says**: when one of these turns up, in the spec, a question or the branch's diff, the organiser raises the task to `high` and brings it to you:
-1. Data could be lost: deleting, overwriting or migrating data someone keeps.
-2. Anything outward-facing: pushing anything but the default branch, changing a repo or its visibility, publishing, messages to other people.
-3. Security, permissions, or hive's own gate, pause and conveyor rules.
-4. Spending money or API credit.
-5. A failing gate or check the organiser can't fix: the same task sent back twice, or a check that fails on the default branch without the merge.
-6. A spec that is unclear or contradicts itself.
+Settings that ask still ask, whatever the autonomy: `[workflow] needs_you = "every-merge"` (the default) keeps every merge yours, `approve_plans = "yes"` every plan, `archive_after_merge = "no"` the archiving.
 
-Settings that ask still ask: `needs_you = "every-merge"` keeps every merge yours, `approve_plans = "yes"` every plan, `archive_after_merge = "no"` the archiving.
+### How hive rates a task
+| Level | Means |
+|---|---|
+| `low` | The checks would catch a mistake, or a revert undoes it: docs, tests, a small change in one place |
+| `medium` | A mistake could get past the checks and be a nuisance, but a revert still undoes it: behaviour people use, a change across several parts, a shared interface |
+| `high` | A mistake would be hard to undo or would reach far: anything on the always-ask list, or in doubt |
+
+- **Every level has a one-line reason.** The planner rates each task it adds ([how](../../agents/planner.md)); the organiser rates any task that has no level on its next pass. A task without one never runs unasked: it is rated first.
+- **A task a building session adds is a proposal**: high risk, and it asks you before anything happens to it (`a session building another task added it`). Set its level to let it run by your setting, or let hive decide. (Not marked: one added while conveyor was off, or by a session still running a hived from before this.)
+- **The organiser may lower a level as well as raise it**, when the task or what it learnt about it says so. Each time it's listed under **Decided by organiser** with its reason and **Send back**.
+- **The session that builds a task can't rate it**, nor can any other session that is building one.
+- **You can set a level** (Edit task, Risk), but never need to. hive may then raise it, never go below it. `Hive decides` hands it back. A level is not a yes to what [always asks](#what-always-asks): such a task still asks.
+- **On the dashboard** a card shows the level, with the reason on hover, and the task's drawer shows the reason and who set it. When the setting stops a task, its card says so in one line.
+- **Changing a task's files or spec keeps its level**, so the organiser reads the task again before it starts it, and its diff before it merges it.
+
+### What always asks
+These ask you under every setting, `hands-off` included:
+1. **Possible data loss** (`data-loss`): deleting, overwriting or migrating data someone keeps.
+2. **Spending money or API credit** (`money`).
+3. **Publishing or reaching outside the repo** (`outside`): pushing anything but the default branch, changing a repo or its visibility, messages to other people.
+4. **Security, permissions, or hive's own gate, pause, conveyor and autonomy rules** (`security`).
+5. **A failing check the organiser can't fix** (`check`): a gate used up twice, the same task sent back twice, or a check that fails on the default branch without the merge.
+6. **A spec too unclear to build** (`spec`), or one that contradicts itself.
+
+When the organiser finds one, in the spec, a question or the diff, it marks the task with that reason. The task is then high risk and shows `always asks`, and hived refuses every call on it until you press **Let hive decide again**; setting a level doesn't lift it. A yes to one start or merge covers just that one.
+
+**Who enforces what.** hived can't read a spec or a diff, so the list is shared:
+
+| hived refuses by itself | The organiser has to notice |
+|---|---|
+| Anything on a task marked as above, or one with a decision you sent back | Data loss, money, reaching outside, and security in the task's work |
+| A task whose `files` could match `hive.toml` or `.claude/settings.json` / `settings.local.json` in the project root (a pattern like `**` does), or with `..` in one | A change to hive's rules anywhere else (hive's own scripts, say), or outside the task's `files` |
+| Anything on a task whose gate is used up for the second time | The other failing checks |
+| Starting a task with no `files` or no done-when items | A spec that has items but is unclear |
+| Removing a task you rated or that always asks (so it can't be added again without the mark), and its builder taking hive's rules out of its `files` | |
+
+### An idea is enough
+Add one line: a title in New task on the dashboard, or say it to the organiser. With conveyor on, the dashboard's reaches the organiser by itself, also from Backlog; what you added before hived's upgrade to this doesn't, and is picked up on the organiser's next pass. It works out the spec, files, done-when, role and risk, then runs it if the setting allows. If it can't tell what you want, it asks you one question.
+
+`approve_plans = "yes"` still asks: the idea waits, worked out, for your yes before it can start (in `spec`, or in `planned` without done-when items if that's where you put it). A backlog task that already has done-when items is parked: hive rates it and leaves it there.
+
+### When it asks you
+The prompt says what is risky, why this project's setting stops it, and takes a yes or no:
+
+> Start T7 (Rebuild the events table)? It is high risk: it rewrites data people keep. This project's autonomy is `balanced`, so only low and medium risk runs unasked.
+> - Yes: start T7 now
+> - No: leave T7 planned
+
+It asks once, in chat and under Needs you. For a merge, the task's own card is the prompt: Approve merge or Send back, with the line that says why it asks.
 
 ### Answer first
-Every needs-you item on a low-risk task goes to the organiser before you, and so does a question on no task, unless a child asked it whose task isn't low risk, or that has claimed none. The dashboard lists these under **With the organiser first**; you can still answer any of them there. The organiser:
+Every needs-you item on a task the setting allows goes to the organiser before you, and so does a question on no task, unless a child asked it whose task the setting doesn't allow, or that has claimed none. The dashboard lists these under **With the organiser first**; you can still answer any of them there. The organiser:
 - **answers a question** when the spec, the docs or an earlier decision holds the answer, and names where;
 - **does a manual check** its own tools can really verify (the browser pane, hived's routes, running the built program on scratch data), and ticks it as "checked by organiser";
 - **settles a decision** that has one clear answer in the spec or in what you decided before;
-- **passes on the rest**, and then it's under Needs you like any other, and hived refuses the organiser's calls on it: a check that needs your eyes, ears, hands or accounts, a matter of taste, or anything on the list above.
+- **passes on the rest**, and then it's under Needs you like any other, and hived refuses the organiser's calls on it: a check that needs your eyes, ears, hands or accounts, a matter of taste, or anything that [always asks](#what-always-asks).
 
 ### Every call is recorded
-The organiser makes each call with the [`decide` tool](../hived-contract.md#conveyor-risk-and-decisions), which does it and records it with the reason in one step (`organiser.decided`). A child's tick on a manual check doesn't count as somebody having looked, even when you told the child so in its chat, because hived can't tell the two apart: it refuses the organiser's merge until you tick the item on the dashboard, or the organiser checks it. The dashboard lists the calls under **Decided by organiser**, each with **Send back**. Sending one back makes the task high risk, reopens the question or unticks the check, and tells the organiser. It can't unmerge: for a merged task the organiser asks you whether to revert.
+The organiser makes each call with the [`decide` tool](../hived-contract.md#conveyor-risk-and-decisions), which does it and records it with the reason in one step (`organiser.decided`). A child's tick on a manual check doesn't count as somebody having looked, even when you told the child so in its chat, because hived can't tell the two apart: it refuses the organiser's merge until you tick the item on the dashboard, or the organiser checks it. The dashboard lists the calls under **Decided by organiser**, each with **Send back**. Sending one back, a rating included, reopens the question or unticks the check, and tells the organiser. From then on the task asks you about everything, under every setting, until you set its risk or press **Let hive decide again** (for a task that already always asked, only the second). It can't unmerge: for a merged task the organiser asks you whether to revert.
 
-**What hived can't check.** hived refuses `decide` from a task worktree and from a session that holds a claim, so a child can't make a call in the organiser's name by using its tools as they are. It can't prove that a session in the main checkout is the organiser: any session there without a claim passes. Events posted from outside are marked and never shown as decisions. And `answer`, `tick` and `move_task` still work for every session, as they did before, so recording relies on the organiser following its skill.
+**What hived can't check.** hived refuses `decide` from a task worktree and from a session that holds a claim, so a child can't make a call in the organiser's name by using its tools as they are. It can't prove that a session in the main checkout is the organiser: any session there without a claim passes. Events posted from outside are marked and never shown as decisions. And `answer`, `tick`, `move_task` and `claim_task` (which looks at no risk level) still work for every session, as they did before, so recording relies on the organiser following its skill. A session can also write to `hive.toml` like any other file: hive's skills and tools never do, but hived can't tell who saved it, so it is git that shows you a change there.
 
 ### When it stops
-It asks for the high-risk list, a high-risk start or merge, a check that needs you, and a refused claim, and goes on with everything those don't hold up. **Pause** stops it starting and merging: hived refuses both, and it goes on answering. It works in turns: when a child reports, when you act on the dashboard or write to it. A change that sends it nothing, such as a new risk level or turning conveyor on, is picked up at its next turn; `/hive:organise` gives it one.
+It asks for what [always asks](#what-always-asks), a start or merge above the project's setting, a check that needs you, and a refused claim, and goes on with everything those don't hold up. **Pause** stops it starting and merging: hived refuses both, and it goes on answering. It works in turns: when a child reports, when you act on the dashboard or write to it. A change that sends it nothing, such as a new risk level, a new `autonomy` or turning conveyor on, is picked up at its next turn; `/hive:organise` gives it one.
 
 **The desktop app may refuse to start a session** on a turn that an event began rather than you. Then the organiser leaves a session card to click and says so in one line; the task keeps its slot. In a terminal it can't start sessions at all, so it prints the command for each.
 

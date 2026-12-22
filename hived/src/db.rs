@@ -25,6 +25,9 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0008_board_in_hived.sql"),
     // T21: `tasks.risk` and the organiser's decision event kinds.
     include_str!("../migrations/0009_conveyor.sql"),
+    // T37: `medium` risk (beside `risk`, so an old hived still reads the board), its reason, the
+    // person's level and what always asks.
+    include_str!("../migrations/0010_autonomy.sql"),
 ];
 
 /// The home folder: `$HOME`, or on Windows `%USERPROFILE%` when `HOME` isn't set (it usually isn't).

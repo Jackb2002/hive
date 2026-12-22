@@ -5,7 +5,7 @@
 //! One `hived --mcp` process serves one project: the one whose `hive.toml` is in its working
 //! directory (a worktree counts), identified by `project.name`. So no tool takes a project.
 
-use crate::model::{Level, Question, QuestionAbout, Risk, Role, Stage, Task};
+use crate::model::{AlwaysAsk, Level, Question, QuestionAbout, Risk, Role, Stage, Task};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -89,9 +89,12 @@ pub struct AddTaskInput {
     /// `backlog`, `spec` or `planned` (the default).
     #[serde(default)]
     pub stage: Option<Stage>,
-    /// `low` or `high`; none counts as high.
+    /// `low`, `medium` or `high`; hive rates a task with none.
     #[serde(default)]
     pub risk: Option<Risk>,
+    /// One line: why that level. A session needs it with `risk`.
+    #[serde(default)]
+    pub risk_reason: Option<String>,
 }
 
 /// `edit_task` (T24): only the fields given change.
@@ -124,16 +127,19 @@ pub enum DecideAction {
     Tick,
     Settle,
     Pass,
+    /// Says how risky a task is (T37).
+    Rate,
 }
 
 impl DecideAction {
-    pub const ALL: [DecideAction; 6] = [
+    pub const ALL: [DecideAction; 7] = [
         DecideAction::Start,
         DecideAction::Merge,
         DecideAction::Answer,
         DecideAction::Tick,
         DecideAction::Settle,
         DecideAction::Pass,
+        DecideAction::Rate,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -144,6 +150,7 @@ impl DecideAction {
             DecideAction::Tick => "tick",
             DecideAction::Settle => "settle",
             DecideAction::Pass => "pass",
+            DecideAction::Rate => "rate",
         }
     }
 }
@@ -164,6 +171,12 @@ pub struct DecideInput {
     /// The answer, or what was decided.
     #[serde(default)]
     pub text: Option<String>,
+    /// The level, for `rate`.
+    #[serde(default)]
+    pub risk: Option<Risk>,
+    /// For `rate`: why the task always asks. The level is then `high`.
+    #[serde(default)]
+    pub asks: Option<AlwaysAsk>,
 }
 
 /// A recorded decision, as `decide` and the project route answer it.
@@ -183,13 +196,42 @@ pub struct Decision {
     /// The answer, the ticked item's text, or what was decided.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// The level a `rate` gave, what the task had before, and why it now always asks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<Risk>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<Risk>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks: Option<AlwaysAsk>,
     /// The person sent it back.
     #[serde(default)]
     pub returned: bool,
 }
 
-/// Each task's risk level, by task id; tasks with none are left out.
-pub type Risks = BTreeMap<String, Risk>;
+/// Who gave a task its level: `you` when it is the one the person set and nothing makes the task
+/// always ask, else `hive`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RatedBy {
+    You,
+    Hive,
+}
+
+/// What a task's risk says: each part left out when empty.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rating {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<Risk>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk_by: Option<RatedBy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks: Option<AlwaysAsk>,
+}
+
+/// Each task's [`Rating`], by task id; tasks with no level are left out.
+pub type Risks = BTreeMap<String, Rating>;
 
 /// For a field where absent (`None`), `null` (`Some(None)`) and a value differ.
 pub fn double_option<'de, T, D>(d: D) -> Result<Option<Option<T>>, D::Error>
@@ -266,15 +308,15 @@ pub struct Overlap {
 pub type Overlaps = BTreeMap<String, Vec<Overlap>>;
 
 /// A [`TaskView`] as the tools and the task routes answer it: with `overlaps` when there are
-/// any, and `risk` when it has one.
+/// any, and its [`Rating`] when it has a level.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Listed {
     #[serde(flatten)]
     pub view: TaskView,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overlaps: Vec<Overlap>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub risk: Option<Risk>,
+    #[serde(flatten)]
+    pub rating: Rating,
 }
 
 impl Listed {
@@ -284,13 +326,13 @@ impl Listed {
         Listed {
             view,
             overlaps,
-            risk: None,
+            rating: Rating::default(),
         }
     }
 
     /// With its entry in `risks`, if it has one.
     pub fn with_risk(mut self, risks: &Risks) -> Self {
-        self.risk = risks.get(&self.view.task.id).copied();
+        self.rating = risks.get(&self.view.task.id).cloned().unwrap_or_default();
         self
     }
 }
@@ -443,12 +485,12 @@ pub trait HiveTools {
         Ok(Overlaps::new())
     }
 
-    /// The risk levels of the tasks that have one.
+    /// The ratings of the tasks that have a level.
     fn risks(&self) -> ToolResult<Risks> {
         Ok(Risks::new())
     }
 
-    /// `decide(action, reason, task?, question?, item?, text?)`: the organiser makes a call for
+    /// `decide(action, reason, task?, question?, item?, text?, risk?, asks?)`: the organiser makes a call for
     /// the person, under `[organiser] conveyor = "on"`, and it is recorded as
     /// `organiser.decided` in the same transaction as what it does. Refused for a child session
     /// (a linked worktree, or an open claim), but hived can't prove a caller is the organiser:
@@ -465,7 +507,7 @@ pub trait HiveTools {
         Ok(Listed {
             view: self.claim_task(input)?,
             overlaps: vec![],
-            risk: None,
+            rating: Rating::default(),
         })
     }
 
@@ -476,16 +518,18 @@ pub trait HiveTools {
     /// Errors: `UnknownTask`, `BadTask`. Sends `task.edited` when something changed.
     fn edit_task(&self, input: EditTaskInput) -> ToolResult<TaskView>;
 
-    /// [`edit_task`](Self::edit_task) that can also change the risk level, in one change:
-    /// `Some(None)` clears it. A session may only raise it to `high`.
+    /// [`edit_task`](Self::edit_task) that can also change the risk level and its reason, in
+    /// one change. `Some(None)` clears the level: only the person may. A session may give a
+    /// first level or raise one, with a reason; lowering is `decide`'s `rate`.
     fn edit_task_risk(
         &self,
         input: EditTaskInput,
         risk: Option<Option<Risk>>,
+        reason: Option<String>,
     ) -> ToolResult<TaskView> {
-        match risk {
-            None => self.edit_task(input),
-            Some(_) => Err(ToolError::BadTask(
+        match (risk, reason) {
+            (None, None) => self.edit_task(input),
+            _ => Err(ToolError::BadTask(
                 "this hived doesn't keep risk levels".into(),
             )),
         }

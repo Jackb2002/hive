@@ -211,6 +211,9 @@ main { padding: 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap:
 .badge.bad { color: var(--bad); }
 .badge.warn { color: var(--needs); }
 .badge.plain { color: var(--muted); }
+.badge.medium { color: var(--link); }
+.autonomy { display: grid; gap: 6px; }
+.autonomy > .badge { justify-self: start; }
 .level { font-size: 11px; font-weight: 650; padding: 0 6px; border-radius: 10px; line-height: 18px; color: #fff; white-space: nowrap; }
 .level.lead { background: var(--lead); }
 .level.senior { background: var(--senior); }
