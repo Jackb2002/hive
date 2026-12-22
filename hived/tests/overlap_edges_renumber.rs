@@ -52,14 +52,13 @@ impl Repo {
         std::fs::create_dir_all(&root).unwrap();
         let repo = Repo { dir, root };
         repo.git(&["init", "-q"]);
-        repo.git(&["symbolic-ref", "HEAD", &format!("refs/heads/{base}")]);
-        for (k, v) in [
-            ("user.name", "t"),
-            ("user.email", "t@example.test"),
-            ("core.autocrlf", "false"),
-        ] {
-            repo.git(&["config", k, v]);
-        }
+        // Written straight to the files: four git processes fewer per repo, slow on Windows.
+        let git_dir = repo.root.join(".git");
+        std::fs::write(git_dir.join("HEAD"), format!("ref: refs/heads/{base}\n")).unwrap();
+        let config = git_dir.join("config");
+        let mut text = std::fs::read_to_string(&config).unwrap();
+        text.push_str("[user]\n\tname = t\n\temail = t@example.test\n[core]\n\tautocrlf = false\n");
+        std::fs::write(&config, text).unwrap();
         repo
     }
 
@@ -787,6 +786,11 @@ fn a_failure_partway_through_a_large_branch_undoes_the_renames() {
     let out = r.run_with(&[], &[("BASH_ENV", &env)]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(2), "{err}");
+    // Straight to the new name: the one-pass route, not the two-pass one.
+    assert!(
+        err.contains("0012_m12.sql to db dir/migrations/0013_m12.sql"),
+        "{err}"
+    );
     assert!(err.contains("undid its changes"), "{err}");
     assert_eq!(
         r.git(&["status", "--porcelain", "--untracked-files=no"]),
@@ -809,6 +813,33 @@ fn a_file_named_dash_does_not_stop_the_files_after_it() {
     r.ok(&[]);
     assert_eq!(r.read("-"), "0003_mine.sql\n");
     assert_eq!(r.read("z.txt"), "see 0003_mine.sql\n");
+}
+
+#[test]
+fn references_are_updated_in_every_batch_of_a_long_list_of_files() {
+    // The changed files are searched in batches of about 6000 characters of paths: these make
+    // three, with a reference in each.
+    let fillers: Vec<String> = (0..150)
+        .map(|n| format!("notes/{n:03}_{}.txt", "x".repeat(80)))
+        .collect();
+    let mut adds: Vec<(&str, &str)> = fillers.iter().map(|p| (p.as_str(), "none\n")).collect();
+    adds[75].1 = "0002_mine\n";
+    adds.extend([
+        ("db dir/migrations/0002_mine.sql", "m;\n"),
+        ("a.txt", "0002_mine\n"),
+        ("z.txt", "0002_mine\n"),
+    ]);
+    let r = collided("batches", &adds);
+    r.git(&["rebase", "-q", "main"]);
+    let out = r.ok(&[]);
+    let updated: Vec<&str> = out
+        .lines()
+        .filter_map(|l| l.strip_prefix("updated "))
+        .collect();
+    assert_eq!(updated, ["a.txt", fillers[75].as_str(), "z.txt"]);
+    for file in updated {
+        assert_eq!(r.read(file), "0003_mine\n", "{file}");
+    }
 }
 
 // ---- after review -------------------------------------------------------------------------
