@@ -7,7 +7,7 @@ The interfaces of [hived](components/hived.md) that v1's build tasks code agains
 ## Code layout
 | File | Holds |
 |---|---|
-| `hived/migrations/0001_init.sql` | The SQLite schema; later migrations: `0002` `task.tick`, `0003` `merge.approved` and `settings.changed`, `0004` `tasks.role`, `0005` `action.delivered`, `0006` `project.paused`/`project.resumed`, `0007` `start.requested`, `0008` the `boards` table and `task.added`, `task.edited`, `task.removed`, `rules.changed` |
+| `hived/migrations/0001_init.sql` | The SQLite schema; later migrations: `0002` `task.tick`, `0003` `merge.approved` and `settings.changed`, `0004` `tasks.role`, `0005` `action.delivered`, `0006` `project.paused`/`project.resumed`, `0007` `start.requested`, `0008` the `boards` table and `task.added`, `task.edited`, `task.removed`, `rules.changed`, `0009` `tasks.risk`, `organiser.decided` and `decision.returned` |
 | `hived/src/db.rs` | Opening `~/.hive/hive.db` (or `$HIVE_DB`), WAL, running migrations |
 | `hived/src/model.rs` | `Stage`, `Level`, `Task`, `CheckItem`, `Question`; the stage-move table |
 | `hived/src/event.rs` | `Event`, `EventKind`, typed `data` per kind, `Event::validate` |
@@ -28,7 +28,7 @@ One file, `~/.hive/hive.db`, shared by every `hived` process on the machine: WAL
 | Table | Key | Notes |
 |---|---|---|
 | `projects` | `name` (`project.name` in `hive.toml`) | `root` is the main checkout, `config` the `hive.toml` text |
-| `tasks` | `(project, id)` | `stage` checked against the [stages](stages.md); `depends`, `files`, `done_when` as JSON; `blocked_from` + `blocked_reason` while blocked; `stage_since` |
+| `tasks` | `(project, id)` | `stage` checked against the [stages](stages.md); `depends`, `files`, `done_when` as JSON; `blocked_from` + `blocked_reason` while blocked; `stage_since`; `risk` is `low`, `high` or null ([conveyor](#conveyor-risk-and-decisions)) |
 | `agents` | `id` | One row per running agent instance: role, level, model, session, `stopped_at` |
 | `assignments` | `id` | task ↔ agent ↔ session ↔ branch/worktree. **A unique index allows one open assignment (no `ended_at`) per task: that is the atomic claim.** `end_reason`: released, done, abandoned |
 | `events` | `id` (autoincrement) | Append-only, `kind` checked against [events](events.md). `id` is the stream cursor. No foreign keys, so hooks can send before a project is registered |
@@ -92,11 +92,12 @@ One `hived --mcp` per session, bound to the project whose `hive.toml` is in its 
 | `answer(id, text)` | `Question` | `UnknownQuestion`, `AlreadyAnswered` | `question.answered` |
 | `tick(id, item, done?)` | `TaskView` | `UnknownTask`, `UnknownItem` | `task.tick` |
 | `roundup()` | `Roundup {counts, ready, open_questions, next_step}` | | |
-| `add_task(title, spec, files, done_when, depends?, role?, stage?)` | `TaskView` of the new task, id `T<n>` | `BadTask` | `task.added {title}` |
-| `edit_task(id, title?, spec?, files?, done_when?, depends?, role?)` | `TaskView` | `UnknownTask`, `BadTask`, `FilesOverlap`, `SerialFiles` | `task.edited {fields}` (none when nothing changed) |
+| `add_task(title, spec, files, done_when, depends?, role?, stage?, risk?)` | `TaskView` of the new task, id `T<n>`, with its `risk` | `BadTask` | `task.added {title}` |
+| `edit_task(id, title?, spec?, files?, done_when?, depends?, role?, risk?)` | `TaskView` with its `risk` | `UnknownTask`, `BadTask`, `FilesOverlap`, `SerialFiles` | `task.edited {fields}` (none when nothing changed) |
 | `remove_task(id)` | `TaskView` as it was | `UnknownTask`, `CantRemove` | `task.removed {title}` |
 | `get_rules()` | `BoardRules {intro, rules}` | | |
 | `set_rules(rules, intro?)` | `BoardRules` | `BadTask` | `rules.changed {count}` |
+| `decide(action, reason, task?, question?, item?, text?)` | `Decision {event, ts, action, task?, question?, item?, reason, text?, returned}` | `NotDecided`, `UnknownTask`, `UnknownQuestion`, `UnknownItem`, `AlreadyAnswered` | `organiser.decided` (+ `question.answered` or `task.tick`) |
 
 **Changing the board.** `add_task`'s `stage` is `backlog`, `spec` or `planned` (the default); `depends` must name tasks on the board and may not make a cycle; `title` and each done-when item must be one non-empty line (an item starting `Manual check:` is a manual item); `spec` and each `files` pattern must be one line, its braces must balance, and it may have a comma only inside `{…}` (the export writes them as one comma list); `role` defaults to none (the Developer). `edit_task` changes only the fields given; `role: null` clears the role. A new `done_when` replaces the list, and an item whose text matches an old item keeps its tick (each old item lends its tick once). While the task is claimed its worker ticks by number, so every old item must stay at its position (new items go after the last; `BadTask` otherwise). A changed `files` or `depends` on a claimed or in-progress task is checked as `claim_task` checks it (`FilesOverlap`, `SerialFiles`). Neither touches the stage, the claim or the ticks of other items: stages move only through `claim_task`, `move_task` and `release_task`, ticks only through `tick`, exactly as before. `remove_task` deletes a task that is `backlog`, `spec`, `planned`, `blocked` or `done`, unclaimed, and that no other task depends on and that has no open question (`CantRemove` says which of these failed); its id is never given out again. `set_rules` replaces the rules (one line each; blank ones dropped) and, when given, the intro, which may not contain a line that reads as a board heading (`# Board:`, `## Rules`, `## T<n>: …`). Every change is one transaction with its event; the event's `agent` is none, or `you` from the dashboard (an edit isn't the claimed agent's doing).
 
@@ -109,6 +110,29 @@ A task is at work in `building`, `verifying` or `review`. `claim_task`, `ready`/
 - `edit_task` refuses only what the edit adds or widens: a task it didn't meet before, or a new pattern that reaches further than the old ones.
 - On Windows and macOS patterns are compared ignoring case.
 - `"rebase"`: meeting `files` are allowed. `list_tasks`, `next_ready` and `claim_task` answer each such task (planned with its dependencies done, or at work) with `overlaps: [{task, files}]`, the other task's patterns that meet its own; `GET /api/projects/{p}` carries the same on its `tasks`. A planned task that serial files hold back has none. The field is left out when there is nothing to list, so older readers see what they did before. No event or database change.
+
+### Conveyor: risk and decisions
+What it is for: [conveyor mode](components/organiser.md#conveyor-mode).
+
+**`risk`** is `low`, `high` or none; none counts as high everywhere. It is on each task that has one in the answers of `list_tasks`, `next_ready`, `claim_task`, `add_task` and `edit_task`, the task routes and the project route, and left out otherwise. `hived export` doesn't print it.
+- You (the dashboard routes) may set or clear any task's.
+- A session may add a task with either level, except that a child may not add a `low` one. With `edit_task` it may only raise a level to `high`, and not on the task it has claimed (`BadTask`).
+- Changing a task's other fields leaves its level as it is.
+
+**`decide`** is the organiser making a call for you: hived does it and records it in one transaction. It is refused (`NotDecided`, with the reason) unless the main checkout's `hive.toml` has `[organiser] conveyor = "on"`, when `reason` isn't one line, and for a child: a session whose folder is in a linked worktree, or that holds an open claim in the project. hived can't prove who else is calling: any other session in the main checkout passes.
+
+| `action` | Takes | Does |
+|---|---|---|
+| `start` | A `planned`, ready, low-risk `task`; not while paused | Records only |
+| `merge` | A low-risk `task` in `needs-you` for `merge`, with no unticked manual item and no open question, when `[workflow] needs_you` is `failures` or `manual-checks`; not while paused | Records only |
+| `answer` | An open `question` (its task, if any, low risk) and `text` | Answers it, as `organiser` |
+| `tick` | A low-risk `task` and `item`, an unticked manual item | Ticks it, `by: "organiser"` |
+| `settle` | `text`, and a low-risk `task` if it is about one | Records only |
+| `pass` | A `task` in `needs-you` or an open `question`, whatever the risk | Records that it is yours now |
+
+**Sending one back** (`POST …/decisions/{event}/return`) writes `decision.returned` from you, makes the task high risk, reopens the question of an `answer`, and unticks the item of a `tick` unless the task is done. It is an [action](components/dashboard.md#actions-reach-the-session-theyre-for) for the organiser, delivered even when the task is done. A `pass` can't be sent back.
+
+Only `decide` and that route write trusted events of these two kinds. One that comes in over `POST /events` or an events file is marked `unverified`, and is never listed, returned or delivered.
 
 ## HTTP
 Binds 127.0.0.1 only, port 7473; `HIVE_PORT` overrides it, matching the hooks. Errors are `{"error": "<message>"}`.
@@ -123,12 +147,13 @@ Binds 127.0.0.1 only, port 7473; `HIVE_PORT` overrides it, matching the hooks. E
 | `GET /api/projects` | `[ProjectSummary {name, root, agents_active, counts, needs_you}]` |
 | `GET /api/build` | `Build {version, commit, built, schema, started, pid}`: the serving hived (T19). `built` is Unix seconds, `started` a timestamp; the dashboard footer shows it |
 | `POST /api/handover` | Body: the asking hived's `Build`. If it is newer (higher `schema`, then later `built`), `200 {"handed_over": true, "from": Build}` and this web server stops (streams end; an `--mcp` keeps its MCP session, a plain `hived` exits); else `409` and nothing changes. Token. [Starting it](components/hived.md#starting-it) |
-| `GET /api/projects/{p}` | `ProjectState {name, root, tasks, rules, agents, needs_you, open_questions, events}` (`rules` is `BoardRules`) or `404`. `events` = latest 100, oldest first. Also `gates: [{branch?, agent?, state, position, task?}]` while a stop gate of this project runs or waits (left out otherwise; [the gate queue](#the-gate-queue)), and `overlaps` on tasks that have some |
+| `GET /api/projects/{p}` | `ProjectState {name, root, tasks, rules, agents, needs_you, open_questions, events}` (`rules` is `BoardRules`) or `404`. `events` = latest 100, oldest first. Also `gates: [{branch?, agent?, state, position, task?}]` while a stop gate of this project runs or waits (left out otherwise; [the gate queue](#the-gate-queue)), and `overlaps` and `risk` on tasks that have them. `conveyor: {on, decisions, with_organiser}` while conveyor is on or there are decisions: the newest 30 decisions (`pass` left out), and the ids of the needs-you items the organiser hasn't settled or passed on (an item counts by its question's id, else its task's) |
 | `GET /api/projects/{p}/rules` | `BoardRules {intro, rules}` |
 | `PUT /api/projects/{p}/rules` | Body `{rules, intro?}`: `set_rules` as you. Token |
 | `POST /api/projects/{p}/tasks` | Body as `add_task`: the new `TaskView`. Token |
 | `PATCH /api/projects/{p}/tasks/{id}` | Body as `edit_task` without `id`: `TaskView`. Token |
 | `DELETE /api/projects/{p}/tasks/{id}` | `remove_task` as you: the removed `TaskView`. Token |
+| `POST /api/projects/{p}/decisions/{event}/return` | Body `{note?}`: sends the organiser's decision back, as you. The `Decision`; `404` no such decision, `409` already sent back, `400` a `pass`. Token |
 | `GET /api/projects/{p}/stream` | Server-sent events: `id: <event id>`, `data: <Event JSON>`; polls `Store::events_after` every 500 ms. Starts after the browser's `Last-Event-ID`, else after `?after=<id>` (a browser can't send `Last-Event-ID` on its first connection), else after the newest event. When the project's gates change it also sends `event: gate`, `data: {"kind":"gate.queue"}`, with no `id` (and once on connecting, if the project has had a gate since this hived started): read the project again. `404` for an unknown project |
 
 `counts` always has every stage. `needs_you` items: `{reason, task?, question?, detail, since}`, oldest first. The routes read through the `Store` trait; `SqliteStore` (H1) implements it, and H5 wires it into `main.rs` with `http::bind(port)` and `http::serve(listener, store)`. Known gap: a task's timeline only covers the latest 100 events plus what streams in; a per-task events route can fix that later. Write-route errors: `400` `BadTask`, `404` unknown task, `409` `CantRemove`. Imports of `.hive/events.jsonl` skip events already stored (same in every field), so an event that reached both hived and the file is kept once.

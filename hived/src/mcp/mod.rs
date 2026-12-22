@@ -145,14 +145,14 @@ impl<T: HiveTools + Send + Sync + 'static> HiveServer<T> {
     }
 
     #[tool(
-        description = "Add a task to the board. hived gives it the next id (T<n>) and returns it. `depends` must name tasks already on the board; `stage` is planned unless you pass backlog or spec."
+        description = "Add a task to the board. hived gives it the next id (T<n>) and returns it. `depends` must name tasks already on the board; `stage` is planned unless you pass backlog or spec. Give a `risk`: low only if the checks or a revert would catch a mistake; without one it counts as high."
     )]
     async fn add_task(&self, Parameters(p): Parameters<AddTaskParams>) -> CallToolResult {
         self.run(move |t| with_risk(t, t.add_task(p.into())?)).await
     }
 
     #[tool(
-        description = "Change a task's title, spec, files, done-when items, depends or role; only the fields you pass change. A new done_when list keeps the tick of any item whose text is unchanged. Stage, claim and ticks change only through claim_task, move_task, release_task and tick."
+        description = "Change a task's title, spec, files, done-when items, depends, role or risk (only up to high: the person lowers it); only the fields you pass change. A new done_when list keeps the tick of any item whose text is unchanged. Stage, claim and ticks change only through claim_task, move_task, release_task and tick."
     )]
     async fn edit_task(&self, Parameters(p): Parameters<EditTaskParams>) -> CallToolResult {
         self.run(move |t| {

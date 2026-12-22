@@ -298,10 +298,10 @@ impl SqliteStore {
         }
         if self.actor.is_none()
             && input.risk == Some(Risk::Low)
-            && self.holds_a_claim(tx, project).map_err(storage)?
+            && (self.worktree || self.holds_a_claim(tx, project).map_err(storage)?)
         {
             return Err(ToolError::BadTask(
-                "a session with a claimed task can't add a low-risk task: add it without a \
+                "a task's own session can't add a low-risk task: add it without a \
                  risk level, and the person can lower it on the dashboard"
                     .into(),
             ));

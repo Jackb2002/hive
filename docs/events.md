@@ -30,11 +30,13 @@ Every change in a project is an event: one JSON object per line. The dashboard i
 | `action.delivered` | hived (v2) | `{event, returned?}`: a session took the dashboard action `event` (or gave it back, `returned: true`); `session` names it |
 | `project.paused` / `project.resumed` | hived, `/hive:pause`, `/hive:resume` | `{by}`: the [pause switch](components/hooks.md#pause) was turned on or off |
 | `start.requested` | hived (T13) | `{}`: you dropped a ready `planned` card on Building; the organiser is asked to run `/hive:organise start`. Pending (a T17 action for the organiser) until the task is claimed |
-| `task.tick` | hived (v1.1) | `{item, text, done}`: a done-when item ticked or unticked |
+| `task.tick` | hived (v1.1) | `{item, text, done, by?}`: a done-when item ticked or unticked; `by: "organiser"` when conveyor checked it |
 | `task.added` | hived (T24) | `{title}`: `add_task` (or the dashboard's New task) put a task on the board |
 | `task.edited` | hived (T24) | `{fields}`: the names of the fields `edit_task` changed; none is sent when nothing changed |
 | `task.removed` | hived (T24) | `{title}`: `remove_task` took the task off the board; its id is never given out again |
 | `rules.changed` | hived (T24) | `{count}`: `set_rules` replaced the board's rules (`count` of them). The only board event with no `task` |
+| `organiser.decided` | hived (T21, `decide`) | `{action, reason, question?, item?, text?}`: the organiser made a call for you, `action` one of start, merge, answer, tick, settle, pass. `agent` is `organiser` |
+| `decision.returned` | hived (T21) | `{event, action, note?}`: you sent back the decision with that event id; its task is high risk from then on. An action for the organiser (T17) |
 | `gate.run` | Gate hook | `{result: "pass"\|"fail", attempt, max, seconds}`: `attempt` counts from 1; a fail with `attempt` > `max` is the one where the gate gives up |
 | `review.finding` | `/hive:review` | `{severity, file, summary}` |
 | `question.open` / `question.answered` | hived (`ask`, `answer`) | `{id, text}` |
@@ -42,7 +44,7 @@ Every change in a project is an event: one JSON object per line. The dashboard i
 | `tool.use` | Hooks (optional, noisy) | `{tool}` |
 
 ## Where events go
-- **Board events** (`task.*`, `rules.changed`, `question.*`, and the `needs-you` a move sends) are written by hived itself, in the same transaction as the change, when a tool or a dashboard route makes it. Skills never send them.
+- **Board events** (`task.*`, `rules.changed`, `question.*`, and the `needs-you` a move sends, `organiser.decided`, `decision.returned`) are written by hived itself, in the same transaction as the change, when a tool or a dashboard route makes it. Skills never send them.
 - **Hook and skill events** (`session.*`, `agent.*`, `gate.run`, `needs-you` from the gate, `review.finding`) go through `scripts/events.sh` (hooks) and `scripts/event.sh <kind> [data] [task]` (skills), which POST each one to `http://127.0.0.1:$HIVE_PORT/events` (`HIVE_PORT` defaults to 7473). Neither reads the board: an event with a `branch` and no `task` gets the task whose open claim is on that branch, filled in by hived. If hived isn't running, fails or answers anything but 2xx, the event is appended to `.hive/events.jsonl` in the project (needs `jq`, which macOS has at `/usr/bin/jq`) and hived imports it later. An event hived accepts too slowly (over 1 s) can end up in both. Worktrees each have their own copy of the file; projects should gitignore it. A hook never fails because of an event: if one can't be written, it's skipped.
 
 ## Not an event: the gate queue

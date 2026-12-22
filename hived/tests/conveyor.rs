@@ -297,6 +297,12 @@ fn a_session_may_add_any_level_but_a_child_may_not_add_a_low_one() {
     assert!(e.contains("can't add a low-risk task"), "{e}");
     add(&child, Some(Risk::High)).unwrap();
     add(&child, None).unwrap();
+
+    // A session in a linked worktree is a child before it claims anything.
+    let unclaimed = p.session("s-wt-add").with_worktree(true);
+    let e = add(&unclaimed, Some(Risk::Low)).unwrap_err().to_string();
+    assert!(e.contains("can't add a low-risk task"), "{e}");
+    add(&unclaimed, None).unwrap();
 }
 
 #[test]

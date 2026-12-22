@@ -30,6 +30,7 @@
 | **Merge order** | `/hive:merge`: serial-file tasks first, then one branch at a time (rebase, renumber migrations, merge, gate on the default branch, `done`). A conflict or a red gate goes back to `building`, and the child is told |
 | **Housekeeping** | After a merge, archives the child's session (and so its worktree) by itself; with `archive_after_merge = "no"` it asks first. Never clears or reuses one: a fresh context per task is the point |
 | **Friction** | Anything a child reports about hive itself becomes an `about: hive` question |
+| **Calls for you** | Only with [`conveyor = "on"`](#conveyor-mode): low-risk tasks run through without asking, each call recorded with its reason |
 
 ## Command: `/hive:organise`
 | Form | Does |
@@ -63,6 +64,54 @@ A branch that had no worktree is rebased in a temporary one, where dependencies 
 3. Merges, and runs the checks on the default branch.
 
 A child sent back rebases its own branch, resolves, renumbers if need be, runs the checks and reviews again (`/hive:build`, "Sent back").
+
+## Conveyor mode
+By default the organiser asks before it starts or merges anything you didn't ask for. With `[organiser] conveyor = "on"` in [`hive.toml`](../config.md) it runs low-risk tasks through by itself: start, merge, checks on the default branch, roll out, archive, next. Off is the default, and with it off nothing on this page changes. hived reads the main checkout's file, never a task worktree's copy.
+
+### Risk decides what runs unasked
+Each task has a risk level, `low` or `high`. **A task with no level counts as high**, and so does anything in doubt.
+
+| | Low | High, or no level |
+|---|---|---|
+| Start | By itself, when it's ready and a slot is free | Asks you once |
+| A child's question, a manual check, a decision | The organiser first, you if it can't settle it | You; the organiser adds what it found |
+| Merge | By itself, unless `[workflow] needs_you` is `every-merge` (the default) | You approve it |
+
+- **Set by** the planner when it adds the task ([how it rates](../../agents/planner.md)), and by you on the dashboard: Edit task, Risk. Tasks from before conveyor have none, so none of them runs through until you give it one.
+- **Only you can lower it.** A session can raise a task to `high` but not lower or clear it, and a child can't change its own task's risk or add a low-risk task.
+- **Changing a task's files or spec keeps its level**, so the organiser reads the task and its diff against the list below again before it starts and before it merges.
+- **On the dashboard** a card says `low risk` or `high risk`; while conveyor is on, a task with neither says `no risk level`.
+
+**Always high, whatever the task's level says**: when one of these turns up, in the spec, a question or the branch's diff, the organiser raises the task to `high` and brings it to you:
+1. Data could be lost: deleting, overwriting or migrating data someone keeps.
+2. Anything outward-facing: pushing anything but the default branch, changing a repo or its visibility, publishing, messages to other people.
+3. Security, permissions, or hive's own gate, pause and conveyor rules.
+4. Spending money or API credit.
+5. A failing gate or check the organiser can't fix: the same task sent back twice, or a check that fails on the default branch without the merge.
+6. A spec that is unclear or contradicts itself.
+
+Settings that ask still ask: `needs_you = "every-merge"` keeps every merge yours, `approve_plans = "yes"` every plan, `archive_after_merge = "no"` the archiving.
+
+### Answer first
+Every needs-you item on a low-risk task, and every question on no task, goes to the organiser before you. The dashboard lists these under **With the organiser first**; you can still answer any of them there. The organiser:
+- **answers a question** when the spec, the docs or an earlier decision holds the answer, and names where;
+- **does a manual check** its own tools can really verify (the browser pane, hived's routes, running the built program on scratch data), and ticks it as "checked by organiser";
+- **settles a decision** that has one clear answer in the spec or in what you decided before;
+- **passes on the rest**, and then it's under Needs you like any other: a check that needs your eyes, ears, hands or accounts, a matter of taste, or anything on the list above.
+
+### Every call is recorded
+The organiser makes each call with the [`decide` tool](../hived-contract.md#conveyor-risk-and-decisions), which does it and records it with the reason in one step (`organiser.decided`). The dashboard lists them under **Decided by organiser**, each with **Send back**. Sending one back makes the task high risk, reopens the question or unticks the check, and tells the organiser. It can't unmerge: for a merged task the organiser asks you whether to revert.
+
+**What hived can't check.** hived refuses `decide` from a task worktree and from a session that holds a claim, so a child can't make a call in the organiser's name by using its tools as they are. It can't prove that a session in the main checkout is the organiser: any session there without a claim passes. Events posted from outside are marked and never shown as decisions. And `answer`, `tick` and `move_task` still work for every session, as they did before, so recording relies on the organiser following its skill.
+
+### When it stops
+It asks for the high-risk list, a high-risk start or merge, a check that needs you, and a refused claim, and goes on with everything those don't hold up. **Pause** stops it starting and merging: hived refuses both, and it goes on answering. It works in turns: when a child reports, when you act on the dashboard or write to it. A change that sends it nothing, such as a new risk level or turning conveyor on, is picked up at its next turn; `/hive:organise` gives it one.
+
+**The desktop app may refuse to start a session** on a turn that an event began rather than you. Then the organiser leaves a session card to click and says so in one line; the task keeps its slot. In a terminal it can't start sessions at all, so it prints the command for each.
+
+### After a merge
+- **Push:** never, unless `[organiser] push_after_merge = "yes"`. Then it pushes the default branch to its own upstream, plainly, once the checks have passed. A refused push comes to you; it never forces.
+- **Rolling out hived** applies only to hive's own repo, after a merge that changed `hived/`: [Updating hived](../install.md#updating-hived), where `hived upgrade` tries the migrations on a copy of the database first. If it refuses, the organiser stops merging and tells you.
 
 ## In the app, or in a terminal
 - **Claude desktop app:** when the organiser session has the app's session tools, it starts each child with `start_session` (fresh context, `cwd` set to the project root so the worktree is cut from the project's own repo even when the organiser runs elsewhere, its own worktree from the default branch, branch `t<n>-<slug>` plus the app's prefix and suffix, titled with the child's name, the brief as its prompt), finds children with `list_sessions` by title, renames itself `{Project} : Organiser`, and archives merged children with `archive_session`. A child's report reaches the organiser by itself when the child ends its turn.
