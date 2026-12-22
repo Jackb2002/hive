@@ -52,7 +52,8 @@ fn low(rows: &[TaskRow], id: &str) -> ToolResult<()> {
 }
 
 /// Whether a question on no task came from a session that has claimed a task the organiser
-/// may not decide on: its child's question, whatever it names.
+/// may not decide on, or from a worktree whose session claimed nothing: a child's question,
+/// whatever it names.
 fn asked_from_a_task_of_yours(
     conn: &Connection,
     project: &str,
@@ -60,36 +61,40 @@ fn asked_from_a_task_of_yours(
 ) -> rusqlite::Result<bool> {
     conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM events e
-           JOIN assignments a ON a.project = e.project AND a.session = e.session
-           JOIN tasks t ON t.project = a.project AND t.id = a.task
+           LEFT JOIN assignments a ON a.project = e.project AND a.session = e.session
+           LEFT JOIN tasks t ON t.project = a.project AND t.id = a.task
            WHERE e.project = ?1 AND e.kind = 'question.open'
-             AND json_extract(e.data, '$.id') = ?2 AND t.risk IS NOT 'low')",
+             AND json_extract(e.data, '$.id') = ?2
+             AND CASE WHEN a.id IS NULL THEN json_extract(e.data, '$.worktree') IS NOT NULL
+                      ELSE t.risk IS NOT 'low' END)",
         [project, question],
         |r| r.get(0),
     )
 }
 
 /// Whether the last tick of manual item `text` is one a merge may rest on: the person's, the
-/// organiser's, or one from a session that never claimed the task (a yes given in chat).
-/// The task's own worker ticking it is not.
+/// organiser's, or one from a session in the main checkout that never claimed the task (a yes
+/// given in chat). A child ticking it is not.
 fn ticked_by_another(
     conn: &Connection,
     project: &str,
     task: &str,
+    item: usize,
     text: &str,
 ) -> rusqlite::Result<bool> {
     let last = conn
         .query_row(
             "SELECT e.agent IN ('you', 'organiser')
-                    OR (e.session IS NOT NULL AND NOT EXISTS (
+                    OR (e.session IS NOT NULL AND json_extract(e.data, '$.worktree') IS NULL
+                        AND NOT EXISTS (
                           SELECT 1 FROM assignments a
                           WHERE a.project = e.project AND a.task = e.task AND a.session = e.session))
              FROM events e
              WHERE e.project = ?1 AND e.task = ?2 AND e.kind = 'task.tick'
-               AND json_extract(e.data, '$.text') = ?3
+               AND json_extract(e.data, '$.text') = ?3 AND json_extract(e.data, '$.item') = ?4
                AND json_extract(e.data, '$.unverified') IS NULL
              ORDER BY e.id DESC LIMIT 1",
-            [project, task, text],
+            params![project, task, text, item as i64],
             |r| r.get::<_, Option<bool>>(0),
         )
         .optional()?;
@@ -148,6 +153,15 @@ fn open_question(tx: &Connection, project: &str, id: &str) -> ToolResult<Questio
 }
 
 impl SqliteStore {
+    /// Marks what a child writes: `worktree` when this session works in a linked worktree, so
+    /// `decide` knows one that never claimed, or came back under a new session id.
+    pub(super) fn from_here(&self, mut data: Value) -> Value {
+        if self.worktree {
+            data["worktree"] = json!(true);
+        }
+        data
+    }
+
     /// `decide` (see [`crate::tools::HiveTools::decide`]).
     pub(super) fn decide_as_organiser(&self, input: DecideInput) -> ToolResult<Decision> {
         let project = self.project.clone().ok_or(ToolError::NoProject)?;
@@ -298,9 +312,11 @@ impl SqliteStore {
                     return refused(format!("{id} has an unticked manual check"));
                 }
                 for (i, c) in view.task.done_when.iter().enumerate() {
-                    if c.manual && !ticked_by_another(tx, project, id, &c.text).map_err(storage)? {
+                    if c.manual
+                        && !ticked_by_another(tx, project, id, i + 1, &c.text).map_err(storage)?
+                    {
                         return refused(format!(
-                            "item {} of {id} is a manual check its own worker ticked: untick it \
+                            "item {} of {id} is a manual check no one but a child has ticked: untick it \
                              and check it yourself, or pass it on",
                             i + 1
                         ));

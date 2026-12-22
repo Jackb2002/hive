@@ -1841,7 +1841,7 @@ fn a_posted_needs_you_or_tick_never_makes_a_task_mergeable() {
         .unwrap();
     let tick = json!({"item": 2, "text": "Manual check: look", "done": true, "by": "organiser"});
     posted(&p, "task.tick", &id, Some("organiser"), tick);
-    assert!(why(merge(&p.org, &id)).contains("its own worker ticked"));
+    assert!(why(merge(&p.org, &id)).contains("no one but a child has ticked"));
 }
 
 #[test]
@@ -1876,4 +1876,61 @@ fn a_task_released_after_its_start_can_be_started_again() {
         .release_task(TaskIdInput { id: id.clone() })
         .unwrap();
     start(&p.org, &id).unwrap();
+}
+
+#[test]
+fn what_a_child_that_never_claimed_asks_or_ticks_is_not_the_organisers_to_rest_on() {
+    let p = project("unclaimed-child", ON);
+    let child = p.session("s-new-id").with_worktree(true);
+    let q = ask(&child, None);
+    assert!(why(answer(&p.org, &q, "x")).contains("isn't low risk"));
+    assert!(p.with_organiser().is_empty());
+
+    let id = p.low();
+    p.needs(&id, "merge");
+    let mark = |s: &SqliteStore| {
+        s.tick(TickInput {
+            id: id.clone(),
+            item: 2,
+            done: true,
+        })
+        .unwrap();
+    };
+    mark(&child);
+    assert!(why(merge(&p.org, &id)).contains("no one but a child has ticked"));
+    // The person said yes in the organiser's chat.
+    mark(&p.org);
+    merge(&p.org, &id).unwrap();
+}
+
+#[test]
+fn an_open_question_alone_is_left_out_of_the_projects_count() {
+    let p = project("count-question", ON);
+    ask(&p.org, None);
+    assert_eq!(p.org.projects().unwrap()[0].needs_you, 0);
+}
+
+#[test]
+fn a_line_stored_before_its_kind_was_marked_is_not_imported_again() {
+    let p = project("old-lines", ON);
+    let id = p.add(Some(Risk::High));
+    p.needs(&id, "merge");
+    let old: Event = serde_json::from_value(json!({
+        "ts": "2026-01-01T00:00:00Z", "project": "kiln", "kind": "needs-you", "task": id,
+        "data": {"reason": "gate-exhausted"},
+    }))
+    .unwrap();
+    p.org.append_event(&old).unwrap();
+    let approval = json!({
+        "ts": "2099-01-01T00:00:00Z", "project": "kiln", "kind": "merge.approved", "task": id,
+        "agent": "you", "data": {},
+    });
+    let file = p.dir.join("events.jsonl");
+    let lines = format!("{}\n{approval}\n", serde_json::to_string(&old).unwrap());
+    std::fs::write(&file, lines).unwrap();
+    let r = p.org.import_events_file(&file).unwrap();
+    assert_eq!((r.imported, r.duplicates), (1, 1));
+    let r = p.org.import_events_file(&file).unwrap();
+    assert_eq!((r.imported, r.duplicates), (0, 2));
+    assert!(!p.task(&id).approved, "a file approved a merge");
 }

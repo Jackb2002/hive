@@ -495,7 +495,7 @@ fn merge_takes_only_a_clean_low_risk_merge_that_needs_you_does_not_ask_for() {
     };
     // The child's own tick isn't somebody having looked.
     mark(&child, true);
-    assert!(why(merge()).contains("its own worker ticked"));
+    assert!(why(merge()).contains("no one but a child has ticked"));
     mark(&p.org, false);
     tick(&p.org, &id, 2).unwrap();
     let q = ask(&child, Some(&id));

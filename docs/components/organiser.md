@@ -93,14 +93,14 @@ Each task has a risk level, `low` or `high`. **A task with no level counts as hi
 Settings that ask still ask: `needs_you = "every-merge"` keeps every merge yours, `approve_plans = "yes"` every plan, `archive_after_merge = "no"` the archiving.
 
 ### Answer first
-Every needs-you item on a low-risk task goes to the organiser before you, and so does a question on no task, unless the session of a task that isn't low risk asked it. The dashboard lists these under **With the organiser first**; you can still answer any of them there. The organiser:
+Every needs-you item on a low-risk task goes to the organiser before you, and so does a question on no task, unless a child asked it whose task isn't low risk, or that has claimed none. The dashboard lists these under **With the organiser first**; you can still answer any of them there. The organiser:
 - **answers a question** when the spec, the docs or an earlier decision holds the answer, and names where;
 - **does a manual check** its own tools can really verify (the browser pane, hived's routes, running the built program on scratch data), and ticks it as "checked by organiser";
 - **settles a decision** that has one clear answer in the spec or in what you decided before;
 - **passes on the rest**, and then it's under Needs you like any other, and hived refuses the organiser's calls on it: a check that needs your eyes, ears, hands or accounts, a matter of taste, or anything on the list above.
 
 ### Every call is recorded
-The organiser makes each call with the [`decide` tool](../hived-contract.md#conveyor-risk-and-decisions), which does it and records it with the reason in one step (`organiser.decided`). A child that ticked its own manual check doesn't count as somebody having looked: hived refuses the organiser's merge until you, the organiser or another session ticked it. The dashboard lists the calls under **Decided by organiser**, each with **Send back**. Sending one back makes the task high risk, reopens the question or unticks the check, and tells the organiser. It can't unmerge: for a merged task the organiser asks you whether to revert.
+The organiser makes each call with the [`decide` tool](../hived-contract.md#conveyor-risk-and-decisions), which does it and records it with the reason in one step (`organiser.decided`). A child's tick on a manual check doesn't count as somebody having looked, even when you told the child so in its chat, because hived can't tell the two apart: it refuses the organiser's merge until you tick the item on the dashboard, or the organiser checks it. The dashboard lists the calls under **Decided by organiser**, each with **Send back**. Sending one back makes the task high risk, reopens the question or unticks the check, and tells the organiser. It can't unmerge: for a merged task the organiser asks you whether to revert.
 
 **What hived can't check.** hived refuses `decide` from a task worktree and from a session that holds a claim, so a child can't make a call in the organiser's name by using its tools as they are. It can't prove that a session in the main checkout is the organiser: any session there without a claim passes. Events posted from outside are marked and never shown as decisions. And `answer`, `tick` and `move_task` still work for every session, as they did before, so recording relies on the organiser following its skill.
 

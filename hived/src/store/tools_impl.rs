@@ -499,7 +499,7 @@ impl HiveTools for SqliteStore {
                     EventKind::TaskTick,
                     Some(&input.id),
                     claims.get(&input.id),
-                    json!({"item": input.item, "text": text, "done": input.done}),
+                    self.from_here(json!({"item": input.item, "text": text, "done": input.done})),
                 ),
             )?;
             self.view(tx, project, &input.id, policy)
@@ -537,7 +537,7 @@ impl HiveTools for SqliteStore {
                     EventKind::QuestionOpen,
                     input.task.as_deref(),
                     claim,
-                    json!({"id": id, "text": input.question}),
+                    self.from_here(json!({"id": id, "text": input.question})),
                 ),
             )?;
             if let Some(row) = row

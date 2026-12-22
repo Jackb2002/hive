@@ -124,8 +124,8 @@ What it is for: [conveyor mode](components/organiser.md#conveyor-mode).
 | `action` | Takes | Does |
 |---|---|---|
 | `start` | A `planned`, ready, low-risk `task`, not already started with no claim, release or move since; not while paused | Records only |
-| `merge` | A low-risk `task` in `needs-you` for `merge`, with no open question and every manual item ticked by you, by `decide` or by a session that never claimed the task, when `[workflow] needs_you` is `failures` or `manual-checks`; not while paused | Records only |
-| `answer` | An open `question` and `text`. Its task is low risk; on no task, the session that asked has claimed no task that isn't | Answers it, as `organiser` |
+| `merge` | A low-risk `task` in `needs-you` for `merge`, with no open question and every manual item ticked by you, by `decide` or by a session in the main checkout that never claimed the task, when `[workflow] needs_you` is `failures` or `manual-checks`; not while paused | Records only |
+| `answer` | An open `question` and `text`. Its task is low risk; on no task, the session that asked has claimed no task that isn't, and isn't in a linked worktree without a claim. `question.open` and `task.tick` carry `worktree: true` from a session in one | Answers it, as `organiser` |
 | `tick` | A low-risk `task` and `item`, an unticked manual item | Ticks it, `by: "organiser"` |
 | `settle` | `text`, and a low-risk `task` if it is about one | Records only |
 | `pass` | A `task` in `needs-you` or an open `question`, whatever the risk | Records that it is yours now |

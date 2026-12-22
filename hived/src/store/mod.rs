@@ -406,15 +406,18 @@ impl Policy {
 }
 
 /// Whether anything a transaction answers can depend on the project's `hive.toml`: a task that
-/// holds files (running, or claimed and waiting), or, with `plans`, one waiting in `spec`.
-fn needs_policy(conn: &Connection, project: &str, plans: bool) -> rusqlite::Result<bool> {
+/// holds files (running, or claimed and waiting), or, with `waiting`, anything that could need
+/// you: a plan in `spec`, a task in `needs-you` or an open question.
+fn needs_policy(conn: &Connection, project: &str, waiting: bool) -> rusqlite::Result<bool> {
     conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM tasks t WHERE t.project = ?1 AND (
            t.stage IN ('building', 'verifying', 'review')
-           OR (?2 AND t.stage = 'spec')
+           OR (?2 AND t.stage IN ('spec', 'needs-you'))
            OR (t.stage IN ('needs-you', 'blocked') AND EXISTS (SELECT 1 FROM assignments a
-                 WHERE a.project = t.project AND a.task = t.id AND a.ended_at IS NULL))))",
-        params![project, plans],
+                 WHERE a.project = t.project AND a.task = t.id AND a.ended_at IS NULL))))
+           OR (?2 AND EXISTS (SELECT 1 FROM questions q
+                 WHERE q.project = ?1 AND q.status = 'open'))",
+        params![project, waiting],
         |r| r.get(0),
     )
 }
