@@ -5,6 +5,7 @@
 pub mod board;
 pub mod db;
 pub mod event;
+pub mod gate_queue;
 pub mod http;
 pub mod mcp;
 pub mod model;

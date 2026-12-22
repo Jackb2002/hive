@@ -32,14 +32,14 @@
     "Stop": [
       {
         "hooks": [
-          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/gate.sh\"" }
+          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/gate.sh\"", "timeout": 3600, "statusMessage": "hive gate: waiting for a slot and running checks" }
         ]
       }
     ],
     "SubagentStop": [
       {
         "hooks": [
-          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/gate.sh\"" }
+          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/gate.sh\"", "timeout": 3600, "statusMessage": "hive gate: waiting for a slot and running checks" }
         ]
       }
     ]

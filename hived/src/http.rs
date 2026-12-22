@@ -14,6 +14,7 @@
 //! [`token_path`], which the dashboard page carries in `<meta name="hive-token">`.
 
 use crate::event::{Event, EventKind, NeedsYouReason};
+use crate::gate_queue::{Check, GateView, Queue};
 use crate::model::{Level, Question, Stage};
 use crate::settings::{self, Settings, SettingsError};
 use crate::tools::{AddTaskInput, BoardRules, EditTaskInput, SetRulesInput, TaskView, ToolError};
@@ -444,6 +445,8 @@ pub struct AppState {
     pub store: SharedStore,
     pub guard: Arc<Guard>,
     pub server: Arc<Server>,
+    /// The stop gates' slots (T20), in memory.
+    pub gates: Arc<Queue>,
 }
 
 impl FromRef<AppState> for SharedStore {
@@ -462,21 +465,34 @@ pub fn router(store: SharedStore, guard: Guard) -> Router {
 
 /// [`router`] for a given [`Server`], whose hand-over stops the streams.
 pub fn router_for(store: SharedStore, guard: Guard, server: Arc<Server>) -> Router {
+    router_with(store, guard, server, Arc::new(Queue::from_env()))
+}
+
+/// [`router_for`] with a given gate queue (tests).
+pub fn router_with(
+    store: SharedStore,
+    guard: Guard,
+    server: Arc<Server>,
+    gates: Arc<Queue>,
+) -> Router {
     let state = AppState {
         store,
         guard: Arc::new(guard),
         server,
+        gates,
     };
     let project = "/api/projects/{p}";
     Router::new()
         .route("/", get(dashboard))
         .route("/assets/{file}", get(asset))
         .route("/events", post(post_event))
+        .route("/gate", post(gate_check))
+        .route("/gate/release", post(gate_release))
         .route("/api/projects", get(list_projects))
         .route("/api/presets", get(list_presets))
         .route("/api/build", get(get_build))
         .route("/api/handover", post(handover))
-        .route(project, get(get_project))
+        .route(project, get(project_with_gates))
         .route(&format!("{project}/stream"), get(stream))
         .route(&format!("{project}/events"), get(list_events))
         .route(
@@ -900,6 +916,76 @@ pub async fn get_project(State(store): State<SharedStore>, Path(p): Path<String>
     }
 }
 
+/// The project route: [`get_project`]'s state, plus `gates` while any of the project's stop
+/// gates is running or queued (T20).
+async fn project_with_gates(State(app): State<AppState>, Path(p): Path<String>) -> Response {
+    let name = p.clone();
+    let state = match blocking(&app.store, move |s| s.project(&name)).await {
+        Ok(Some(state)) => state,
+        Ok(None) => return error(StatusCode::NOT_FOUND, format!("no project {p}")),
+        Err(e) => return internal(e),
+    };
+    let mut gates: Vec<GateView> = app.gates.view(&p);
+    for g in &mut gates {
+        g.task = state
+            .tasks
+            .iter()
+            .find(|t| {
+                t.claim
+                    .as_ref()
+                    .is_some_and(|c| Some(&c.branch) == g.branch.as_ref())
+            })
+            .map(|t| t.task.id.clone());
+    }
+    let mut body = match serde_json::to_value(state) {
+        Ok(v) => v,
+        Err(e) => return internal(e.into()),
+    };
+    if !gates.is_empty() {
+        body["gates"] = json!(gates);
+    }
+    Json(body).into_response()
+}
+
+/// `POST /gate` (no token, like `/events`: hooks have none): a stop gate asks for a slot or
+/// says it still holds one. `{granted, position, running, since}`.
+async fn gate_check(State(app): State<AppState>, body: String) -> Response {
+    let check: Check = match parse_body(&body) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if !fits(&check.id) || !fits(&check.project) {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "`id` or `project` is empty or too long",
+        );
+    }
+    Json(app.gates.check(check)).into_response()
+}
+
+/// An id or project name of a sensible length, for the gate routes.
+fn fits(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 400
+}
+
+#[derive(Debug, Deserialize)]
+struct ReleaseBody {
+    id: String,
+}
+
+/// `POST /gate/release` `{id}`: the gate is done, or leaves the line. Idempotent.
+async fn gate_release(State(app): State<AppState>, body: String) -> Response {
+    let b: ReleaseBody = match parse_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    if !fits(&b.id) {
+        return error(StatusCode::BAD_REQUEST, "`id` is empty or too long");
+    }
+    app.gates.release(&b.id);
+    Json(json!({ "released": b.id })).into_response()
+}
+
 #[derive(Debug, Default, Deserialize)]
 pub struct StreamQuery {
     /// Start after this event id. `Last-Event-ID` (sent by a reconnecting browser) wins.
@@ -911,6 +997,9 @@ pub struct StreamQuery {
 /// [`STREAM_POLL`]. Starts after `Last-Event-ID`, else `?after=<id>`, else after the
 /// newest event (only new ones). When no event is sent for [`STREAM_PING`] it sends a
 /// `: ping` comment line. 404 for an unknown project.
+///
+/// When the project's stop gates change (T20) it also sends `event: gate`,
+/// `data: {"kind":"gate.queue"}` with no `id`, so `after=` is untouched: read the project again.
 pub async fn stream(
     State(store): State<SharedStore>,
     State(app): State<AppState>,
@@ -930,7 +1019,14 @@ pub async fn stream(
     };
     let after = last_event_id.or(q.after).unwrap_or(newest);
     let (tx, rx) = mpsc::channel(64);
-    tokio::spawn(pump(store, p, after, tx, app.server.subscribe()));
+    tokio::spawn(pump(
+        store,
+        app.gates.clone(),
+        p,
+        after,
+        tx,
+        app.server.subscribe(),
+    ));
     Sse::new(ReceiverStream::new(rx))
         // axum writes a comment as `: <text>`, so this is `: ping` on the wire.
         .keep_alive(KeepAlive::new().interval(STREAM_PING).text("ping"))
@@ -943,6 +1039,7 @@ type SseItem = Result<SseEvent, Infallible>;
 /// handed over (the stream ends, so the client reconnects to the new one).
 async fn pump(
     store: SharedStore,
+    gates: Arc<Queue>,
     project: String,
     mut after: i64,
     tx: mpsc::Sender<SseItem>,
@@ -950,6 +1047,8 @@ async fn pump(
 ) {
     let mut tick = tokio::time::interval(STREAM_POLL);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    // A project that has had a gate is told once on connect: its last read may be out of date.
+    let mut shown: Option<Vec<GateView>> = (!gates.has_seen(&project)).then(Vec::new);
     loop {
         tokio::select! {
             _ = tick.tick() => {}
@@ -957,6 +1056,16 @@ async fn pump(
         }
         if tx.is_closed() || handed.borrow().is_some() {
             return;
+        }
+        let now = gates.view(&project);
+        if shown.as_ref() != Some(&now) {
+            shown = Some(now);
+            let note = SseEvent::default()
+                .event("gate")
+                .data(r#"{"kind":"gate.queue"}"#);
+            if tx.send(Ok(note)).await.is_err() {
+                return;
+            }
         }
         // Drain: a full batch means there may be more right now.
         loop {

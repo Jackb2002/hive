@@ -173,6 +173,7 @@ export async function refreshSnapshot($: EngineInterface, project: string, first
     open_questions: s.open_questions,
     paused: s.paused ?? null,
     deliveries,
+    ...(s.gates ? { gates: s.gates } : {}),
   }
   await setLive($, { state, project, lastEvent })
   $.ui.status(liveStatusLine(state))

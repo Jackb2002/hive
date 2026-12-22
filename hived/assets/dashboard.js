@@ -413,6 +413,8 @@ function openStream() {
         if (!data.length) continue; // a `: ping`
         try { evs.push(JSON.parse(data.join("\n"))); } catch (_) { /* not JSON */ }
       }
+      // The stop gates' queue changed (T20): no event to log, just read the project again.
+      if (evs.some((e) => e.kind === "gate.queue")) scheduleRefresh();
       if (evs.length && mergeEvents(evs, true).length) {
         renderLog();
         whenIdle(renderDrawer);
@@ -1021,6 +1023,23 @@ function roleChip(role) {
   return role ? h("span", { class: "role-chip", title: "Role" }, ROLE_LABEL[role] || role) : null;
 }
 
+function ordinal(n) {
+  const tail = n % 100 > 10 && n % 100 < 14 ? "th" : ["th", "st", "nd", "rd"][n % 10] || "th";
+  return `${n}${tail}`;
+}
+
+/** A task's stop gate in the live queue (T20), a running one first; hived sends them in that order. */
+function gateOn(id) {
+  return (S.state?.gates || []).find((g) => g.task === id);
+}
+
+function gateBadge(g) {
+  if (g.state === "running") {
+    return h("span", { class: "badge starting", title: "Running the project's checks" }, h("i", { class: "pulse" }), "gate running");
+  }
+  return h("span", { class: "badge warn", title: "Waiting for another gate's checks to finish" }, `gate queued, ${ordinal(g.position)} in line`);
+}
+
 function cardMeta(t) {
   const bits = [];
   const ag = agentOn(t.id);
@@ -1049,13 +1068,15 @@ function cardMeta(t) {
       if (waiting.length) extra.push(h("span", null, `waits on ${waiting.join(", ")}`));
     }
   }
+  const gate = gateOn(t.id);
+  if (gate) extra.push(gateBadge(gate));
   if (t.stage === "verifying" || t.stage === "building") {
     const g = lastOf(t.id, "gate.run");
     if (g && g.data) {
       const d = g.data;
       if (t.stage === "verifying") extra.push(h("span", null, `gate ${d.attempt} of ${d.max}`));
       else if (d.result === "fail") extra.push(h("span", { class: "badge bad" }, `gate failed ${d.attempt}/${d.max}`));
-    } else if (t.stage === "verifying") extra.push(h("span", null, "gate running"));
+    } else if (t.stage === "verifying" && !gate) extra.push(h("span", null, "gate running"));
   }
   if (t.stage === "review") {
     const n = findings(t.id).length;

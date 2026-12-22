@@ -62,6 +62,16 @@ export type ProjectSummary = {
   needs_you: number
 }
 
+/** A stop gate running or queued (T20), from hived's `gates`; `task` when a claim is on its branch. */
+export type Gate = {
+  branch?: string
+  agent?: string
+  state: 'waiting' | 'running'
+  /** Place in the machine's line, from 1; 0 while running. */
+  position: number
+  task?: string
+}
+
 export type ProjectState = {
   name: string
   root: string
@@ -72,6 +82,8 @@ export type ProjectState = {
   paused?: { since: string; by: string } | null
   /** Actions waiting for a session to take them (T17); absent from an older hived. */
   deliveries?: Delivery[]
+  /** Present while a stop gate of this project runs or is queued (T20); running ones first. */
+  gates?: Gate[]
 }
 
 /** An action the person took that a session hasn't taken yet (hived's `Delivery`, T17). */
