@@ -63,10 +63,11 @@ hive_slot_say() {
 "; fi
 }
 
-# hive_slot_post <route> <json>: the answer, failing unless hived gives a 2xx one.
+# hive_slot_post <route> <json>: the answer; fails with curl's code unless hived gives a 2xx one.
+# The body goes through stdin: Git Bash garbles non-ASCII text in a Windows program's arguments.
 hive_slot_post() {
-  curl -q -s -f --noproxy '*' --connect-timeout 0.25 --max-time 3 \
-    -H 'Content-Type: application/json' --data-binary "$2" \
+  printf '%s' "$2" | curl -q -s -f --noproxy '*' --connect-timeout 0.25 --max-time 3 \
+    -H 'Content-Type: application/json' --data-binary @- \
     "http://127.0.0.1:$hive_slot_port$1" 2>/dev/null
 }
 
@@ -92,8 +93,9 @@ hive_slot_release() {
   hive_slot_id=""
 }
 
-# hive_slot_heartbeat <json>: check in every 2 s until released or this shell is gone (killed
-# gates run no trap). Its streams are cut from the hook's: an inherited pipe would hang it.
+# hive_slot_heartbeat <json>: check in every 2 s until released. When this shell is gone (killed
+# gates run no trap), or has run for the hooks' whole timeout (hung checks), it gives the slot
+# back itself. Its streams are cut from the hook's: an inherited pipe would hang it.
 hive_slot_heartbeat() {
   (
     nap=""
@@ -101,7 +103,10 @@ hive_slot_heartbeat() {
     while :; do
       sleep 2 & nap=$!
       wait "$nap"
-      kill -0 "$$" 2>/dev/null || exit 0
+      if ! kill -0 "$$" 2>/dev/null || [ "$SECONDS" -ge 3600 ]; then
+        hive_slot_post /gate/release "{\"id\":\"$hive_slot_id\"}"
+        exit 0
+      fi
       hive_slot_post /gate "$1"
     done
   ) </dev/null >/dev/null 2>&1 &
@@ -113,7 +118,7 @@ hive_slot_heartbeat() {
 # stopped answering, or HIVE_GATE_WAIT seconds (1800) in line all mean "run the checks anyway".
 # A gate run by another gate's checks (HIVE_GATE_SLOT) doesn't queue behind it.
 hive_slot_take() {
-  local port project body limit reply granted position since=null shown=0 answered="" fails=0 from=$SECONDS
+  local port project body limit reply granted position since=null shown=0 answered="" code from=$SECONDS heard=$SECONDS
   command -v curl >/dev/null && command -v jq >/dev/null || return 0
   if [ -n "${HIVE_PORT:-}" ]; then
     port="$HIVE_PORT"
@@ -141,12 +146,13 @@ hive_slot_take() {
   trap 'exit 130' INT
   trap 'exit 143' TERM
   while :; do
-    reply="$(hive_slot_post /gate "$body,\"state\":\"waiting\",\"since\":$since}" \
-      | jq -r 'select((.granted | type) == "boolean") | "\(.granted) \(.position) \(.since)"' 2>/dev/null \
+    reply="$(hive_slot_post /gate "$body,\"state\":\"waiting\",\"since\":$since}")"; code=$?
+    reply="$(printf '%s' "$reply" \
+      | jq -r 'select((.granted | type) == "boolean") | "\(.granted) \(.position) \(.since | numbers // null)"' 2>/dev/null \
       | tr -d '\r')"
-    if [[ "$reply" =~ ^(true|false)\ ([0-9]+)\ ([0-9]+)$ ]]; then
+    if [[ "$reply" =~ ^(true|false)\ ([0-9]+)\ ([0-9]+|null)$ ]]; then
       granted="${BASH_REMATCH[1]}"; position="${BASH_REMATCH[2]}"; since="${BASH_REMATCH[3]}"
-      answered=1; fails=0
+      answered=1; heard=$SECONDS
       if [ "$granted" = true ]; then
         [ -z "$hive_slot_waited" ] || hive_slot_waited="waited $((SECONDS - from))s in the gate queue"
         hive_slot_heartbeat "$body,\"state\":\"running\",\"since\":$since}"
@@ -158,10 +164,14 @@ hive_slot_take() {
         hive_slot_say "gate queued, $(hive_ordinal "$position") in line"
       fi
     else
-      # Never answered: there is no queue here. Else it may be handing over: try a few times.
-      [ -n "$answered" ] || { hive_slot_id=""; return 0; }
-      fails=$((fails + 1))
-      if [ "$fails" -ge 5 ]; then
+      # Refused, or no such route, from the start: there is no queue here. A timeout (curl's 28)
+      # is a busy hived, which may have put this gate in line: try for 10 s. Once in line, hived
+      # may be handing over, which can take 15 s: try for 30.
+      if [ -z "$answered" ] && [ "$code" -ne 28 ]; then hive_slot_id=""; return 0; fi
+      if [ -z "$answered" ] && [ $((SECONDS - heard)) -ge 10 ]; then
+        hive_slot_waited="ran without a slot: hived did not answer"
+        break
+      elif [ $((SECONDS - heard)) -ge 30 ]; then
         hive_slot_waited="ran without a slot: hived stopped answering while this gate was queued"
         break
       fi

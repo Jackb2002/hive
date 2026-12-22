@@ -23,14 +23,15 @@ hived keeps the queue in memory (`hived/src/gate_queue.rs`), first come, first s
 **While it waits** the gate prints `hive gate: gate queued, 2nd in line` to stderr (live in a terminal; as a hook, whose output is only read at the end, when it exits, after any errors). Claude Code shows the hooks' `statusMessage` meanwhile, and a gate that waited and passed says so in a `systemMessage`. The dashboard and panel show "gate queued, 2nd in line" or "gate running" on the card of the task claimed on the gate's branch (a gate on a branch with no claim is on no card). Pausing the project ends the wait; the checks don't run.
 
 **It never blocks for good, and never lets an agent stop unchecked because of the queue:**
-- No hived, a hived without the route, no `curl` or `jq`, or a scratch project with no `HIVE_PORT`: the checks run at once, without a slot.
+- No hived, a hived without the route, no `curl` or `jq`, or a scratch project with no `HIVE_PORT`: the checks run at once, without a slot. That includes a gate whose very first request falls in the seconds when no hived holds the port.
+- hived is there but too busy to answer the first request: the gate tries for about 10 s, then runs without a slot, and says so.
 - Still queued after 1800 s (`HIVE_GATE_WAIT`, seconds): the checks run without a slot, and the gate says so. The hooks' `timeout` is 3600 s (Claude Code's default, 600 s, would cancel the hook and let the agent stop unchecked), so about half an hour is left for the checks.
-- hived stops answering while the gate is queued: after 5 tries (10 s or more) it runs without a slot, and says so.
-- **After a crash:** a gate not heard from for 30 s is dropped, running or waiting, so a killed session's slot comes free. A killed gate's `on_stop` processes may still be running then.
-- **After a restart or hand-over** of hived, the queue starts empty: running gates are taken back on their next heartbeat, waiting ones rejoin in the same order, and nothing is granted for the first 5 s. So a gate started in the 5 s after hived starts waits out the rest of them.
+- hived stops answering while the gate is queued: it tries for 30 s (a hand-over can leave the port empty for 15), then runs without a slot, and says so.
+- **After a crash:** when a gate is killed, its heartbeat notices within seconds and gives the slot back. If the heartbeat is gone too, the slot comes free once the gate hasn't been heard from for 30 s, plus the 5 s below. A slot is never held past 3600 s. A killed gate's `on_stop` processes may still be running after its slot is freed.
+- **After a restart or hand-over** of hived, the queue starts empty: running gates are taken back on their next heartbeat, waiting ones rejoin in the same order, and nothing is granted for the first 5 s. So a gate started in the 5 s after hived starts waits out the rest of them. The same 5 s follow a running gate's lease running out, so one that only slept with the machine keeps its slot.
 - A gate run by another gate's checks doesn't queue (`HIVE_GATE_SLOT` is set for `on_stop`).
 
-`scripts/test-gate-queue.sh` runs real gates against a hived of its own (about two minutes).
+`scripts/test-gate-queue.sh` runs real gates against hiveds of its own, and `scripts/test-gate-queue-edges.sh` tries odd input, signals and broken servers (about a minute each).
 
 ## Pause
 One switch per project turns the checks off: the marker file `hive-paused` in the git common dir (the main checkout's `.git`, so every worktree sees it). Its content is one JSON line `{"since":"<UTC ISO>","by":"<dashboard|panel|skill>"}`; anything at that path (unreadable content, a directory, a symlink) means paused, to the gate and to hived alike, and resuming removes it. Pausing creates the marker exclusively, so two pauses at once write it once and never through a symlink; `GIT_DIR` in the environment is ignored. The gate reads it with no network call, so it works with or without hived.

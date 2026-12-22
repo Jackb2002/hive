@@ -954,7 +954,6 @@ async fn gate_check(State(app): State<AppState>, body: String) -> Response {
         Ok(c) => c,
         Err(r) => return r,
     };
-    let fits = |s: &str| !s.is_empty() && s.len() <= 400;
     if !fits(&check.id) || !fits(&check.project) {
         return error(
             StatusCode::BAD_REQUEST,
@@ -962,6 +961,11 @@ async fn gate_check(State(app): State<AppState>, body: String) -> Response {
         );
     }
     Json(app.gates.check(check)).into_response()
+}
+
+/// An id or project name of a sensible length, for the gate routes.
+fn fits(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 400
 }
 
 #[derive(Debug, Deserialize)]
@@ -975,6 +979,9 @@ async fn gate_release(State(app): State<AppState>, body: String) -> Response {
         Ok(b) => b,
         Err(r) => return r,
     };
+    if !fits(&b.id) {
+        return error(StatusCode::BAD_REQUEST, "`id` is empty or too long");
+    }
     app.gates.release(&b.id);
     Json(json!({ "released": b.id })).into_response()
 }

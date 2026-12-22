@@ -105,10 +105,14 @@ tries=$(( prev + 1 ))
 
 # One of the machine's slots first (after every skip, so only real runs queue).
 hive_slot_take "$session" "$agent_name" || paused
+# No traps while the checks run: bash would hold a signal back until they end, slot and all.
+# Killed here, the gate goes at once and its heartbeat gives the slot back.
+trap - EXIT INT TERM
 started=$(date +%s)
 passed=""
 out="$(cd "$PROJECT_DIR" && HIVE_GATE_SLOT="${hive_slot_port:-${HIVE_GATE_SLOT:-}}" bash -c "$cmd" 2>&1)" && passed=1
 hive_slot_release
+trap 'printf "%s" "$hive_slot_notes" >&2' EXIT
 if [ -n "$passed" ]; then
   rm -f "$counter"
   gate_event pass "$tries"

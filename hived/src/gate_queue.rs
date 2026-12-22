@@ -5,7 +5,9 @@
 //! An entry not heard from within the lease is dropped, so a dead session frees its slot.
 //! A hived that just started (a restart or a hand-over) lost the memory: a `running` check-in
 //! it doesn't know is taken back as running, a waiter rejoins with the time it first got, and
-//! nothing new is granted for the grace period, until running gates have checked in.
+//! nothing new is granted for the grace period, until running gates have checked in. The same
+//! pause follows a running gate's lease running out: after the machine slept, that gate may
+//! still be there, and its next check-in takes the slot back.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -87,8 +89,10 @@ struct Entry {
     heard: Instant,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Inner {
+    /// Nothing is granted until the grace period after this.
+    held_since: Instant,
     entries: Vec<Entry>,
     /// Ids that left: a heartbeat still on its way must not bring one back.
     released: HashMap<String, Instant>,
@@ -99,8 +103,11 @@ struct Inner {
 
 impl Inner {
     fn expire(&mut self, now: Instant, lease: Duration) {
-        self.entries
-            .retain(|e| now.saturating_duration_since(e.heard) < lease);
+        let gone = |e: &Entry| now.saturating_duration_since(e.heard) >= lease;
+        if self.entries.iter().any(|e| e.running && gone(e)) {
+            self.held_since = now;
+        }
+        self.entries.retain(|e| !gone(e));
         self.released
             .retain(|_, at| now.saturating_duration_since(*at) < lease);
     }
@@ -123,7 +130,6 @@ impl Inner {
 pub struct Queue {
     lease: Duration,
     grace: Duration,
-    started: Instant,
     inner: Mutex<Inner>,
 }
 
@@ -132,8 +138,13 @@ impl Queue {
         Queue {
             lease,
             grace,
-            started: Instant::now(),
-            inner: Mutex::default(),
+            inner: Mutex::new(Inner {
+                held_since: Instant::now(),
+                entries: Vec::new(),
+                released: HashMap::new(),
+                seen: HashSet::new(),
+                seq: 0,
+            }),
         }
     }
 
@@ -198,7 +209,7 @@ impl Queue {
         let mut granted = running;
         if !granted
             && q.position(key) == 1
-            && now.saturating_duration_since(self.started) >= self.grace
+            && now.saturating_duration_since(q.held_since) >= self.grace
             && q.running() < max
         {
             q.entries[i].running = true;

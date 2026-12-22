@@ -65,10 +65,6 @@ async function settle(w: ReturnType<typeof world>) {
   for (let i = 0; i < 5; i++) await w.clock.settle()
 }
 
-async function settle(w: ReturnType<typeof world>) {
-  for (let i = 0; i < 5; i++) await w.clock.settle()
-}
-
 test('each card says whether its gate is running or queued, and stops saying so', async ($, on) => {
   let gates: unknown[] | undefined = [
     { branch: 'wt/T1', state: 'running', position: 0, task: 'T1' },
