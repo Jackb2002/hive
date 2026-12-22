@@ -25,6 +25,9 @@
 # For bash 3.2 and later (macOS, Linux, Git Bash).
 set -u
 export LC_ALL=C
+# Membership is tested with `case` on newline-delimited lists, not a grep per item: starting a
+# process is slow on Windows.
+nl=$'\n'
 
 die() {
   echo "renumber-migrations: $*" >&2
@@ -146,24 +149,30 @@ while IFS= read -r folder; do
   highest=$(tail -n 1 "$tmp/used")
   # A number the branch deletes from here is a renamed base migration, not a new one.
   numbers_in "$folder" <"$tmp/deleted" >"$tmp/gone"
+  used=$nl$(<"$tmp/used")$nl
+  gone=$nl$(<"$tmp/gone")$nl
 
   : >"$tmp/new"
   while IFS= read -r path; do
     migration "$path" && [ "$mdir" = "$folder" ] || continue
     n=$((10#$mnum))
-    if grep -qx "$n" "$tmp/gone"; then
-      echo "check: $path: the branch also removes a migration numbered $mnum: not renumbered"
-      continue
-    fi
+    case $gone in
+      *"$nl$n$nl"*)
+        echo "check: $path: the branch also removes a migration numbered $mnum: not renumbered"
+        continue
+        ;;
+    esac
     printf '%s\t%s\n' "$n" "$path" >>"$tmp/new"
   done <"$tmp/added"
 
   clash=0
   while IFS='	' read -r n path; do
-    if grep -qx "$n" "$tmp/used"; then
-      clash=1
-      [ "$check" = 1 ] && echo "taken $path"
-    fi
+    case $used in
+      *"$nl$n$nl"*)
+        clash=1
+        [ "$check" = 1 ] && echo "taken $path"
+        ;;
+    esac
   done <"$tmp/new"
   [ "$clash" = 1 ] || continue
   taken=1
@@ -178,7 +187,8 @@ while IFS= read -r folder; do
       next=$((next + 1))
       last=$n
     fi
-    renamed=$folder/$(printf '%0*d' "${#mnum}" "$next")_${mfile#*_}
+    printf -v number '%0*d' "${#mnum}" "$next"
+    renamed=$folder/${number}_${mfile#*_}
     [ "$renamed" = "$path" ] || printf '%s\t%s\t%s\n' "$path" "$renamed" "$mnum" >>"$tmp/plan"
   done <"$tmp/ordered"
 done <"$tmp/dirs.sorted"
@@ -195,16 +205,24 @@ fi
 # Every name it will use must be free, untracked files included, before anything moves. A name
 # another renamed file has now is free by the second pass.
 cut -f1 "$tmp/plan" >"$tmp/olds"
+olds=$nl$(<"$tmp/olds")$nl
 i=0
+reused=0
 while IFS='	' read -r old new num; do
   i=$((i + 1))
+  case $olds in
+    *"$nl$new$nl"*) reused=1 ;;
+  esac
   for path in "$old.renumber-$i" "$new"; do
-    grep -qxF -- "$path" "$tmp/olds" && continue
+    case $olds in
+      *"$nl$path$nl"*) continue ;;
+    esac
     [ ! -e "$path" ] && [ ! -L "$path" ] || die "$path already exists: nothing renamed"
   done
 done <"$tmp/plan"
 
-# Two passes, so a new name may be another file's old one.
+# Two passes, so a new name may be another file's old one. A large branch where none is goes
+# straight to the new names: half as many `git mv`.
 : >"$tmp/moved"
 : >"$tmp/saved"
 unfinished=1
@@ -212,16 +230,22 @@ move() {
   git mv -- "$1" "$2" || die "can't rename $1 to $2"
   printf '%s\t%s\n' "$1" "$2" >>"$tmp/moved"
 }
-i=0
-while IFS='	' read -r old new num; do
-  i=$((i + 1))
-  move "$old" "$old.renumber-$i"
-done <"$tmp/plan"
-i=0
-while IFS='	' read -r old new num; do
-  i=$((i + 1))
-  move "$old.renumber-$i" "$new"
-done <"$tmp/plan"
+if [ "$reused" = 0 ] && [ "$i" -gt 20 ]; then
+  while IFS='	' read -r old new num; do
+    move "$old" "$new"
+  done <"$tmp/plan"
+else
+  i=0
+  while IFS='	' read -r old new num; do
+    i=$((i + 1))
+    move "$old" "$old.renumber-$i"
+  done <"$tmp/plan"
+  i=0
+  while IFS='	' read -r old new num; do
+    i=$((i + 1))
+    move "$old.renumber-$i" "$new"
+  done <"$tmp/plan"
+fi
 
 # References by name (`0009_add_x.sql`, or the stem `0009_add_x`) in the files the branch
 # changed. <base>'s migrations are left alone.
@@ -293,13 +317,39 @@ cut -f2 "$tmp/plan" >>"$tmp/touched"
 sort -u "$tmp/touched" >"$tmp/files" || die "can't list the changed files"
 : >"$tmp/updated"
 : >"$tmp/checks"
-n=0
+
+# The changed files that mention an old name, in order: regular files, not <base>'s own
+# migrations. One awk and a few greps over them all, not a process or two per file. The `./`
+# keeps a name from being read as an option or as stdin.
+awk 'NR == FNR { tree[$0] = 1; next } $0 in tree' "$tmp/tree" "$tmp/files" >"$tmp/shared" \
+  || die "can't compare with $base"
+shared=$nl$(<"$tmp/shared")$nl
+: >"$tmp/holding"
+look=()
+length=0
+search() {
+  [ ${#look[@]} -gt 0 ] || return 0
+  grep -lIF -f "$tmp/stems" -- "${look[@]}" >>"$tmp/holding"
+  look=()
+  length=0
+}
 while IFS= read -r file; do
   [ -f "$file" ] && [ ! -L "$file" ] || continue
-  if migration "$file" && grep -qxF -- "$file" "$tmp/tree"; then
-    continue
+  if migration "$file"; then
+    case $shared in
+      *"$nl$file$nl"*) continue ;;
+    esac
   fi
-  grep -qIF -f "$tmp/stems" -- "$file" || continue
+  look[${#look[@]}]=./$file
+  length=$((length + ${#file} + 3))
+  # Short of every system's limit on a command line.
+  [ "$length" -lt 6000 ] || search
+done <"$tmp/files"
+search
+
+n=0
+while IFS= read -r file; do
+  file=${file#./}
   while IFS= read -r from; do
     pattern=$(printf '%s' "$from" | sed 's/[][\.*^$(){}?+|]/\\&/g')
     grep -nE -- "(^|[^A-Za-z0-9_-])$pattern([^A-Za-z0-9_-]|\$)" "$file" |
@@ -319,7 +369,7 @@ while IFS= read -r file; do
   cat "$tmp/content" >"$file" || die "can't write $file"
   git add -- "$file" || die "can't stage $file"
   printf 'updated %s\n' "$file" >>"$tmp/updated"
-done <"$tmp/files"
+done <"$tmp/holding"
 unfinished=0
 
 while IFS='	' read -r old new num; do

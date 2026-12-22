@@ -750,6 +750,50 @@ fn a_large_branch_is_renumbered_in_order() {
     assert_eq!(r.read("db dir/migrations/0202_m201.sql"), "201;\n");
 }
 
+// ---- large branches: over 20 files are renamed in one pass when no new name is an old one ----
+
+#[test]
+fn a_large_branch_whose_new_names_are_old_ones_is_renumbered() {
+    let paths: Vec<String> = (2..=23)
+        .map(|n| format!("db dir/migrations/{n:04}_x.sql"))
+        .collect();
+    let texts: Vec<String> = (2..=23).map(|n| format!("{n};\n")).collect();
+    let adds: Vec<(&str, &str)> = paths
+        .iter()
+        .zip(&texts)
+        .map(|(p, t)| (p.as_str(), t.as_str()))
+        .collect();
+    let r = collided("large-reused", &adds);
+    r.git(&["rebase", "-q", "main"]);
+    r.ok(&[]);
+    assert_eq!(r.files(M).len(), 24);
+    assert_eq!(r.read("db dir/migrations/0003_x.sql"), texts[0]);
+    assert_eq!(r.read("db dir/migrations/0024_x.sql"), texts[21]);
+}
+
+#[test]
+fn a_failure_partway_through_a_large_branch_undoes_the_renames() {
+    let paths: Vec<String> = (2..=23)
+        .map(|n| format!("db dir/migrations/{n:04}_m{n}.sql"))
+        .collect();
+    let adds: Vec<(&str, &str)> = paths.iter().map(|p| (p.as_str(), "m;\n")).collect();
+    let r = collided("large-partway", &adds);
+    r.git(&["rebase", "-q", "main"]);
+    r.write(
+        "fail.sh",
+        "git() { case \"$1 ${3-}\" in mv*/0012_m12.sql) return 1 ;; esac; command git \"$@\"; }\n",
+    );
+    let env = r.root.join("fail.sh").to_string_lossy().replace('\\', "/");
+    let out = r.run_with(&[], &[("BASH_ENV", &env)]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(err.contains("undid its changes"), "{err}");
+    assert_eq!(
+        r.git(&["status", "--porcelain", "--untracked-files=no"]),
+        ""
+    );
+}
+
 // ---- after review -------------------------------------------------------------------------
 
 #[test]
