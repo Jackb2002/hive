@@ -2,7 +2,7 @@
 
 [← plan](../../PLAN.md)
 
-A live control room for each project, served by [hived](hived.md). Open it in the desktop app's browser pane or a normal browser. Inside the app, the [panel mod](panel-mod.md) covers everything you act on; the dashboard keeps settings, the projects overview and the full event log.
+A live control room for each project, served by [hived](hived.md). Open it in the desktop app's browser pane or a normal browser. Inside the app, the [panel mod](panel-mod.md) covers ticking, answering, approving merges, sending back, releasing and pausing; plan approval, board editing, drag, settings, the projects overview and the event log are only here.
 
 ```
  kiln ▾                                           3 agents active · 2 need you
@@ -24,7 +24,7 @@ A live control room for each project, served by [hived](hived.md). Open it in th
 | **Needs you** | Pinned at the top; see below |
 | **Agents** | Each agent with level, model, current task, and how long it's been working |
 | **Task detail** | A drawer with the task's facts, actions, done-when checklist, gate runs, review findings and timeline |
-| **Event log** | Live list of events, filterable by task, agent or kind |
+| **Event log** | Recent and live events, filterable by task, agent or kind |
 | **Settings** | The project's `hive.toml` values and presets (`#/p/<project>/settings`) |
 
 A **Pause** button turns the project's checks off or on. The footer shows the build of the hived that serves the page.
@@ -82,7 +82,7 @@ Per source:
 \* Done always shows as Refuses, never as Lit, even though hived would take `review → done` when the project asks for no merges: approving stays the "Approve" button. A drop on Done never sends anything.
 
 ### The question
-One inline strip under the card, in the target column, reusing the action form used by "Send back" (`actForm`: same busy key pattern `drag:T3`, same `act-msg` line, same Enter to send and Escape to cancel). Text is the question; one decision; nothing is sent until Yes.
+One inline strip under the card, in the target column, reusing the action form used by "Send back" (`formAction`: same busy key pattern `drag:T3`, same `act-msg` line, same Enter to send and Escape to cancel). Text is the question; one decision; nothing is sent until Yes.
 | From → to | Question | Reason box | Buttons | Sends |
 |---|---|---|---|---|
 | any back to `building` (verifying, review, needs-you) | "Send T3 back to building? What needs fixing?" | yes, required (Yes stays off while empty) | **Send back** / Cancel | `POST …/tasks/T3/move {to:"building", reason}` |
@@ -93,9 +93,9 @@ One inline strip under the card, in the target column, reusing the action form u
 | any → blocked | "Block T3? What is it waiting on?" | required | **Block** / Cancel | move `{to:"blocked", reason}` |
 | planned → building | "Start T3 now?" (see next) | no | **Start** / Cancel | move `{to:"building"}` |
 
-- **Yes:** button says "Sending…" (busy); on success a `✓` line ("T3 moved to Review") and the card slides to its new column with the next refresh. **Cancel / Escape / click away:** the strip closes and the card is exactly where it was; nothing is sent.
-- **hived says no** (409/400, or `can't move…`): its own text shows in red (`act-msg bad`, `role="alert"`) on the card, the strip stays open so the person can edit the reason or cancel. The card never moves on its own. A message stays until the next action on that card, the card changes, or 12 s after the pointer leaves it (no timer while it holds focus).
-- **Done refusal:** the drop shows "Merges go through the organiser. Approve the merge on the card." as a red message on the card, with no strip, and no shortcut: the Approve button is on the same card.
+- **Yes:** button says "Sending…" (busy); on success a `✓` line ("T3 moved to Review") and the card slides to its new column with the next refresh. **Cancel / Escape:** the strip closes and the card is exactly where it was; nothing is sent.
+- **hived says no** (409/400, or `can't move…`): its own text shows in red (`act-msg bad`, `role="alert"`) on the card, the strip stays open so the person can edit the reason or cancel. The card never moves on its own. The error stays until the next action on that card.
+- **Done refusal:** the drop shows "Merges go through the organiser." as a red message on the card for 12 s, with no strip. A card waiting for its merge approval adds "Approve the merge on the card.", where the Approve button is.
 
 ### Planned → Building is "start", not a move
 A claim needs a branch and a session, so the dashboard can't move the task itself.
@@ -145,14 +145,14 @@ Announcements in one visually hidden `aria-live="polite"` region: "Picked up T3.
 
 ### Busy, redraws and reconnects
 - A held card and an open question count as busy (T18): `S.ui.busy["drag"]` is set from pick-up until the drop closes or is cancelled, and `S.ui.open["drag:T3"]` for the strip, so `whenIdle` redraws wait and the board does not re-render under the pointer. Snapshots are still absorbed into state; they paint after the drag ends.
-- If the stream drops mid-drag (T10 `reconnecting…`, `isStale()`): the drag is cancelled, the card returns, and the banner says "Lost the connection; nothing was sent." An open question stays but **Yes** is disabled (as the Pause button is) until live, with the line "reconnecting…". If the card's stage changed meanwhile (another window moved it) the strip closes with "T3 moved to X while you were deciding; ask again."
+- If the stream drops mid-drag (T10 `reconnecting…`, `isStale()`): the drag is cancelled, the card returns, and the banner says "Lost the connection; nothing was sent." An open question closes too, with "Lost the connection; nothing was sent. Drop it again." on the card. If the card's stage changed meanwhile (another window moved it) the strip closes with "T3 moved to X while you were deciding; ask again."
 - While sending, a reconnect doesn't cancel the request; the result line shows when it lands.
 
 ### Errors and edges
 | Case | Shows |
 |---|---|
 | no token on the page | the same text the other actions show; drag still lights columns, and the drop shows the error line |
-| hived unreachable / 5xx | "Couldn't reach hived: <text>. Nothing moved." in red; strip stays open, Yes works again |
+| hived unreachable / 5xx | "Can't reach hived: <text>", or hived's own text for a 5xx, in red; the strip stays open and Yes works again |
 | long title | one line in ghost and question ("Send T3 back to building?" never includes the title) |
 | long reason | the box grows to 4 lines then scrolls; sent as typed |
 | empty column | "Drop here" placeholder while dragging |
@@ -182,7 +182,7 @@ An action on the dashboard or in the panel is the person's word, given once. hiv
 
 ### Route chosen: hived keeps the ledger, the panel mod in each session pushes
 - **hived** works out, for each action, which session it's for and keeps it **pending** until that session takes it. Taking it is one `POST`; a second take is refused (`409`), so an action is delivered once even when two sessions both qualify (two organiser windows). `GET /api/projects/{p}/deliveries` lists what's pending, with the words to deliver, so the dashboard and panel can show it on the card (they read it with each snapshot refresh).
-- **The panel mod** ([panel-mod.md](panel-mod.md)) already runs inside every session in the desktop app and already follows the project's live stream. On each refresh it takes the pending actions meant for its own session (by session id, or "the organiser" when it's the organiser session) and submits each as a prompt into that session with `$.prompt.submit`: the engine queues it and starts a turn as soon as the session is idle. The model reads "The person approved T4's merge on the dashboard: merge it now with `/hive:merge T4`" and acts; nobody types anything there.
+- **The panel mod** ([panel-mod.md](panel-mod.md)) already runs inside every session in the desktop app and already follows the project's live stream. On each refresh it takes the pending actions meant for its own session (by session id, or "the organiser" when it's the organiser session) and submits each as a prompt into that session with `$.prompt.submit`: the engine queues it and starts a turn as soon as the session is idle. The model reads "The person approved T4's merge on the dashboard: merge it now with /hive:organise merge T4" and acts; nobody types anything there.
 
 Why this one:
 - **Push, not poll at the next stop.** A Stop or UserPromptSubmit hook only runs when the session is already doing something; an organiser idle at its prompt (the T7 case) never stops again, so a hook would wait for the person to type — exactly what we're removing. The mod is the only thing inside an idle session that can start a turn.

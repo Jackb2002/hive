@@ -11,7 +11,7 @@ The level sets the model and what an agent is trusted to do.
 |---|---|---|
 | **Lead** | `opus` | Plan, change contracts, approve plans for you to sign off, review |
 | **Senior** | `sonnet` | Build tasks inside their `files` limits |
-| **Junior** | `haiku` | Tests, docs and formatting only |
+| **Junior** | `haiku` | Tests, measurements, docs and formatting only |
 
 ## Roles
 | Agent | Level | Job | Tools | Never |
@@ -36,4 +36,4 @@ Source: `agents/<name>.md`; the level is set by the `model:` line. Keep each pro
 developer = "lead"
 ```
 The older `[agents] <agent>` key (for example `implementer = "lead"`) still works, but `[roles]` is preferred.
-The dashboard shows each agent with its level, and every event carries `agent` and `level`.
+The dashboard shows each agent with its level, and events from hive's agents carry `agent` and `level`.

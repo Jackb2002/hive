@@ -61,7 +61,7 @@ It loads in the next session opened on that folder (or after `/reload-plugins`);
 ## Per project
 Add `.hive/events.jsonl` to the project's `.gitignore`: it's a local log ([events](events.md)). A project that had a `.hive/board.md` before T24 gets it imported into hived once, then renamed `.hive/board.md.imported`; ignore both (`/.hive/board.md` and `/.hive/board.md.imported*`) and don't commit either.
 
-## hived (v1)
+## hived
 hive needs hived: the board lives only in its database, and every skill reads and changes it through the plugin's MCP server ([skills](components/skills.md#hive-needs-hived)). If a skill says `hive needs hived: the hive MCP server isn't connected`, install or rebuild hived as here and start a new session.
 
 The plugin starts `$HIVED` if set, else `hived` on PATH (`cargo install` puts it in `~/.cargo/bin`), else `hived/target/release/hived` in the clone. Details: [hived](components/hived.md#starting-it).
