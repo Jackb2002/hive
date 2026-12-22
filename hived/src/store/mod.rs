@@ -816,15 +816,17 @@ pub(crate) fn open_start_requests(
         .collect()
 }
 
-/// Tasks with a `merge.approved` newer than their latest `task.stage`: approved since they
-/// last moved. `TaskView.approved` also needs the task to still be in `needs-you`.
+/// Tasks with a `merge.approved` from you newer than their latest `task.stage`: approved since
+/// they last moved. One that came in over `POST /events` or an events file doesn't count. `TaskView.approved` also needs the task to still be in `needs-you`.
 pub(crate) fn approved_tasks(
     conn: &Connection,
     project: &str,
 ) -> rusqlite::Result<HashSet<String>> {
     let mut stmt = conn.prepare(
         "SELECT task FROM events WHERE project = ?1 AND task IS NOT NULL
-           AND kind IN ('task.stage', 'merge.approved')
+           AND (kind = 'task.stage'
+                OR (kind = 'merge.approved' AND agent = 'you'
+                    AND json_extract(data, '$.unverified') IS NULL))
          GROUP BY task
          HAVING MAX(CASE WHEN kind = 'merge.approved' THEN id END)
               > COALESCE(MAX(CASE WHEN kind = 'task.stage' THEN id END), 0)",

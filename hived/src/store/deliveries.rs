@@ -35,12 +35,17 @@ pub fn mark_unverified(e: &mut Event) {
     // hived writes its own start.requested straight to the table: one that comes in over
     // POST /events or an events file is never the person's, whoever it names.
     // Decisions and their send-backs are the same: only `decide` and the dashboard write them.
+    // An approval, a tick and what a merge waits for are marked too: conveyor mode merges on
+    // them with nobody asked.
     if matches!(
         e.kind,
         EventKind::ActionDelivered
             | EventKind::StartRequested
             | EventKind::OrganiserDecided
             | EventKind::DecisionReturned
+            | EventKind::MergeApproved
+            | EventKind::TaskTick
+            | EventKind::NeedsYou
     ) || e.agent.as_deref() == Some(YOU)
     {
         if !e.data.is_object() {

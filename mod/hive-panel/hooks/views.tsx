@@ -444,6 +444,7 @@ function eventLine(e: HiveEvent): string {
   else if (e.kind === 'task.tick') what = `ticked item ${d.item ?? ''}`
   else if (e.kind === 'gate.run') what = `gate ${d.passed === false || d.ok === false ? 'failed' : 'ran'}`
   else if (e.kind === 'merge.approved') what = `merge approved${d.note ? `: ${d.note}` : ''}`
+  else if ((e.kind === 'organiser.decided' || e.kind === 'decision.returned') && d.unverified) what = `${e.kind} (posted, not hived's own)`
   else if (e.kind === 'organiser.decided') {
     const did = d.action === 'pass' ? 'passed it to you' : `decided (${d.action ?? '?'})`
     what = `organiser ${did}${d.reason ? `: ${d.reason}` : ''}`

@@ -119,20 +119,20 @@ What it is for: [conveyor mode](components/organiser.md#conveyor-mode).
 - A session may add a task with either level, except that a child may not add a `low` one. With `edit_task` it may only raise a level to `high`, and not on the task it has claimed (`BadTask`).
 - Changing a task's other fields leaves its level as it is.
 
-**`decide`** is the organiser making a call for you: hived does it and records it in one transaction. It is refused (`NotDecided`, with the reason) unless the main checkout's `hive.toml` has `[organiser] conveyor = "on"`, when `reason` isn't one line, and for a child: a session whose folder is in a linked worktree, or that holds an open claim in the project. hived can't prove who else is calling: any other session in the main checkout passes.
+**`decide`** is the organiser making a call for you: hived does it and records it in one transaction. It is refused (`NotDecided`, with the reason) unless the main checkout's `hive.toml` has `[organiser] conveyor = "on"`, when `reason` isn't one line, on an item you hold (a `pass` or a send-back since the task came to wait, or ever for a question), and for a child: a session whose folder is in a linked worktree, or that holds an open claim in the project. hived can't prove who else is calling: any other session in the main checkout passes.
 
 | `action` | Takes | Does |
 |---|---|---|
-| `start` | A `planned`, ready, low-risk `task`; not while paused | Records only |
-| `merge` | A low-risk `task` in `needs-you` for `merge`, with no unticked manual item and no open question, when `[workflow] needs_you` is `failures` or `manual-checks`; not while paused | Records only |
-| `answer` | An open `question` (its task, if any, low risk) and `text` | Answers it, as `organiser` |
+| `start` | A `planned`, ready, low-risk `task`, not already started with no claim, release or move since; not while paused | Records only |
+| `merge` | A low-risk `task` in `needs-you` for `merge`, with no open question and every manual item ticked by you, by `decide` or by a session that never claimed the task, when `[workflow] needs_you` is `failures` or `manual-checks`; not while paused | Records only |
+| `answer` | An open `question` and `text`. Its task is low risk; on no task, the session that asked has claimed no task that isn't | Answers it, as `organiser` |
 | `tick` | A low-risk `task` and `item`, an unticked manual item | Ticks it, `by: "organiser"` |
 | `settle` | `text`, and a low-risk `task` if it is about one | Records only |
 | `pass` | A `task` in `needs-you` or an open `question`, whatever the risk | Records that it is yours now |
 
 **Sending one back** (`POST …/decisions/{event}/return`) writes `decision.returned` from you, makes the task high risk, reopens the question of an `answer`, and unticks the item of a `tick` unless the task is done. It is an [action](components/dashboard.md#actions-reach-the-session-theyre-for) for the organiser, delivered even when the task is done. A `pass` can't be sent back.
 
-Only `decide` and that route write trusted events of these two kinds. One that comes in over `POST /events` or an events file is marked `unverified`, and is never listed, returned or delivered.
+Only `decide` and that route write trusted events of these two kinds. One that comes in over `POST /events` or an events file is marked `unverified`, and is never listed, returned or delivered. `merge.approved`, `task.tick` and `needs-you` are marked the same way: a posted approval approves nothing, and `decide("merge")` ignores a posted tick or reason (a posted `needs-you` still changes the reason shown).
 
 ## HTTP
 Binds 127.0.0.1 only, port 7473; `HIVE_PORT` overrides it, matching the hooks. Errors are `{"error": "<message>"}`.
@@ -147,7 +147,7 @@ Binds 127.0.0.1 only, port 7473; `HIVE_PORT` overrides it, matching the hooks. E
 | `GET /api/projects` | `[ProjectSummary {name, root, agents_active, counts, needs_you}]` |
 | `GET /api/build` | `Build {version, commit, built, schema, started, pid}`: the serving hived (T19). `built` is Unix seconds, `started` a timestamp; the dashboard footer shows it |
 | `POST /api/handover` | Body: the asking hived's `Build`. If it is newer (higher `schema`, then later `built`), `200 {"handed_over": true, "from": Build}` and this web server stops (streams end; an `--mcp` keeps its MCP session, a plain `hived` exits); else `409` and nothing changes. Token. [Starting it](components/hived.md#starting-it) |
-| `GET /api/projects/{p}` | `ProjectState {name, root, tasks, rules, agents, needs_you, open_questions, events}` (`rules` is `BoardRules`) or `404`. `events` = latest 100, oldest first. Also `gates: [{branch?, agent?, state, position, task?}]` while a stop gate of this project runs or waits (left out otherwise; [the gate queue](#the-gate-queue)), and `overlaps` and `risk` on tasks that have them. `conveyor: {on, decisions, with_organiser}` while conveyor is on or there are decisions: the newest 30 decisions (`pass` left out), and the ids of the needs-you items the organiser hasn't settled or passed on (an item counts by its question's id, else its task's) |
+| `GET /api/projects/{p}` | `ProjectState {name, root, tasks, rules, agents, needs_you, open_questions, events}` (`rules` is `BoardRules`) or `404`. `events` = latest 100, oldest first. Also `gates: [{branch?, agent?, state, position, task?}]` while a stop gate of this project runs or waits (left out otherwise; [the gate queue](#the-gate-queue)), and `overlaps` and `risk` on tasks that have them. `conveyor: {on, decisions, with_organiser}` while conveyor is on or there are decisions: the newest 30 decisions (`pass` left out), and the ids of the needs-you items the organiser has first, until the task moves, it passes them on or you send one back (an item counts by its question's id, else its task's). `needs_you` on `GET /api/projects` leaves those out |
 | `GET /api/projects/{p}/rules` | `BoardRules {intro, rules}` |
 | `PUT /api/projects/{p}/rules` | Body `{rules, intro?}`: `set_rules` as you. Token |
 | `POST /api/projects/{p}/tasks` | Body as `add_task`: the new `TaskView`. Token |

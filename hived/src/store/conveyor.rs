@@ -25,7 +25,11 @@ fn refused<T>(why: impl Into<String>) -> ToolResult<T> {
     Err(ToolError::NotDecided(why.into()))
 }
 
-fn required<'a>(value: &'a Option<String>, what: &str, action: DecideAction) -> ToolResult<&'a str> {
+fn required<'a>(
+    value: &'a Option<String>,
+    what: &str,
+    action: DecideAction,
+) -> ToolResult<&'a str> {
     match value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
         Some(v) => Ok(v),
         None => refused(format!("`{}` needs `{what}`", action.as_str())),
@@ -45,6 +49,94 @@ fn low(rows: &[TaskRow], id: &str) -> ToolResult<()> {
             "{id} has no risk level, so it counts as high risk: the person decides"
         )),
     }
+}
+
+/// Whether a question on no task came from a session that has claimed a task the organiser
+/// may not decide on: its child's question, whatever it names.
+fn asked_from_a_task_of_yours(
+    conn: &Connection,
+    project: &str,
+    question: &str,
+) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM events e
+           JOIN assignments a ON a.project = e.project AND a.session = e.session
+           JOIN tasks t ON t.project = a.project AND t.id = a.task
+           WHERE e.project = ?1 AND e.kind = 'question.open'
+             AND json_extract(e.data, '$.id') = ?2 AND t.risk IS NOT 'low')",
+        [project, question],
+        |r| r.get(0),
+    )
+}
+
+/// Whether the last tick of manual item `text` is one a merge may rest on: the person's, the
+/// organiser's, or one from a session that never claimed the task (a yes given in chat).
+/// The task's own worker ticking it is not.
+fn ticked_by_another(
+    conn: &Connection,
+    project: &str,
+    task: &str,
+    text: &str,
+) -> rusqlite::Result<bool> {
+    let last = conn
+        .query_row(
+            "SELECT e.agent IN ('you', 'organiser')
+                    OR (e.session IS NOT NULL AND NOT EXISTS (
+                          SELECT 1 FROM assignments a
+                          WHERE a.project = e.project AND a.task = e.task AND a.session = e.session))
+             FROM events e
+             WHERE e.project = ?1 AND e.task = ?2 AND e.kind = 'task.tick'
+               AND json_extract(e.data, '$.text') = ?3
+               AND json_extract(e.data, '$.unverified') IS NULL
+             ORDER BY e.id DESC LIMIT 1",
+            [project, task, text],
+            |r| r.get::<_, Option<bool>>(0),
+        )
+        .optional()?;
+    Ok(last.flatten().unwrap_or(false))
+}
+
+/// Whether hived itself recorded that `task` came to `needs-you` to be merged. A `needs-you`
+/// event posted by a hook can change the reason shown, but not this.
+fn came_to_be_merged(
+    conn: &Connection,
+    project: &str,
+    task: &str,
+    since: &str,
+) -> rusqlite::Result<bool> {
+    let last: Option<Option<String>> = conn
+        .query_row(
+            "SELECT json_extract(data, '$.reason') FROM events
+             WHERE project = ?1 AND task = ?2 AND kind = 'needs-you' AND ts >= ?3
+               AND json_extract(data, '$.unverified') IS NULL
+             ORDER BY id DESC LIMIT 1",
+            [project, task, since],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(last.flatten().as_deref() == Some("merge"))
+}
+
+/// The start already recorded for `task` that nothing has answered: no claim, release or
+/// stage change since, and not sent back.
+fn open_start(conn: &Connection, project: &str, task: &str) -> rusqlite::Result<Option<i64>> {
+    let started: Vec<i64> = conn
+        .prepare(
+            "SELECT id FROM events
+             WHERE project = ?1 AND task = ?2 AND kind = 'organiser.decided'
+               AND json_extract(data, '$.action') = 'start'
+               AND json_extract(data, '$.unverified') IS NULL
+               AND id > COALESCE((SELECT MAX(id) FROM events
+                     WHERE project = ?1 AND task = ?2
+                       AND kind IN ('task.stage', 'task.claim', 'task.release')), 0)",
+        )?
+        .query_map([project, task], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    if started.is_empty() {
+        return Ok(None);
+    }
+    let returned = returned_events(conn, project)?;
+    Ok(started.into_iter().find(|id| !returned.contains(id)))
 }
 
 fn open_question(tx: &Connection, project: &str, id: &str) -> ToolResult<Question> {
@@ -102,7 +194,10 @@ impl SqliteStore {
             );
         }
         let reason = input.reason.trim();
-        if reason.is_empty() || reason.contains(['\n', '\r']) {
+        let breaks = [
+            '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
+        ];
+        if reason.is_empty() || reason.contains(breaks) {
             return refused("`reason` must be one line saying why");
         }
         if self.worktree {
@@ -124,6 +219,27 @@ impl SqliteStore {
             }
         };
         let rows = load_tasks(tx, project).map_err(storage)?;
+        let marks = handed_over(tx, project).map_err(storage)?;
+        // A task passed on, or with a decision sent back, is the person's while it stays in
+        // this needs-you; a question passed on or sent back stays theirs.
+        let still_yours = |id: &str| {
+            let passed = rows.iter().find(|r| r.task.id == id).is_some_and(|r| {
+                r.task.stage == Stage::NeedsYou
+                    && marks.iter().any(|m| m.on_task(id, &r.stage_since))
+            });
+            if passed {
+                refused(format!("{id} was passed on to the person: they decide"))
+            } else {
+                Ok(())
+            }
+        };
+        let named = |id: &Option<String>| {
+            id.as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(String::from)
+        };
+        let (on_task, on_question) = (named(&input.task), named(&input.question));
         let given = input
             .text
             .as_deref()
@@ -153,12 +269,19 @@ impl SqliteStore {
                 }
                 low(&rows, id)?;
                 not_paused()?;
+                if let Some(event) = open_start(tx, project, id).map_err(storage)? {
+                    return refused(format!(
+                        "{id} was already started (decision {event}) and no child has claimed it \
+                         yet: if that child is gone, ask the person"
+                    ));
+                }
                 task = Some(id.to_string());
             }
             Merge => {
                 let id = required(&input.task, "task", action)?;
                 let view = self.view(tx, project, id, policy)?;
                 low(&rows, id)?;
+                still_yours(id)?;
                 if load_questions(tx, project, true)
                     .map_err(storage)?
                     .iter()
@@ -166,11 +289,22 @@ impl SqliteStore {
                 {
                     return refused(format!("{id} has an open question: it is answered first"));
                 }
-                if view.needs_you_reason != Some(NeedsYouReason::Merge) {
+                let to_merge = view.needs_you_reason == Some(NeedsYouReason::Merge)
+                    && came_to_be_merged(tx, project, id, &view.stage_since).map_err(storage)?;
+                if !to_merge {
                     return refused(format!("{id} isn't in needs-you to be merged"));
                 }
                 if view.task.manual_open() > 0 {
                     return refused(format!("{id} has an unticked manual check"));
+                }
+                for (i, c) in view.task.done_when.iter().enumerate() {
+                    if c.manual && !ticked_by_another(tx, project, id, &c.text).map_err(storage)? {
+                        return refused(format!(
+                            "item {} of {id} is a manual check its own worker ticked: untick it \
+                             and check it yourself, or pass it on",
+                            i + 1
+                        ));
+                    }
                 }
                 if policy.merges_ask {
                     return refused(
@@ -184,13 +318,24 @@ impl SqliteStore {
                 let id = required(&input.question, "question", action)?;
                 required(&input.text, "text", action)?;
                 let q = open_question(tx, project, id)?;
-                if let Some(t) = &input.task
+                if marks.iter().any(|m| m.question.as_deref() == Some(id)) {
+                    return refused(format!(
+                        "{id} is the person's: it was passed on, or they sent its answer back"
+                    ));
+                }
+                if let Some(t) = &on_task
                     && q.task.as_deref() != Some(t.as_str())
                 {
                     return refused(format!("{id} isn't a question on {t}"));
                 }
                 if let Some(t) = &q.task {
                     low(&rows, t)?;
+                    still_yours(t)?;
+                } else if asked_from_a_task_of_yours(tx, project, id).map_err(storage)? {
+                    return refused(format!(
+                        "{id} was asked by the session of a task that isn't low risk: the person \
+                         decides"
+                    ));
                 }
                 task = q.task;
                 asked = Some(q.id);
@@ -201,6 +346,7 @@ impl SqliteStore {
                     return refused("`tick` needs `item`");
                 };
                 low(&rows, id)?;
+                still_yours(id)?;
                 let row = rows.iter().find(|r| r.task.id == id).expect("checked");
                 let mut items = row.task.done_when.clone();
                 let count = items.len();
@@ -228,21 +374,22 @@ impl SqliteStore {
             }
             Settle => {
                 required(&input.text, "text", action)?;
-                if let Some(id) = &input.task {
+                if let Some(id) = &on_task {
                     low(&rows, id)?;
+                    still_yours(id)?;
                     task = Some(id.clone());
                 }
             }
             Pass => {
-                if input.task.is_none() && input.question.is_none() {
+                if on_task.is_none() && on_question.is_none() {
                     return refused("`pass` needs `task` or `question`");
                 }
-                if let Some(id) = &input.question {
+                if let Some(id) = &on_question {
                     let q = open_question(tx, project, id)?;
                     task = q.task;
                     asked = Some(q.id);
                 }
-                if let Some(id) = &input.task {
+                if let Some(id) = &on_task {
                     let row = rows
                         .iter()
                         .find(|r| &r.task.id == id)
@@ -345,9 +492,7 @@ impl SqliteStore {
             )
             .optional()
             .map_err(fail)?
-            .ok_or_else(|| {
-                ActionError::NotFound(format!("no decision {event} in this project"))
-            })?;
+            .ok_or_else(|| ActionError::NotFound(format!("no decision {event} in this project")))?;
         if d.action == DecideAction::Pass {
             return Err(ActionError::BadInput(
                 "that was passed to you: there is nothing to send back".into(),
@@ -446,9 +591,7 @@ impl SqliteStore {
         // Read straight from the stored root: no git.
         let on = crate::settings::load(&Path::new(&root).join("hive.toml"))
             .ok()
-            .is_some_and(|s| {
-                s.values.get("organiser.conveyor").map(String::as_str) == Some("on")
-            });
+            .is_some_and(|s| s.values.get("organiser.conveyor").map(String::as_str) == Some("on"));
         let decisions = decisions(&self.lock(), project)?;
         let with_organiser = if on {
             self.with_organiser(project)?
@@ -473,40 +616,48 @@ impl SqliteStore {
                 let views = task_views(tx, project, policy)?;
                 let questions = load_questions(tx, project, true)?;
                 let items = state::needs_you(tx, project, &views, &questions, policy)?;
-                if items.is_empty() {
-                    return Ok(vec![]);
-                }
-                let risks = load_risks(tx, project)?;
-                let marks = handed_over(tx, project)?;
-                let mine = |n: &NeedsYouItem| {
-                    let view = n
-                        .task
-                        .as_deref()
-                        .and_then(|t| views.iter().find(|v| v.task.id == t));
-                    let low = match &n.task {
-                        Some(t) => risks.get(t) == Some(&Risk::Low),
-                        None => n.question.is_some(),
-                    };
-                    let plan = n.question.is_none()
-                        && view.is_some_and(|v| v.task.stage == Stage::Spec);
-                    low && !plan
-                        && !view.is_some_and(|v| v.approved)
-                        && !(n.reason == NeedsYouReason::Merge && policy.merges_ask)
-                        && n.reason != NeedsYouReason::Permission
-                        && !marks.iter().any(|m| m.covers(n))
-                };
-                let mut ids: Vec<String> = vec![];
-                for n in items.iter().filter(|n| mine(n)) {
-                    for id in [&n.task, &n.question].into_iter().flatten() {
-                        if !ids.contains(id) {
-                            ids.push(id.clone());
-                        }
-                    }
-                }
-                Ok(ids)
+                Ok(organiser_items(tx, project, policy, &views, &items)?)
             },
         )
     }
+}
+
+/// The needs-you items the organiser has first: each by its question's id, else its task's.
+pub(super) fn organiser_items(
+    conn: &Connection,
+    project: &str,
+    policy: &Policy,
+    views: &[TaskView],
+    items: &[NeedsYouItem],
+) -> rusqlite::Result<Vec<String>> {
+    if !policy.conveyor || items.is_empty() {
+        return Ok(vec![]);
+    }
+    let risks = load_risks(conn, project)?;
+    let marks = handed_over(conn, project)?;
+    let mut ids: Vec<String> = vec![];
+    for n in items {
+        let view = n
+            .task
+            .as_deref()
+            .and_then(|t| views.iter().find(|v| v.task.id == t));
+        let low = match (&n.task, &n.question) {
+            (Some(t), _) => risks.get(t) == Some(&Risk::Low),
+            (None, Some(q)) => !asked_from_a_task_of_yours(conn, project, q)?,
+            (None, None) => false,
+        };
+        let plan = n.question.is_none() && view.is_some_and(|v| v.task.stage == Stage::Spec);
+        let mine = low
+            && !plan
+            && !view.is_some_and(|v| v.approved)
+            && !(n.reason == NeedsYouReason::Merge && policy.merges_ask)
+            && n.reason != NeedsYouReason::Permission
+            && !marks.iter().any(|m| m.covers(n));
+        if let Some(id) = n.question.as_ref().or(n.task.as_ref()).filter(|_| mine) {
+            ids.push(id.clone());
+        }
+    }
+    Ok(ids)
 }
 
 /// A `pass`, or a decision sent back: from then on the item is the person's.
@@ -517,10 +668,14 @@ struct HandedOver {
 }
 
 impl HandedOver {
+    /// About the task itself, not a question on it, and since it came to wait.
+    fn on_task(&self, id: &str, since: &str) -> bool {
+        self.question.is_none() && self.task.as_deref() == Some(id) && self.ts.as_str() >= since
+    }
+
     fn covers(&self, n: &NeedsYouItem) -> bool {
-        let same = |a: &Option<String>, b: &Option<String>| a.is_some() && a == b;
-        self.ts >= n.since
-            && (same(&self.task, &n.task) || same(&self.question, &n.question))
+        (self.question.is_some() && self.question == n.question)
+            || n.task.as_deref().is_some_and(|t| self.on_task(t, &n.since))
     }
 }
 

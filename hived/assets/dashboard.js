@@ -530,7 +530,7 @@ function summary(e) {
     case "task.stage": return `${STAGE_LABEL[d.from] || d.from} → ${STAGE_LABEL[d.to] || d.to}${d.reason ? ` · ${d.reason}` : ""}`;
     case "task.claim": return `claimed${e.agent ? ` by ${e.agent}` : ""}${e.branch ? ` on ${e.branch}` : ""}`;
     case "task.release": return "released";
-    case "task.tick": return `${d.done === false ? "unticked" : "ticked"} ${d.text || `item ${d.item}`}${d.by === "organiser" ? " (checked by organiser)" : ""}`;
+    case "task.tick": return `${d.done === false ? "unticked" : "ticked"} ${d.text || `item ${d.item}`}${d.by === "organiser" && !d.unverified ? " (checked by organiser)" : ""}`;
     case "gate.run": {
       const gaveUp = d.result === "fail" && d.attempt > d.max;
       return `gate ${d.result}${gaveUp ? ", gave up" : ""} · attempt ${d.attempt} of ${d.max} · ${Math.round(d.seconds)}s`;
@@ -550,8 +550,8 @@ function summary(e) {
     case "task.edited": return `edited ${(d.fields || []).map((f) => f.replace("_", "-")).join(", ")}`;
     case "task.removed": return `removed: ${d.title || ""}`;
     case "rules.changed": return `board rules changed (${plural(d.count ?? 0, "rule")})`;
-    case "organiser.decided": return d.action === "pass" ? `organiser passed it to you: ${d.reason || ""}` : `decided by organiser: ${d.action === "settle" ? d.text || "" : decidedWhat(d)} · ${d.reason || ""}`;
-    case "decision.returned": return `decision sent back (${d.action})${d.note ? `: ${d.note}` : ""}`;
+    case "organiser.decided": return d.unverified ? "a posted decision, not hived's own" : d.action === "pass" ? `organiser passed it to you: ${d.reason || ""}` : `decided by organiser: ${d.action === "settle" ? d.text || "" : decidedWhat(d)} · ${d.reason || ""}`;
+    case "decision.returned": return d.unverified ? "a posted send-back, not hived's own" : `decision sent back (${d.action})${d.note ? `: ${d.note}` : ""}`;
     case "tool.use": return d.tool || "tool";
     default: return "";
   }

@@ -338,9 +338,7 @@ fn the_person_may_set_any_level_and_the_event_lists_it() {
             id: id.clone(),
             ..Default::default()
         };
-        p.org
-            .act_edit_task_risk("kiln", input, Some(risk))
-            .unwrap();
+        p.org.act_edit_task_risk("kiln", input, Some(risk)).unwrap();
     };
     edit(Some(Risk::Low));
     assert_eq!(p.risk(&id), Some(Risk::Low));
@@ -426,12 +424,13 @@ fn a_task_without_a_low_level_is_the_persons() {
     }
     let id = p.add(None);
     p.needs(&id, "merge");
-    p.org.tick(hived::tools::TickInput {
-        id: id.clone(),
-        item: 2,
-        done: true,
-    })
-    .unwrap();
+    p.org
+        .tick(hived::tools::TickInput {
+            id: id.clone(),
+            item: 2,
+            done: true,
+        })
+        .unwrap();
     let merge = p.org.decide(input(DecideAction::Merge, Some(&id)));
     assert!(why(merge).contains("has no risk level"));
     assert!(p.events(EventKind::OrganiserDecided).is_empty());
@@ -469,7 +468,10 @@ fn start_takes_a_ready_low_risk_task_and_only_records() {
     assert_eq!(e.id, Some(d.event));
     assert_eq!(e.agent.as_deref(), Some("organiser"));
     assert_eq!(e.session.as_deref(), Some("s-org"));
-    assert_eq!(e.data, json!({"action": "start", "reason": "the spec says so"}));
+    assert_eq!(
+        e.data,
+        json!({"action": "start", "reason": "the spec says so"})
+    );
 
     p.claim(&first);
     assert!(why(start(&first)).contains("only a planned, ready task"));
@@ -483,13 +485,19 @@ fn merge_takes_only_a_clean_low_risk_merge_that_needs_you_does_not_ask_for() {
     assert!(why(merge()).contains("isn't in needs-you to be merged"));
     let child = p.needs(&id, "merge");
     assert!(why(merge()).contains("unticked manual check"));
-    child
-        .tick(hived::tools::TickInput {
+    let mark = |s: &SqliteStore, done| {
+        s.tick(hived::tools::TickInput {
             id: id.clone(),
             item: 2,
-            done: true,
+            done,
         })
         .unwrap();
+    };
+    // The child's own tick isn't somebody having looked.
+    mark(&child, true);
+    assert!(why(merge()).contains("its own worker ticked"));
+    mark(&p.org, false);
+    tick(&p.org, &id, 2).unwrap();
     let q = ask(&child, Some(&id));
     assert!(why(merge()).contains("open question"));
     p.org
@@ -607,10 +615,20 @@ fn a_decision_from_outside_is_never_listed_returned_or_delivered() {
         "organiser.decided",
         json!({"action": "start", "reason": "r"}),
     );
-    post("organiser.decided", json!({"action": "pass", "reason": "r"}));
-    post("decision.returned", json!({"event": fake, "action": "start"}));
+    post(
+        "organiser.decided",
+        json!({"action": "pass", "reason": "r"}),
+    );
+    post(
+        "decision.returned",
+        json!({"event": fake, "action": "start"}),
+    );
     assert!(p.listed().is_empty());
-    assert_eq!(p.mine(), std::slice::from_ref(&id), "a fake pass moves nothing");
+    assert_eq!(
+        p.mine(),
+        std::slice::from_ref(&id),
+        "a fake pass moves nothing"
+    );
     assert!(p.org.deliveries("kiln").unwrap().unwrap().is_empty());
     let back = p.org.act_return_decision("kiln", fake, None);
     assert!(matches!(back, Err(ActionError::NotFound(_))), "{back:?}");
@@ -630,10 +648,7 @@ fn a_decision_from_outside_is_never_listed_returned_or_delivered() {
 fn send_back_makes_the_task_high_risk_and_tells_the_organiser() {
     let p = project("back-start", ON);
     let id = p.low();
-    let d = p
-        .org
-        .decide(input(DecideAction::Start, Some(&id)))
-        .unwrap();
+    let d = p.org.decide(input(DecideAction::Start, Some(&id))).unwrap();
     let back = p.send_back(&d).unwrap();
     assert!(back.returned);
     assert_eq!(p.risk(&id), Some(Risk::High));
@@ -646,7 +661,13 @@ fn send_back_makes_the_task_high_risk_and_tells_the_organiser() {
     );
     assert!(p.events(EventKind::TaskEdited).is_empty());
     let text = p.delivered();
-    for part in ["to start", "“not like that”", "Stop", "ask the person", "high risk"] {
+    for part in [
+        "to start",
+        "“not like that”",
+        "Stop",
+        "ask the person",
+        "high risk",
+    ] {
         assert!(text.contains(part), "{part}: {text}");
     }
     assert!(matches!(p.send_back(&d), Err(ActionError::Conflict(_))));
@@ -658,22 +679,16 @@ fn send_back_makes_the_task_high_risk_and_tells_the_organiser() {
 fn a_sent_back_merge_is_delivered_on_a_done_task() {
     let p = project("back-merge", ON);
     let id = p.low();
-    let child = p.needs(&id, "merge");
-    child
-        .tick(hived::tools::TickInput {
-            id: id.clone(),
-            item: 2,
-            done: true,
-        })
-        .unwrap();
-    let d = p
-        .org
-        .decide(input(DecideAction::Merge, Some(&id)))
-        .unwrap();
+    p.needs(&id, "merge");
+    tick(&p.org, &id, 2).unwrap();
+    let d = p.org.decide(input(DecideAction::Merge, Some(&id))).unwrap();
     p.done(&id);
     p.send_back(&d).unwrap();
     let text = p.delivered();
-    assert!(text.contains("never revert or reset it by yourself"), "{text}");
+    assert!(
+        text.contains("never revert or reset it by yourself"),
+        "{text}"
+    );
     let pending = p.org.deliveries("kiln").unwrap().unwrap();
     p.org
         .act_deliver("kiln", pending[0].event, "s-org".into())
@@ -738,10 +753,7 @@ fn a_sent_back_settle_asks_for_an_undo_and_a_pass_cannot_go_back() {
 
     let id = p.low();
     p.needs(&id, "decision: which way");
-    let pass = p
-        .org
-        .decide(input(DecideAction::Pass, Some(&id)))
-        .unwrap();
+    let pass = p.org.decide(input(DecideAction::Pass, Some(&id))).unwrap();
     assert!(matches!(p.send_back(&pass), Err(ActionError::BadInput(_))));
     assert_eq!(p.risk(&id), Some(Risk::Low));
 }
@@ -785,9 +797,9 @@ fn with_organiser_lists_what_it_has_yet_to_settle_or_pass_on() {
     assert!(!p.mine().contains(&unsure));
     assert!(p.mine().contains(&check));
 
-    // A second question on a task is passed on by its id, with the task.
+    // A question on a task stands for the task's item, by the question's id.
     let q = ask(&child, Some(&check));
-    assert!(p.mine().contains(&q) && p.mine().contains(&check));
+    assert!(p.mine().contains(&q) && !p.mine().contains(&check));
     p.org
         .decide(DecideInput {
             question: Some(q.clone()),

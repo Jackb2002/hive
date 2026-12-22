@@ -183,7 +183,9 @@ fn summary(
 ) -> rusqlite::Result<ProjectSummary> {
     let views = task_views(conn, &name, policy)?;
     let questions = load_questions(conn, &name, true)?;
-    let needs = needs_you(conn, &name, &views, &questions, policy)?.len();
+    let needs = needs_you(conn, &name, &views, &questions, policy)?;
+    // What the organiser has first (conveyor mode) doesn't need you yet.
+    let first = super::conveyor::organiser_items(conn, &name, policy, &views, &needs)?.len();
     let agents_active: i64 = conn.query_row(
         "SELECT COUNT(*) FROM agents WHERE project = ?1 AND stopped_at IS NULL",
         [&name],
@@ -194,7 +196,7 @@ fn summary(
         name,
         root,
         agents_active: agents_active as usize,
-        needs_you: needs,
+        needs_you: needs.len() - first,
     })
 }
 
