@@ -14,6 +14,7 @@ serial_files = "Cargo.toml, Cargo.lock"   # changes to these must never run in p
 on_edit = "cargo fmt --all"
 on_stop = "cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace"
 max_stop_retries = 3
+max_parallel = 1
 ```
 
 Per-project choices and presets are described in [settings](settings.md).
@@ -25,5 +26,6 @@ Per-project choices and presets are described in [settings](settings.md).
 | `checks.on_edit` | Runs after every file edit. Should be fast (formatting) |
 | `checks.on_stop` | Must pass before an agent can finish. Lint and tests |
 | `checks.max_stop_retries` | How many times the stop gate blocks before letting the agent stop and report failure |
+| `checks.max_parallel` | How many stop gates may run `on_stop` at once, across every project on the machine; 1 if unset, or not a whole number from 1. A waiting gate goes by its own project's value ([one gate at a time](components/hooks.md#one-gate-at-a-time)) |
 
 The scripts read values with a simple line parser: keep each value on one line, in double quotes (numbers without quotes).

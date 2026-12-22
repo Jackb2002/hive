@@ -10,7 +10,27 @@ Hooks never read the board (there's no board file since T24). An event is sent w
 |---|---|---|---|
 | Lifecycle | `SessionStart`, `SessionEnd`, `SubagentStart` | `scripts/lifecycle.sh` | Only sends `session.start`, `session.end` and `agent.start` events. Prints nothing and always exits 0 |
 | Format | `PostToolUse` on Edit / Write / MultiEdit | `scripts/post-edit.sh` | Runs `checks.on_edit`. On failure, sends the output to Claude (exit 2) |
-| Gate | `Stop`, `SubagentStop` | `scripts/gate.sh` | Gates the main session and the `implementer` subagent; other subagents (reviewer, tester) aren't gated. Skips the main session while background agents run: `background_tasks` in the hook input, or the `hive-agents-running` marker `/hive:build` and `/hive:review` put in the git dir (ignored after 60 min). Skips both while the project is paused (see [Pause](#pause)). Skips if the working tree has no changes. Otherwise runs `checks.on_stop`; on failure blocks the stop and sends the errors back (exit 2). After `max_stop_retries` blocks it lets the agent stop, so it can't loop forever. Events: `gate.run` each time the checks run, `needs-you` (`gate-exhausted`) when it gives up, `agent.stop` whenever it lets a subagent stop. `.hive/events.jsonl` doesn't count as a change |
+| Gate | `Stop`, `SubagentStop` | `scripts/gate.sh` | Gates the main session and the `implementer` subagent; other subagents (reviewer, tester) aren't gated. Skips the main session while background agents run: `background_tasks` in the hook input, or the `hive-agents-running` marker `/hive:build` and `/hive:review` put in the git dir (ignored after 60 min). Skips both while the project is paused (see [Pause](#pause)). Skips if the working tree has no changes. Otherwise takes a [slot](#one-gate-at-a-time) and runs `checks.on_stop`; on failure blocks the stop and sends the errors back (exit 2). After `max_stop_retries` blocks it lets the agent stop, so it can't loop forever. Events: `gate.run` each time the checks run, `needs-you` (`gate-exhausted`) when it gives up, `agent.stop` whenever it lets a subagent stop. `.hive/events.jsonl` doesn't count as a change |
+
+## One gate at a time
+Test runs from several sessions slow each other down, so the stop gates take turns: `[checks] max_parallel` in [`hive.toml`](../config.md) (1 if unset) says how many `on_stop` runs may go at once, counted across every project on the machine. Only real runs queue: every skip above (pause, background agents, clean tree, no `on_stop`) comes first.
+
+hived keeps the queue in memory (`hived/src/gate_queue.rs`), first come, first served. The one at the head gets a slot when fewer gates are running than its own `max_parallel`.
+
+- `POST /gate` `{id, project, branch?, session?, agent?, max_parallel, state: "waiting"|"running", since?}` asks for a slot, and is also the heartbeat (every 2 s). Answer: `{granted, position, running, since}`; `position` is the place among the waiting, `since` is when the gate joined (sent back so it keeps its place).
+- `POST /gate/release` `{id}` gives the slot, or the place, back. Neither route needs a token (hooks have none); both check `Host`.
+
+**While it waits** the gate prints `hive gate: gate queued, 2nd in line` to stderr (live in a terminal; as a hook, whose output is only read at the end, when it exits, after any errors). Claude Code shows the hooks' `statusMessage` meanwhile, and a gate that waited and passed says so in a `systemMessage`. The dashboard and panel show "gate queued, 2nd in line" or "gate running" on the card of the task claimed on the gate's branch (a gate on a branch with no claim is on no card). Pausing the project ends the wait; the checks don't run.
+
+**It never blocks for good, and never lets an agent stop unchecked because of the queue:**
+- No hived, a hived without the route, no `curl` or `jq`, or a scratch project with no `HIVE_PORT`: the checks run at once, without a slot.
+- Still queued after 1800 s (`HIVE_GATE_WAIT`, seconds): the checks run without a slot, and the gate says so. The hooks' `timeout` is 3600 s (Claude Code's default, 600 s, would cancel the hook and let the agent stop unchecked), so about half an hour is left for the checks.
+- hived stops answering while the gate is queued: after 5 tries (10 s or more) it runs without a slot, and says so.
+- **After a crash:** a gate not heard from for 30 s is dropped, running or waiting, so a killed session's slot comes free. A killed gate's `on_stop` processes may still be running then.
+- **After a restart or hand-over** of hived, the queue starts empty: running gates are taken back on their next heartbeat, waiting ones rejoin in the same order, and nothing is granted for the first 5 s. So a gate started in the 5 s after hived starts waits out the rest of them.
+- A gate run by another gate's checks doesn't queue (`HIVE_GATE_SLOT` is set for `on_stop`).
+
+`scripts/test-gate-queue.sh` runs real gates against a hived of its own (about two minutes).
 
 ## Pause
 One switch per project turns the checks off: the marker file `hive-paused` in the git common dir (the main checkout's `.git`, so every worktree sees it). Its content is one JSON line `{"since":"<UTC ISO>","by":"<dashboard|panel|skill>"}`; anything at that path (unreadable content, a directory, a symlink) means paused, to the gate and to hived alike, and resuming removes it. Pausing creates the marker exclusively, so two pauses at once write it once and never through a symlink; `GIT_DIR` in the environment is ignored. The gate reads it with no network call, so it works with or without hived.
