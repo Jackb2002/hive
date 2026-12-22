@@ -32,99 +32,153 @@ hive_git() (
 # two names for the temp folder, /tmp and /c/.../Temp, and git answers with a third).
 hive_here() { pwd -W 2>/dev/null || pwd -P; }
 
-# hive_common_dir <dir>: the git common dir of the repo <dir> is in, as a physical path.
-hive_common_dir() (
-  unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
-  cd "$1" >/dev/null 2>&1 && cd "$(git rev-parse --git-common-dir 2>/dev/null || echo /dev/null)" >/dev/null 2>&1 && hive_here
-)
-
-# hive_git_dir <dir>: the git dir of the checkout <dir> is in, as a physical path. It is the
-# common dir in a main checkout, and another folder in a linked worktree.
-hive_git_dir() (
-  unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
-  cd "$1" >/dev/null 2>&1 && cd "$(git rev-parse --absolute-git-dir 2>/dev/null || echo /dev/null)" >/dev/null 2>&1 && hive_here
-)
-
-# hive_worktree_of <dir> <common dir>: the project's folder in the linked worktree that holds
-# <dir>. Fails when <dir> is in the main checkout, another repo, or a worktree with no hive.toml.
-hive_worktree_of() {
-  local prefix top
-  [ -n "$1" ] && [ -d "$1" ] && [ "$(hive_common_dir "$1")" = "$2" ] && [ "$(hive_git_dir "$1")" != "$2" ] || return 1
-  prefix="$(hive_git rev-parse --show-prefix 2>/dev/null)"
-  top="$(unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
-    cd "$1" >/dev/null 2>&1 && cd "$(git rev-parse --show-toplevel 2>/dev/null)/$prefix" >/dev/null 2>&1 && hive_here)"
-  [ -n "$top" ] && [ -f "$top/hive.toml" ] && printf '%s\n' "$top"
+# hive_where <dir>: where <dir> is, in one git call (starting a program is slow on Windows). Sets
+#   w_common  the repo's common git dir
+#   w_git     this checkout's git dir: the common one in a main checkout, another in a linked worktree
+#   w_prefix  <dir> inside the checkout: empty at its top, else `app/`
+#   w_top     the checkout's top folder
+# Fails, with all four empty, when <dir> isn't in a checkout.
+hive_where() {
+  w_common=""; w_git=""; w_prefix=""; w_top=""
+  [ -n "$1" ] && [ -d "$1" ] || return 1
+  { IFS= read -r w_common; IFS= read -r w_git; IFS= read -r w_top; IFS= read -r w_prefix; } < <(
+    unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
+    cd "$1" >/dev/null 2>&1 || exit
+    { IFS= read -r prefix; IFS= read -r top; IFS= read -r gd; IFS= read -r common; } \
+      < <(git rev-parse --show-prefix --show-toplevel --absolute-git-dir --git-common-dir 2>/dev/null)
+    [ -n "$common" ] || exit
+    # A relative answer: work it out from the git dir instead.
+    case "$common" in /* | [A-Za-z]:[/\\]*) ;; *) common="${gd%/worktrees/*}" ;; esac
+    cd "$common" >/dev/null 2>&1 && common="$(hive_here)" && cd "$gd" >/dev/null 2>&1 && gd="$(hive_here)" \
+      && cd "$top" >/dev/null 2>&1 && printf '%s\n' "$common" "$gd" "$(hive_here)" "$prefix")
+  [ -n "$w_common" ]
 }
 
-# hive_use_session_dir [start | <path>]: point PROJECT_DIR and HIVE_TOML at the session's own copy
+# hive_claimed <folder> <store> <own file>: succeeds when another session, not ended, began there.
+hive_claimed() {
+  local f
+  while IFS= read -r f; do
+    [ -z "$f" ] || [ "$f" = "$3" ] || return 0
+  done < <(grep -lxF -- "$1" "$2"/session-* 2>/dev/null)
+  return 1
+}
+
+# hive_use_session_dir [start | edit]: point PROJECT_DIR and HIVE_TOML at the session's own copy
 # of the project. The desktop app gives a session in a linked worktree the MAIN checkout as
 # CLAUDE_PROJECT_DIR; the worktree is only in the hook input ($input), as `cwd`. That follows the
 # session's `cd`, so an organiser can be standing in a child's worktree: SessionStart (`start`)
-# writes down where each session began, in hive-hooks/session-<id> in the git common dir.
+# writes down where each session began, and at which commit, in hive-hooks/session-<id> in the git
+# common dir. SessionEnd renames it ended-<id> (hive_session_ended), and a resume renames it back.
 #   1. A session that began in a linked worktree keeps it, wherever it has gone since.
 #   2. Any other uses the worktree it is in now, unless another session began in that one.
 #   3. Else CLAUDE_PROJECT_DIR stands, as it does when that is a linked worktree already.
-# With <path> (an edited file's folder), the worktree holding it wins.
+# With `edit`, the copy that holds the edited file wins.
+# Also sets hive_began_at: the commit the session began at, if it is still in the copy it began in.
+hive_began_at=""
 hive_use_session_dir() {
-  local id cwd common began="" here file f
+  local id cwd edited source common prefix env_dir="" here="" began="" at="" store file
   command -v jq >/dev/null || return 0
-  common="$(hive_common_dir "$PROJECT_DIR")"
-  [ -n "$common" ] && [ "$(hive_git_dir "$PROJECT_DIR")" = "$common" ] || return 0
-  { IFS= read -r id; IFS= read -r cwd; } < <(printf '%s' "${input:-}" | jq -r '
+  hive_where "$PROJECT_DIR" || return 0
+  common="$w_common"; prefix="$w_prefix"; store="$common/hive-hooks"
+  [ "$w_git" = "$common" ] || { env_dir="${w_top%/}/$prefix"; env_dir="${env_dir%/}"; }
+  { IFS= read -r id; IFS= read -r cwd; IFS= read -r edited; IFS= read -r source; } < <(printf '%s' "${input:-}" | jq -r '
     def text: if type == "string" then gsub("[\r\n]"; "") else "" end;
-    (.session_id | text | .[0:200]), (.cwd | text)' 2>/dev/null | tr -d '\r')
-  id="$(printf '%s' "${id:-}" | LC_ALL=C tr -c 'A-Za-z0-9._-' '_' | LC_ALL=C cut -c1-100)"
-  here="$(hive_worktree_of "${cwd:-}" "$common")"
-  file="$common/hive-hooks/session-$id"
-  if [ "${1:-}" = start ]; then
-    if [ -n "$id" ] && [ ! -e "$file" ]; then
-      mkdir -p "$common/hive-hooks" 2>/dev/null \
-        && printf '%s\n' "${here:-main}" 2>/dev/null > "$file"
-      find "$common/hive-hooks" -name 'session-*' -type f -mtime +30 -exec rm -f {} + 2>/dev/null
+    (.session_id | text | .[0:200] | gsub("[^A-Za-z0-9._-]"; "_") | .[0:100]), (.cwd | text),
+    (.tool_input | if type == "object" then .file_path else "" end | text), (.source | text)' 2>/dev/null | tr -d '\r')
+  file="$store/session-$id"; [ -n "$id" ] || file=""
+
+  # hive_copy <dir>: sets `copy` to the project's folder in the linked worktree that holds <dir>.
+  hive_copy() {
+    copy=""
+    hive_where "$1" && [ "$w_common" = "$common" ] && [ "$w_git" != "$common" ] || return 1
+    copy="${w_top%/}/$prefix"; copy="${copy%/}"
+    [ -f "$copy/hive.toml" ] || { copy=""; return 1; }
+  }
+  local copy=""
+  if [ -n "$env_dir" ]; then here="$env_dir"; elif hive_copy "$cwd"; then here="$copy"; fi
+
+  if [ "${1:-}" = start ] && [ -n "$file" ]; then
+    if [ ! -e "$file" ] && [ -f "$store/ended-$id" ]; then mv -f "$store/ended-$id" "$file" 2>/dev/null; fi
+    if [ ! -e "$file" ]; then
+      began="${here:-main}"
+      # A new id in a session that was already going (/clear) may be standing anywhere.
+      if [ -z "$env_dir" ] && [ -n "$here" ] && [ "$source" != startup ] && hive_claimed "$here" "$store" "$file"; then began=main; fi
+      at="$(if [ "$began" != main ]; then PROJECT_DIR="$began"; fi; hive_git rev-parse --verify --quiet HEAD 2>/dev/null)"
+      mkdir -p "$store" 2>/dev/null && printf '%s\n' "$began" "$at" 2>/dev/null > "$file"
+      find "$store" \( -name 'session-*' -o -name 'ended-*' \) -type f -mtime +30 -exec rm -f {} + 2>/dev/null
     fi
-  elif [ -n "${1:-}" ]; then
-    f="$(hive_worktree_of "$1" "$common")" && { PROJECT_DIR="$f"; HIVE_TOML="$f/hive.toml"; return 0; }
+  elif [ "${1:-}" = edit ] && [ -n "$edited" ] && hive_where "$(dirname -- "${edited//\\//}")" && [ "$w_common" = "$common" ]; then
+    [ "$w_git" != "$common" ] || return 0   # in the main checkout: it stands
+    if [ -f "${w_top%/}/$prefix/hive.toml" ]; then
+      PROJECT_DIR="${w_top%/}/$prefix"; PROJECT_DIR="${PROJECT_DIR%/}"; HIVE_TOML="$PROJECT_DIR/hive.toml"; return 0
+    fi
   fi
-  [ -n "$id" ] && [ -f "$file" ] && IFS= read -r began < "$file"
-  if [ -n "$began" ] && [ "$began" != main ]; then
-    began="$(hive_worktree_of "$began" "$common")" && here="$began"
-  elif [ -n "$here" ]; then
-    for f in "$common"/hive-hooks/session-*; do
-      [ "$f" != "$file" ] && [ -f "$f" ] && grep -qxF -- "$here" "$f" && { here=""; break; }
-    done
+
+  began=""; at=""
+  if [ -n "$file" ] && [ -f "$file" ]; then { IFS= read -r began; IFS= read -r at; } < "$file"; fi
+  if [ -n "$env_dir" ]; then
+    [ "$began" != "$env_dir" ] || hive_began_at="$at"
+    return 0
   fi
+  if [ -n "$began" ] && [ "$began" != main ] && { [ "$began" = "$here" ] || hive_copy "$began"; }; then
+    here="$began"
+  elif [ -n "$here" ] && hive_claimed "$here" "$store" "$file"; then
+    here=""
+  fi
+  [ "$began" != "${here:-main}" ] || hive_began_at="$at"
   [ -n "$here" ] || return 0
   PROJECT_DIR="$here"; HIVE_TOML="$here/hive.toml"
 }
 
-# What the gate has checked: hive-hooks/passed in the checkout's git dir holds the id of the last
-# files that passed (a git tree) and when. A commit of the same files has the same id.
+# hive_session_ended: its worktree is free for another session; where it began is kept for a resume.
+hive_session_ended() {
+  local id f
+  hive_where "${CLAUDE_PROJECT_DIR:-$PWD}" || return 0
+  id="$(printf '%s' "${input:-}" | jq -r '.session_id | if type == "string" then .[0:200] | gsub("[^A-Za-z0-9._-]"; "_") | .[0:100] else "" end' 2>/dev/null | tr -d '\r')"
+  f="$w_common/hive-hooks/session-$id"
+  [ -z "$id" ] || [ ! -f "$f" ] || mv -f "$f" "$w_common/hive-hooks/ended-$id" 2>/dev/null
+}
 
-# hive_files_id: the id of the project's files as they are now, uncommitted ones included. Works on
+# What the gate has checked: hive-hooks/passed in the checkout's git dir holds the id of the last
+# files that passed (a git tree), when, and the project's folder in the repo (two can share one).
+# A failure removes it. A commit of the same files has the same id.
+
+# hive_files_id: the id of the checkout's files as they are now, uncommitted ones included. Works on
 # a copy of the index and writes its objects to a temp folder, so the repo is left as it was.
 hive_files_id() (
-  gd="$(hive_git_dir "$PROJECT_DIR")"; common="$(hive_common_dir "$PROJECT_DIR")"
-  [ -n "$gd" ] && [ -n "$common" ] && t="$(mktemp -d)" || exit 1
+  hive_where "$PROJECT_DIR" && t="$(mktemp -d)" || exit 1
   trap 'rm -rf "$t"' EXIT
-  mkdir "$t/objects" && { [ ! -f "$gd/index" ] || cp "$gd/index" "$t/index"; } || exit 1
+  # cp -p: git compares the index's time with the files' to spot an edit made just after it.
+  mkdir "$t/objects" && { [ ! -f "$w_git/index" ] || cp -p "$w_git/index" "$t/index"; } || exit 1
   unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
   cd "$PROJECT_DIR" || exit 1
-  export GIT_INDEX_FILE="$t/index" GIT_OBJECT_DIRECTORY="$t/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES="$common/objects"
-  git add -A -- . ':(exclude).hive/events.jsonl' && git write-tree
+  export GIT_INDEX_FILE="$t/index" GIT_OBJECT_DIRECTORY="$t/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES="$w_common/objects"
+  git -c core.splitIndex=false add -A -- . ':(exclude).hive/events.jsonl' && git -c core.splitIndex=false write-tree
 ) 2>/dev/null
+
+# hive_set_passed <id>: these files have passed. With no id, nothing has.
+hive_set_passed() {
+  hive_where "$PROJECT_DIR" || return 0
+  if [ -z "$1" ]; then rm -f "$w_git/hive-hooks/passed"; return 0; fi
+  mkdir -p "$w_git/hive-hooks" 2>/dev/null \
+    && printf '%s %s %s\n' "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$w_prefix" 2>/dev/null > "$w_git/hive-hooks/passed"
+}
 
 # hive_passed_at <id>: prints when the gate passed these files; fails if it hasn't.
 hive_passed_at() {
-  local id at
-  read -r id at 2>/dev/null < "$(hive_git_dir "$PROJECT_DIR")/hive-hooks/passed" || return 1
-  [ -n "$1" ] && [ "$id" = "$1" ] && printf '%s\n' "$at"
+  local id at prefix
+  [ -n "$1" ] && hive_where "$PROJECT_DIR" && [ -f "$w_git/hive-hooks/passed" ] || return 1
+  read -r id at prefix < "$w_git/hive-hooks/passed"
+  [ "$id" = "$1" ] && [ "$prefix" = "$w_prefix" ] && printf '%s\n' "$at"
 }
 
 # hive_unchecked_commits: succeeds when the checkout has commits the default branch doesn't, and
-# the gate hasn't passed them. With no default branch to compare with, only a linked worktree counts.
+# the gate hasn't passed them. Not for a session that hasn't added any since it began. With no
+# default branch to compare with, only a linked worktree counts.
 hive_unchecked_commits() {
-  local id name ref known=""
-  id="$(hive_git rev-parse --verify --quiet 'HEAD^{tree}' 2>/dev/null)" || return 1
+  local id head name ref known=""
+  { read -r head; read -r id; } < <(hive_git rev-parse --verify --quiet HEAD 2>/dev/null; hive_git rev-parse --verify --quiet 'HEAD^{tree}' 2>/dev/null)
+  [ -n "$id" ] && [ "$head" != "$hive_began_at" ] || return 1
   hive_passed_at "$id" >/dev/null && return 1
   name="$(hive_git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null)"; name="${name#origin/}"
   for name in "$name" main master; do
@@ -136,7 +190,7 @@ hive_unchecked_commits() {
     done
     [ -z "$known" ] || return 0
   done
-  [ "$(hive_git_dir "$PROJECT_DIR")" != "$(hive_common_dir "$PROJECT_DIR")" ]
+  hive_where "$PROJECT_DIR" && [ "$w_git" != "$w_common" ]
 }
 
 # hive_paused_file: path of the pause marker, `hive-paused` in the git common dir (the main

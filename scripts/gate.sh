@@ -120,7 +120,7 @@ hive_slot_release
 trap 'printf "%s" "$hive_slot_notes" >&2' EXIT
 if [ -n "$passed" ]; then
   rm -f "$counter"
-  [ -z "$files_id" ] || printf '%s %s\n' "$files_id" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" 2>/dev/null > "$git_dir/hive-hooks/passed"
+  hive_set_passed "$files_id"
   gate_event pass "$tries"
   # Hook output isn't shown while it waits, so say afterwards that it did.
   if [ -n "$hive_slot_waited" ]; then
@@ -129,6 +129,7 @@ if [ -n "$passed" ]; then
   allow
 fi
 
+hive_set_passed ""   # an earlier pass of the same files doesn't count any more
 gate_event fail "$tries"
 if ! { printf '%s\n' "$tries" > "$counter"; } 2>/dev/null; then
   echo "hive gate: checks failed, but the retry count can't be saved ($counter); letting the stop through." >&2

@@ -3,10 +3,7 @@
 source "$(dirname "$0")/lib.sh"
 input="$(cat)"
 [ -f "$HIVE_TOML" ] || exit 0
-# Format the copy the edited file is in, else the session's own.
-edited="$(command -v jq >/dev/null && printf '%s' "$input" | jq -r '.tool_input.file_path? // empty | strings' 2>/dev/null | tr -d '\r')"
-[ -z "$edited" ] || edited="$(dirname -- "${edited//\\//}")"
-hive_use_session_dir "$edited"
+hive_use_session_dir edit   # the copy the edited file is in
 cmd="$(hive_get on_edit)"
 [ -n "$cmd" ] || exit 0
 
