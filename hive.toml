@@ -12,6 +12,8 @@ max_stop_retries = 3
 [organiser]
 max_children = 4
 archive_after_merge = "yes"
+conveyor = "on"
+push_after_merge = "yes"
 
 [workflow]
 needs_you = "manual-checks"
