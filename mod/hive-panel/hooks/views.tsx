@@ -322,6 +322,16 @@ function startRow(ui: UI, t: TaskView, canStart: boolean, pending: Pending, hs: 
   )
 }
 
+/** "+2 files: a.rs, b.rs (why)": the files a task asked for while being built. */
+function widenedLine(t: TaskView): string {
+  const grants = t.widened ?? []
+  const n = new Set(grants.flatMap(w => w.files)).size
+  if (!n) return ''
+  const what = grants.map(w => `${w.files.join(', ')} (${w.why})`).join('; ')
+
+  return `+${n} file${n === 1 ? '' : 's'}: ${what}`
+}
+
 /** The board from hived: one column per stage in route order, empty stages left out. */
 function columns(ui: UI, s: ProjectState, wide: boolean, now: number, organiser: boolean, pending: Pending, hs: Handlers) {
   const { Box, Text, Button } = ui
@@ -351,6 +361,11 @@ function columns(ui: UI, s: ProjectState, wide: boolean, now: number, organiser:
                     {roleLevel(t)}
                   </Text>
                   {gateLine(ui, s, t.id)}
+                  {widenedLine(t) && (
+                    <Text dimColor wrap="wrap">
+                      {widenedLine(t)}
+                    </Text>
+                  )}
                   {waitingFor(s, t.id).filter(d => !organiser || d.kind !== 'start.requested').map(d => (
                     <Text color="warning" wrap="wrap">
                       {waitingLine(d)}
@@ -476,6 +491,8 @@ function eventLine(e: HiveEvent): string {
   if (e.kind === 'task.stage') what = `${d.from ?? '?'} → ${d.to ?? '?'}${d.reason ? ` (${d.reason})` : ''}`
   else if (e.kind === 'task.claim') what = `claimed${d.branch ? ` on ${d.branch}` : ''}`
   else if (e.kind === 'task.tick') what = `ticked item ${d.item ?? ''}`
+  else if (e.kind === 'task.files')
+    what = d.unverified ? `${e.kind} (posted, not hived's own)` : `files added: ${(d.added as string[] | undefined)?.join(', ') ?? '?'}${d.why ? ` (${d.why})` : ''}`
   else if (e.kind === 'gate.run') what = `gate ${d.passed === false || d.ok === false ? 'failed' : 'ran'}`
   else if (e.kind === 'merge.approved') what = `merge approved${d.note ? `: ${d.note}` : ''}`
   else if ((e.kind === 'organiser.decided' || e.kind === 'decision.returned') && d.unverified) what = `${e.kind} (posted, not hived's own)`
@@ -518,6 +535,11 @@ export function taskView(ui: UI, s: ProjectState, id: string, events: HiveEvent[
       </Text>
       {t.blocked_reason && <Text color="warning">blocked: {t.blocked_reason}</Text>}
       {gateLine(ui, s, t.id)}
+      {widenedLine(t) && (
+        <Text dimColor wrap="wrap">
+          {widenedLine(t)}
+        </Text>
+      )}
       {waitingFor(s, t.id).map(d => (
         <Text color="warning" wrap="wrap">
           {waitingLine(d)}
