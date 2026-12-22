@@ -31,6 +31,7 @@ Every change in a project is an event: one JSON object per line. The dashboard i
 | `project.paused` / `project.resumed` | hived, `/hive:pause`, `/hive:resume` | `{by}`: the [pause switch](components/hooks.md#pause) was turned on or off |
 | `start.requested` | hived (T13) | `{}`: you dropped a ready `planned` card on Building; the organiser is asked to run `/hive:organise start`. Pending (a T17 action for the organiser) until the task is claimed |
 | `task.tick` | hived (v1.1) | `{item, text, done, by?}`: a done-when item ticked or unticked; `by: "organiser"` when conveyor checked it |
+| `task.files` | hived (`widen_files`) | `{added, why}`: the globs that joined a claimed task's `files`, and why it asked. One posted to `POST /events` or read from an events file is marked `unverified` and doesn't count |
 | `task.added` | hived (T24) | `{title}`: `add_task` (or the dashboard's New task) put a task on the board. One you add on the dashboard is an action for the organiser (T17) while conveyor is on, until hive has rated it (T37); ones added before hived's upgrade to T37 are not |
 | `task.edited` | hived (T24) | `{fields}`: the names of the fields `edit_task` changed; none is sent when nothing changed |
 | `task.removed` | hived (T24) | `{title}`: `remove_task` took the task off the board; its id is never given out again |

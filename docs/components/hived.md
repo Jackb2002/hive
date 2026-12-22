@@ -37,6 +37,7 @@
 | `move_task(id, to, reason?)` | Changes stage, checking the move is [allowed](../hived-contract.md#stage-moves) |
 | `release_task(id)` | Gives up a claim; the task goes back to `planned` |
 | `tick(id, item, done?)` | Ticks a done-when item by its 1-based position (`done` defaults to true); sends `task.tick` |
+| `widen_files(id, globs, why)` | Adds `globs` to a claimed task's `files` at once when no other task at work is in the way, sending `task.files`; otherwise refuses and leaves a question for the organiser ([asking for more files](../hived-contract.md#asking-for-more-files)) |
 | `ask(question, task?, about?, context?)` / `answer(id, text)` | Questions. `about: "hive"` marks a question about hive itself. An open question puts its task in `needs-you`, unless it is in `spec`, `needs-you` or `done` |
 | `roundup()` | Status counts, ready tasks, open questions, next step ([roundup](roundup.md)) |
 | `add_task(…)` / `edit_task(id, …)` / `remove_task(id)` | Change the board's tasks; hived gives out the ids and never reuses one |
@@ -51,7 +52,7 @@ Every route checks the `Host` header. Reads need no login. Write routes, marked 
 | `POST /events` | Hooks send events here (no token) |
 | `POST /gate`, `POST /gate/release` | Stop gates ask for a slot and give it back ([one gate at a time](hooks.md#one-gate-at-a-time)); no token |
 | `GET /api/build`, `POST /api/handover` | The serving build; a newer hived takes the port over (token) |
-| `GET /api/projects`, `GET /api/projects/{p}` | Current state as JSON. The project route also has `gates` and `overlaps` |
+| `GET /api/projects`, `GET /api/projects/{p}` | Current state as JSON. The project route also has `gates`, `overlaps` and `widened` |
 | `GET /api/projects/{p}/stream` | Live stream of events (server-sent events) |
 | `GET /api/projects/{p}/events` | Events for a task timeline or a retro, with `after`, `task`, `kind` and `limit` filters |
 | `GET /api/presets` | The presets in `templates/presets/` |
