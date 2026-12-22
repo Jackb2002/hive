@@ -221,6 +221,13 @@ pub fn main_checkout(dir: &Path) -> PathBuf {
     resolve().unwrap_or_else(|| dir.to_path_buf())
 }
 
+/// Whether `dir` is in a linked worktree: its main checkout's same folder is somewhere else.
+/// `false` outside git.
+pub fn in_linked_worktree(dir: &Path) -> bool {
+    let main = main_checkout(dir);
+    main != dir && real_path(&main).ok() != real_path(dir).ok()
+}
+
 /// The branch `dir`'s checkout is on when that isn't the repository's default branch
 /// (`origin/HEAD`, else `main`, else `master`), or `"detached HEAD"`. `None` on the default
 /// branch, or outside git. The board mirror only syncs on the default branch, so it never

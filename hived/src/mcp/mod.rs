@@ -27,8 +27,8 @@ pub mod project;
 
 use crate::tools::{HiveTools, Listed, TaskView, ToolError, ToolResult};
 use params::{
-    AddTaskParams, AnswerParams, AskParams, ClaimTaskParams, EditTaskParams, ListTasksParams,
-    MoveTaskParams, SetRulesParams, TaskIdParams, TickParams,
+    AddTaskParams, AnswerParams, AskParams, ClaimTaskParams, DecideParams, EditTaskParams,
+    ListTasksParams, MoveTaskParams, SetRulesParams, TaskIdParams, TickParams,
 };
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
@@ -148,14 +148,18 @@ impl<T: HiveTools + Send + Sync + 'static> HiveServer<T> {
         description = "Add a task to the board. hived gives it the next id (T<n>) and returns it. `depends` must name tasks already on the board; `stage` is planned unless you pass backlog or spec."
     )]
     async fn add_task(&self, Parameters(p): Parameters<AddTaskParams>) -> CallToolResult {
-        self.run(move |t| t.add_task(p.into())).await
+        self.run(move |t| with_risk(t, t.add_task(p.into())?)).await
     }
 
     #[tool(
         description = "Change a task's title, spec, files, done-when items, depends or role; only the fields you pass change. A new done_when list keeps the tick of any item whose text is unchanged. Stage, claim and ticks change only through claim_task, move_task, release_task and tick."
     )]
     async fn edit_task(&self, Parameters(p): Parameters<EditTaskParams>) -> CallToolResult {
-        self.run(move |t| t.edit_task(p.into())).await
+        self.run(move |t| {
+            let risk = p.risk;
+            with_risk(t, t.edit_task_risk(p.into(), risk)?)
+        })
+        .await
     }
 
     #[tool(
@@ -174,6 +178,13 @@ impl<T: HiveTools + Send + Sync + 'static> HiveServer<T> {
     }
 
     #[tool(
+        description = "For the organiser, under `[organiser] conveyor = \"on\"`: make a call for the person and record it with a one-line reason, before (start, merge) or as (answer, tick) you act on it. start and merge only record: you then start the child, or run /hive:merge. Only low-risk tasks; a task with no risk level counts as high. pass records that you can't settle it, so it's the person's. Refused for child sessions."
+    )]
+    async fn decide(&self, Parameters(p): Parameters<DecideParams>) -> CallToolResult {
+        self.run(move |t| t.decide(p.into())).await
+    }
+
+    #[tool(
         description = "Replace the board's rules (one line each) and, when given, its intro text."
     )]
     async fn set_rules(&self, Parameters(p): Parameters<SetRulesParams>) -> CallToolResult {
@@ -187,13 +198,19 @@ impl<T: HiveTools + Send + Sync + 'static> HiveServer<T> {
 )]
 impl<T: HiveTools + Send + Sync + 'static> ServerHandler for HiveServer<T> {}
 
-/// Each view with its `overlaps`.
+/// Each view with its `overlaps` and `risk`.
 fn listed<T: HiveTools>(tools: &T, views: Vec<TaskView>) -> ToolResult<Vec<Listed>> {
     let mut overlaps = tools.overlaps()?;
+    let risks = tools.risks()?;
     Ok(views
         .into_iter()
-        .map(|v| Listed::new(v, &mut overlaps))
+        .map(|v| Listed::new(v, &mut overlaps).with_risk(&risks))
         .collect())
+}
+
+/// `view` with its `risk`.
+fn with_risk<T: HiveTools>(tools: &T, view: TaskView) -> ToolResult<Listed> {
+    Ok(Listed::new(view, &mut Default::default()).with_risk(&tools.risks()?))
 }
 
 fn error_result(message: String) -> CallToolResult {
@@ -260,6 +277,9 @@ impl HiveTools for Unavailable {
         Err((self.error)())
     }
     fn roundup(&self) -> ToolResult<crate::tools::Roundup> {
+        Err((self.error)())
+    }
+    fn decide(&self, _: crate::tools::DecideInput) -> ToolResult<crate::tools::Decision> {
         Err((self.error)())
     }
     fn add_task(&self, _: crate::tools::AddTaskInput) -> ToolResult<crate::tools::TaskView> {

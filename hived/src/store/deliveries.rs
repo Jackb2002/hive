@@ -7,19 +7,21 @@
 //! `delivery_floor` (the newest id when migration 0005 ran) are never pending.
 
 use super::*;
-use crate::event::{EventData, EventKind};
+use crate::event::{DecidedData, EventData, EventKind, ReturnedData};
 use crate::http::{ActionError, Delivery, DeliveryTarget, YOU};
+use crate::tools::DecideAction;
 use rusqlite::TransactionBehavior;
 use serde_json::json;
 
 /// The event kinds that are actions to deliver when `you` made them.
-const ACTIONS: [EventKind; 6] = [
+const ACTIONS: [EventKind; 7] = [
     EventKind::StartRequested,
     EventKind::MergeApproved,
     EventKind::TaskStage,
     EventKind::TaskTick,
     EventKind::QuestionAnswered,
     EventKind::TaskRelease,
+    EventKind::DecisionReturned,
 ];
 
 /// The key `POST /events` and the events-file import set in `data` on events that claim to be
@@ -32,9 +34,14 @@ pub const UNVERIFIED: &str = "unverified";
 pub fn mark_unverified(e: &mut Event) {
     // hived writes its own start.requested straight to the table: one that comes in over
     // POST /events or an events file is never the person's, whoever it names.
-    if e.kind == EventKind::ActionDelivered
-        || e.kind == EventKind::StartRequested
-        || e.agent.as_deref() == Some(YOU)
+    // Decisions and their send-backs are the same: only `decide` and the dashboard write them.
+    if matches!(
+        e.kind,
+        EventKind::ActionDelivered
+            | EventKind::StartRequested
+            | EventKind::OrganiserDecided
+            | EventKind::DecisionReturned
+    ) || e.agent.as_deref() == Some(YOU)
     {
         if !e.data.is_object() {
             e.data = json!({});
@@ -178,8 +185,9 @@ fn resolve(
 ) -> rusqlite::Result<Option<Delivery>> {
     let id = e.id.unwrap_or_default();
     let view = e.task.as_ref().and_then(|t| views.get(t));
-    // A finished task has nothing left to act on.
-    if view.is_some_and(|v| v.task.stage == Stage::Done) {
+    // A finished task has nothing left to act on. A decision sent back still does: a merge is
+    // usually done by then.
+    if view.is_some_and(|v| v.task.stage == Stage::Done) && e.kind != EventKind::DecisionReturned {
         return Ok(None);
     }
     let t = e.task.clone().unwrap_or_default();
@@ -320,6 +328,10 @@ fn resolve(
             // Nobody held it with a session: nobody to tell.
             None => return Ok(None),
         },
+        (EventKind::DecisionReturned, Some(EventData::Returned(r))) => {
+            question = decided(conn, project, r.event)?.and_then(|d| d.question);
+            (organiser.clone(), sent_back(conn, project, view, e, &r)?)
+        }
         _ => return Ok(None),
     };
     let mut gone = match &to.session {
@@ -350,8 +362,111 @@ fn resolve(
     }))
 }
 
-/// The actions by you after the floor, not taken, not on a `done` task, oldest first; with
-/// `only`, just that event.
+/// The data of the verified decision with event id `event`.
+fn decided(conn: &Connection, project: &str, event: i64) -> rusqlite::Result<Option<DecidedData>> {
+    let data: Option<String> = conn
+        .query_row(
+            "SELECT data FROM events
+             WHERE project = ?1 AND id = ?2 AND kind = 'organiser.decided'
+               AND json_extract(data, '$.unverified') IS NULL",
+            params![project, event],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(data.and_then(|d| serde_json::from_str(&d).ok()))
+}
+
+/// What the organiser is told when the person sends a decision back.
+fn sent_back(
+    conn: &Connection,
+    project: &str,
+    view: Option<&TaskView>,
+    e: &Event,
+    r: &ReturnedData,
+) -> rusqlite::Result<String> {
+    let t = e.task.as_deref().unwrap_or("the task");
+    let was = decided(conn, project, r.event)?;
+    let was = was.as_ref();
+    let text = was.and_then(|d| d.text.as_deref()).unwrap_or_default();
+    let why = was
+        .map(|d| format!(" (your reason: {})", quoted(&d.reason)))
+        .unwrap_or_default();
+    let note = r
+        .note
+        .as_deref()
+        .filter(|n| !n.trim().is_empty())
+        .map(|n| format!(", with this note: {}", quoted(n)))
+        .unwrap_or_default();
+    let (what, then) = match r.action {
+        DecideAction::Start => (
+            format!("to start {t}"),
+            format!(
+                "Stop {t}, tell its child session to stop, and ask the person before it goes on."
+            ),
+        ),
+        DecideAction::Merge => (
+            format!("to merge {t}"),
+            format!(
+                "If {t} isn't merged yet, don't merge it. If it is, ask the person whether to \
+                 revert it: never revert or reset it by yourself."
+            ),
+        ),
+        DecideAction::Answer => {
+            let q = was.and_then(|d| d.question.as_deref()).unwrap_or("a question");
+            let asked: Option<String> = conn
+                .query_row(
+                    "SELECT text FROM questions WHERE project = ?1 AND id = ?2",
+                    params![project, q],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let asked = asked
+                .map(|a| format!(" ({})", quoted(&a)))
+                .unwrap_or_default();
+            (
+                format!("to answer {q}{asked} with {}", quoted(text)),
+                "The question is open again and the person answers it: tell the session that \
+                 asked to wait for their answer."
+                    .to_string(),
+            )
+        }
+        DecideAction::Tick => {
+            let item = was.and_then(|d| d.item).unwrap_or_default();
+            let still_ticked = view
+                .and_then(|v| v.task.done_when.get((item as usize).wrapping_sub(1)))
+                .is_some_and(|c| c.done && c.text == text);
+            let then = if still_ticked {
+                format!(
+                    "The tick is still on the board: ask the person to do that check themselves, \
+                     and don't count it as checked."
+                )
+            } else {
+                "The check is unticked and the person does it: don't tick it yourself.".to_string()
+            };
+            (
+                format!("to tick {t}'s done-when item {item}: {}", quoted(text)),
+                then,
+            )
+        }
+        DecideAction::Settle => (
+            format!("on this: {}", quoted(text)),
+            "Undo it if it can be undone; if it can't, ask the person what to do.".to_string(),
+        ),
+        // Never sent back.
+        DecideAction::Pass => ("to pass it on".to_string(), String::new()),
+    };
+    let risk = e
+        .task
+        .as_deref()
+        .map(|t| format!(" {t} is high risk now."))
+        .unwrap_or_default();
+    Ok(format!(
+        "The person sent back your decision {what}{why} on the hive dashboard{note}. {then}{risk}"
+    ))
+}
+
+/// The actions by you after the floor, not taken, not on a `done` task (a decision sent back
+/// excepted), oldest first; with `only`, just that event.
 fn candidates(conn: &Connection, project: &str, only: Option<i64>) -> rusqlite::Result<Vec<Event>> {
     let floor = floor(conn)?;
     let kinds: Vec<String> = ACTIONS
@@ -365,8 +480,9 @@ fn candidates(conn: &Connection, project: &str, only: Option<i64>) -> rusqlite::
              WHERE project = ?1 AND id > ?2 AND agent = ?3 AND kind IN ({})
                AND json_extract(data, '$.{UNVERIFIED}') IS NULL
                AND (?4 IS NULL OR id = ?4)
-               AND NOT EXISTS (SELECT 1 FROM tasks t
-                               WHERE t.project = e.project AND t.id = e.task AND t.stage = 'done')
+               AND (kind = 'decision.returned'
+                    OR NOT EXISTS (SELECT 1 FROM tasks t
+                               WHERE t.project = e.project AND t.id = e.task AND t.stage = 'done'))
              ORDER BY id",
             kinds.join(", ")
         ))?
@@ -600,6 +716,7 @@ mod tests {
             project: Some("kiln".into()),
             session: Some(session.into()),
             actor: None,
+            worktree: false,
         }
     }
 
@@ -956,6 +1073,7 @@ mod trust_tests {
             project: Some("kiln".into()),
             session: Some("s-t1".into()),
             actor: None,
+            worktree: false,
         };
         me.claim_task(ClaimTaskInput {
             id: "T1".into(),

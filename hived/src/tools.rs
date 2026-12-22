@@ -5,7 +5,7 @@
 //! One `hived --mcp` process serves one project: the one whose `hive.toml` is in its working
 //! directory (a worktree counts), identified by `project.name`. So no tool takes a project.
 
-use crate::model::{Level, Question, QuestionAbout, Role, Stage, Task};
+use crate::model::{Level, Question, QuestionAbout, Risk, Role, Stage, Task};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -89,6 +89,9 @@ pub struct AddTaskInput {
     /// `backlog`, `spec` or `planned` (the default).
     #[serde(default)]
     pub stage: Option<Stage>,
+    /// `low` or `high`; none counts as high.
+    #[serde(default)]
+    pub risk: Option<Risk>,
 }
 
 /// `edit_task` (T24): only the fields given change.
@@ -110,6 +113,83 @@ pub struct EditTaskInput {
     #[serde(default, deserialize_with = "double_option")]
     pub role: Option<Option<Role>>,
 }
+
+/// What `decide` records (docs/components/organiser.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DecideAction {
+    Start,
+    Merge,
+    Answer,
+    Tick,
+    Settle,
+    Pass,
+}
+
+impl DecideAction {
+    pub const ALL: [DecideAction; 6] = [
+        DecideAction::Start,
+        DecideAction::Merge,
+        DecideAction::Answer,
+        DecideAction::Tick,
+        DecideAction::Settle,
+        DecideAction::Pass,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DecideAction::Start => "start",
+            DecideAction::Merge => "merge",
+            DecideAction::Answer => "answer",
+            DecideAction::Tick => "tick",
+            DecideAction::Settle => "settle",
+            DecideAction::Pass => "pass",
+        }
+    }
+}
+
+/// `decide` (T21): a call the organiser makes for the person.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DecideInput {
+    pub action: DecideAction,
+    /// One line: why.
+    pub reason: String,
+    #[serde(default)]
+    pub task: Option<String>,
+    #[serde(default)]
+    pub question: Option<String>,
+    /// 1-based position of a done-when item, for `tick`.
+    #[serde(default)]
+    pub item: Option<u32>,
+    /// The answer, or what was decided.
+    #[serde(default)]
+    pub text: Option<String>,
+}
+
+/// A recorded decision, as `decide` and the project route answer it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Decision {
+    /// The `organiser.decided` event's id.
+    pub event: i64,
+    pub ts: String,
+    pub action: DecideAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<u32>,
+    pub reason: String,
+    /// The answer, the ticked item's text, or what was decided.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// The person sent it back.
+    #[serde(default)]
+    pub returned: bool,
+}
+
+/// Each task's risk level, by task id; tasks with none are left out.
+pub type Risks = BTreeMap<String, Risk>;
 
 /// For a field where absent (`None`), `null` (`Some(None)`) and a value differ.
 pub fn double_option<'de, T, D>(d: D) -> Result<Option<Option<T>>, D::Error>
@@ -185,21 +265,33 @@ pub struct Overlap {
 /// Overlaps by the id of the task they're listed on.
 pub type Overlaps = BTreeMap<String, Vec<Overlap>>;
 
-/// A [`TaskView`] as `list_tasks`, `next_ready`, `claim_task` and the project route answer it:
-/// with `overlaps` when there are any.
+/// A [`TaskView`] as the tools and the task routes answer it: with `overlaps` when there are
+/// any, and `risk` when it has one.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Listed {
     #[serde(flatten)]
     pub view: TaskView,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overlaps: Vec<Overlap>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<Risk>,
 }
 
 impl Listed {
     /// `view` with its entry in `overlaps`, if it has one.
     pub fn new(view: TaskView, overlaps: &mut Overlaps) -> Self {
         let overlaps = overlaps.remove(&view.task.id).unwrap_or_default();
-        Listed { view, overlaps }
+        Listed {
+            view,
+            overlaps,
+            risk: None,
+        }
+    }
+
+    /// With its entry in `risks`, if it has one.
+    pub fn with_risk(mut self, risks: &Risks) -> Self {
+        self.risk = risks.get(&self.view.task.id).copied();
+        self
     }
 }
 
@@ -264,6 +356,9 @@ pub enum ToolError {
     /// used, so hived serves no board for it (`mcp::project::is_scratch`).
     #[error("this is a scratch project, so hive is off; set HIVE_DB to use a test database")]
     ScratchProject,
+    /// `decide` refused: why.
+    #[error("{0}")]
+    NotDecided(String),
     #[error("storage: {0}")]
     Storage(String),
 }
@@ -348,11 +443,29 @@ pub trait HiveTools {
         Ok(Overlaps::new())
     }
 
+    /// The risk levels of the tasks that have one.
+    fn risks(&self) -> ToolResult<Risks> {
+        Ok(Risks::new())
+    }
+
+    /// `decide(action, reason, task?, question?, item?, text?)`: the organiser makes a call for
+    /// the person, under `[organiser] conveyor = "on"`, and it is recorded as
+    /// `organiser.decided` in the same transaction as what it does. Refused for a child session
+    /// (a linked worktree, or an open claim), but hived can't prove a caller is the organiser:
+    /// any session in the main checkout without a claim passes.
+    fn decide(&self, input: DecideInput) -> ToolResult<Decision> {
+        let _ = input;
+        Err(ToolError::NotDecided(
+            "this hived doesn't take decisions".into(),
+        ))
+    }
+
     /// [`claim_task`](Self::claim_task) with the warning its answer carries.
     fn claim_listed(&self, input: ClaimTaskInput) -> ToolResult<Listed> {
         Ok(Listed {
             view: self.claim_task(input)?,
             overlaps: vec![],
+            risk: None,
         })
     }
 
@@ -362,6 +475,21 @@ pub trait HiveTools {
     /// `edit_task(id, ...)`: changes the fields given; never the stage, claim or other ticks.
     /// Errors: `UnknownTask`, `BadTask`. Sends `task.edited` when something changed.
     fn edit_task(&self, input: EditTaskInput) -> ToolResult<TaskView>;
+
+    /// [`edit_task`](Self::edit_task) that can also change the risk level, in one change:
+    /// `Some(None)` clears it. A session may only raise it to `high`.
+    fn edit_task_risk(
+        &self,
+        input: EditTaskInput,
+        risk: Option<Option<Risk>>,
+    ) -> ToolResult<TaskView> {
+        match risk {
+            None => self.edit_task(input),
+            Some(_) => Err(ToolError::BadTask(
+                "this hived doesn't keep risk levels".into(),
+            )),
+        }
+    }
 
     /// `remove_task(id)`: deletes an unclaimed task nothing depends on, in `backlog`, `spec`,
     /// `planned`, `blocked` or `done`. Errors: `UnknownTask`, `CantRemove`. Sends `task.removed`.

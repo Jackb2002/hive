@@ -28,6 +28,7 @@ impl SqliteStore {
             project: Some(project.to_string()),
             session: None,
             actor: Some(YOU.to_string()),
+            worktree: false,
         })
     }
 
@@ -210,8 +211,9 @@ impl SqliteStore {
         &self,
         project: &str,
         input: EditTaskInput,
+        risk: Option<Option<crate::model::Risk>>,
     ) -> Result<TaskView, ActionError> {
-        Ok(self.acting_for(project)?.edit_task(input)?)
+        Ok(self.acting_for(project)?.edit_task_risk(input, risk)?)
     }
 
     pub(crate) fn remove_task_as_you(

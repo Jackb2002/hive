@@ -604,13 +604,11 @@ fn migration_0006_keeps_ids_the_counter_indexes_and_delivery_floor() {
         .unwrap();
     assert_eq!(floor_after, floor_before, "the delivery floor moved");
     assert_eq!(names(&conn, "index"), idx_before, "indexes changed");
-    // 0008 (T24) adds `boards`; nothing else may change.
-    let mut want = tables_before.clone();
-    want.push("boards".to_string());
-    want.sort();
-    let mut got = names(&conn, "table");
-    got.sort();
-    assert_eq!(got, want, "tables changed");
+    // No table is lost; later migrations may add their own.
+    let got = names(&conn, "table");
+    for table in &tables_before {
+        assert!(got.contains(table), "{table} is gone");
+    }
     let fk: Vec<(String, i64, String)> = conn
         .prepare("PRAGMA foreign_key_check")
         .unwrap()

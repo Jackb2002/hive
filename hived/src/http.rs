@@ -17,7 +17,9 @@ use crate::event::{Event, EventKind, NeedsYouReason};
 use crate::gate_queue::{Check, GateView, Queue};
 use crate::model::{Level, Question, Stage};
 use crate::settings::{self, Settings, SettingsError};
-use crate::tools::{AddTaskInput, BoardRules, EditTaskInput, SetRulesInput, TaskView, ToolError};
+use crate::tools::{
+    AddTaskInput, BoardRules, Decision, EditTaskInput, Listed, SetRulesInput, TaskView, ToolError,
+};
 use crate::upgrade::Server;
 use axum::extract::{FromRef, FromRequestParts, Path, Query, Request, State};
 use axum::http::request::Parts;
@@ -126,6 +128,18 @@ pub struct NeedsYouItem {
     pub since: String,
 }
 
+/// The project route's `conveyor` (T21): whether conveyor mode is on, what the organiser
+/// decided for the person, and which needs-you items it has yet to settle or pass on.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Conveyor {
+    pub on: bool,
+    /// The newest first; `pass` ones are left out.
+    pub decisions: Vec<Decision>,
+    /// The task and question ids of the needs-you items the organiser has first. An item is one
+    /// of them when its question id (else its task id) is here. Empty unless `on`.
+    pub with_organiser: Vec<String>,
+}
+
 /// Why a write route failed, and so its status: `404` unknown project, task or question,
 /// `400` bad input or bad move, `409` conflict, `500` anything else.
 #[derive(Debug, thiserror::Error)]
@@ -168,7 +182,8 @@ impl From<ToolError> for ActionError {
             | ToolError::NotReady { .. }
             | ToolError::FilesOverlap { .. }
             | ToolError::SerialFiles { .. }
-            | ToolError::BadTask(_) => ActionError::BadInput(text),
+            | ToolError::BadTask(_)
+            | ToolError::NotDecided(_) => ActionError::BadInput(text),
             ToolError::AlreadyClaimed { .. }
             | ToolError::AlreadyAnswered(_)
             | ToolError::NotClaimed { .. }
@@ -248,6 +263,28 @@ pub trait Store: Send + Sync + 'static {
     /// Each task's overlaps with running tasks, under `overlap = "rebase"`.
     fn overlaps(&self, _project: &str) -> anyhow::Result<crate::tools::Overlaps> {
         Ok(Default::default())
+    }
+
+    /// The risk levels of a project's tasks that have one.
+    fn risks(&self, _project: &str) -> anyhow::Result<crate::tools::Risks> {
+        Ok(Default::default())
+    }
+
+    /// Conveyor mode's part of the project route: off and empty without it.
+    fn conveyor(&self, _project: &str) -> anyhow::Result<Conveyor> {
+        Ok(Default::default())
+    }
+
+    /// The person sends back the organiser's decision `event` (T21): `404` when there's no
+    /// such decision, `409` when already sent back, `400` for a `pass`.
+    fn act_return_decision(
+        &self,
+        project: &str,
+        event: i64,
+        note: Option<String>,
+    ) -> Result<Decision, ActionError> {
+        let _ = (project, event, note);
+        Err(read_only())
     }
 
     fn project(&self, name: &str) -> anyhow::Result<Option<ProjectState>>;
@@ -355,6 +392,19 @@ pub trait Store: Send + Sync + 'static {
     fn act_edit_task(&self, project: &str, input: EditTaskInput) -> Result<TaskView, ActionError> {
         let _ = (project, input);
         Err(read_only())
+    }
+
+    /// [`act_edit_task`](Self::act_edit_task) that can also change the risk level.
+    fn act_edit_task_risk(
+        &self,
+        project: &str,
+        input: EditTaskInput,
+        risk: Option<Option<crate::model::Risk>>,
+    ) -> Result<TaskView, ActionError> {
+        match risk {
+            None => self.act_edit_task(project, input),
+            Some(_) => Err(read_only()),
+        }
     }
 
     /// `remove_task` as you (T24).
@@ -518,6 +568,10 @@ pub fn router_with(
         .route(&format!("{project}/tasks/{{id}}/release"), post(release))
         .route(&format!("{project}/tasks/{{id}}/approve"), post(approve))
         .route(&format!("{project}/questions/{{id}}/answer"), post(answer))
+        .route(
+            &format!("{project}/decisions/{{event}}/return"),
+            post(return_decision),
+        )
         .route(&format!("{project}/deliveries"), get(list_deliveries))
         .route(&format!("{project}/deliveries/{{event}}"), post(deliver))
         .route(
@@ -923,7 +977,8 @@ pub async fn get_project(State(store): State<SharedStore>, Path(p): Path<String>
 }
 
 /// The project route: [`get_project`]'s state, plus `gates` while any of the project's stop
-/// gates is running or queued (T20), and `overlaps` on the tasks that have some.
+/// gates is running or queued (T20), `overlaps` and `risk` on the tasks that have them, and
+/// `conveyor` (T21) while it is on or has decisions to show.
 async fn project_with_gates(State(app): State<AppState>, Path(p): Path<String>) -> Response {
     let name = p.clone();
     let state = match blocking(&app.store, move |s| s.project(&name)).await {
@@ -952,12 +1007,30 @@ async fn project_with_gates(State(app): State<AppState>, Path(p): Path<String>) 
         Ok(o) => o,
         Err(e) => return internal(e),
     };
+    let name = p.clone();
+    let (risks, conveyor) = match blocking(&app.store, move |s| {
+        Ok((s.risks(&name)?, s.conveyor(&name)?))
+    })
+    .await
+    {
+        Ok(x) => x,
+        Err(e) => return internal(e),
+    };
     if let Some(tasks) = body["tasks"].as_array_mut() {
         for t in tasks {
-            if let Some(o) = t["id"].as_str().and_then(|id| overlaps.get(id)) {
+            let Some(id) = t["id"].as_str().map(String::from) else {
+                continue;
+            };
+            if let Some(o) = overlaps.get(&id) {
                 t["overlaps"] = json!(o);
             }
+            if let Some(r) = risks.get(&id) {
+                t["risk"] = json!(r);
+            }
         }
+    }
+    if conveyor.on || !conveyor.decisions.is_empty() {
+        body["conveyor"] = json!(conveyor);
     }
     if !gates.is_empty() {
         body["gates"] = json!(gates);
@@ -1155,6 +1228,9 @@ pub struct EditBody {
     /// `null` clears the role.
     #[serde(default, deserialize_with = "crate::tools::double_option")]
     pub role: Option<Option<crate::model::Role>>,
+    /// `null` clears the risk level.
+    #[serde(default, deserialize_with = "crate::tools::double_option")]
+    pub risk: Option<Option<crate::model::Risk>>,
 }
 
 /// `GET /api/projects/{p}/rules`: the board's intro and rules.
@@ -1192,7 +1268,11 @@ pub async fn add_task(
         Ok(b) => b,
         Err(r) => return r,
     };
-    act(&store, move |s| s.act_add_task(&p, b)).await
+    act(&store, move |s| {
+        let view = s.act_add_task(&p, b)?;
+        with_risk(s, &p, view)
+    })
+    .await
 }
 
 /// `PATCH /api/projects/{p}/tasks/{id}` (body as `edit_task`, no id): the changed task.
@@ -1215,7 +1295,37 @@ pub async fn edit_task(
         depends: b.depends,
         role: b.role,
     };
-    act(&store, move |s| s.act_edit_task(&p, input)).await
+    act(&store, move |s| {
+        let view = s.act_edit_task_risk(&p, input, b.risk)?;
+        with_risk(s, &p, view)
+    })
+    .await
+}
+
+/// A task as the task routes answer it: with its `risk` when it has one.
+fn with_risk(s: &dyn Store, project: &str, view: TaskView) -> Result<Listed, ActionError> {
+    Ok(Listed::new(view, &mut Default::default()).with_risk(&s.risks(project)?))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ReturnBody {
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// `POST /api/projects/{p}/decisions/{event}/return` `{note?}`: the person sends back the
+/// organiser's decision, as you. The decision, now `returned`.
+pub async fn return_decision(
+    _: Authorized,
+    State(store): State<SharedStore>,
+    Path((p, event)): Path<(String, i64)>,
+    body: String,
+) -> Response {
+    let b: ReturnBody = match parse_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    act(&store, move |s| s.act_return_decision(&p, event, b.note)).await
 }
 
 /// `DELETE /api/projects/{p}/tasks/{id}`: the task as it was.

@@ -4,10 +4,11 @@ use super::tools_impl::load_questions;
 use super::*;
 use crate::event::{AgentData, EventData, EventKind, NeedsYouReason};
 use crate::http::{
-    ActionError, AgentView, Delivery, EventFilter, NeedsYouItem, ProjectState, ProjectSummary,
-    Store,
+    ActionError, AgentView, Conveyor, Delivery, EventFilter, NeedsYouItem, ProjectState,
+    ProjectSummary, Store,
 };
 use crate::model::Question;
+use crate::tools::{Decision, Risks};
 use std::collections::BTreeMap;
 
 /// How many events `ProjectState` carries.
@@ -410,7 +411,16 @@ impl Store for SqliteStore {
         project: &str,
         input: crate::tools::EditTaskInput,
     ) -> Result<TaskView, ActionError> {
-        self.edit_task_as_you(project, input)
+        self.edit_task_as_you(project, input, None)
+    }
+
+    fn act_edit_task_risk(
+        &self,
+        project: &str,
+        input: crate::tools::EditTaskInput,
+        risk: Option<Option<crate::model::Risk>>,
+    ) -> Result<TaskView, ActionError> {
+        self.edit_task_as_you(project, input, risk)
     }
 
     fn act_remove_task(&self, project: &str, id: &str) -> Result<TaskView, ActionError> {
@@ -427,6 +437,23 @@ impl Store for SqliteStore {
 
     fn deliveries(&self, project: &str) -> anyhow::Result<Option<Vec<Delivery>>> {
         self.pending_deliveries(project)
+    }
+
+    fn risks(&self, project: &str) -> anyhow::Result<Risks> {
+        Ok(load_risks(&self.lock(), project)?)
+    }
+
+    fn conveyor(&self, project: &str) -> anyhow::Result<Conveyor> {
+        self.conveyor_of(project)
+    }
+
+    fn act_return_decision(
+        &self,
+        project: &str,
+        event: i64,
+        note: Option<String>,
+    ) -> Result<Decision, ActionError> {
+        self.return_decision(project, event, note)
     }
 
     fn act_deliver(

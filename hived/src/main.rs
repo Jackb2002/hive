@@ -211,6 +211,8 @@ async fn serve_mcp() -> Result<()> {
         .with_project(&project.name)
         .with_env_session();
     let store = tokio::task::spawn_blocking(move || -> Result<_> {
+        // A child session: it may not `decide` (conveyor mode).
+        let store = store.with_worktree(mcp::project::in_linked_worktree(&cwd));
         register(&store, &project)?;
         eprintln!(
             "hived --mcp: project `{}` at {}, database {}",

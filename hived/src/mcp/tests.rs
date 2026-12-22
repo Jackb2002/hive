@@ -304,6 +304,7 @@ async fn lists_every_tool_with_its_schema() {
             "answer",
             "ask",
             "claim_task",
+            "decide",
             "edit_task",
             "get_rules",
             "list_tasks",

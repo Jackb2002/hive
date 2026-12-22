@@ -163,6 +163,14 @@ main { padding: 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap:
 .need .checks { margin-top: 2px; }
 .need .detail { color: var(--muted); }
 .need .age { margin-left: auto; color: var(--faint); font-size: 12px; white-space: nowrap; }
+/* Conveyor mode: what the organiser has first, and what it decided. */
+.needs .with-organiser { margin-top: 12px; }
+.needs h2 + .with-organiser { margin-top: 10px; }
+.needs .with-organiser h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.decisions { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+.decided-row { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
+.decided-what { min-width: 0; overflow-wrap: anywhere; }
+.decided-row .age { margin-left: auto; color: var(--faint); font-size: 12px; white-space: nowrap; }
 .reason {
   font-size: 11px; font-weight: 650; letter-spacing: .03em; text-transform: uppercase;
   color: var(--needs); white-space: nowrap;

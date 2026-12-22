@@ -7,10 +7,10 @@
 //! `Stage::ALL` / `Level::ALL`, so their names can't drift either; `QuestionAbout`'s is checked
 //! against serde by a test.
 
-use crate::model::{Level, QuestionAbout, Role, Stage};
+use crate::model::{Level, QuestionAbout, Risk, Role, Stage};
 use crate::tools::{
-    AddTaskInput, AnswerInput, AskInput, ClaimTaskInput, EditTaskInput, ListTasksInput,
-    MoveTaskInput, SetRulesInput, TaskIdInput, TickInput,
+    AddTaskInput, AnswerInput, AskInput, ClaimTaskInput, DecideAction, DecideInput, EditTaskInput,
+    ListTasksInput, MoveTaskInput, SetRulesInput, TaskIdInput, TickInput,
 };
 use rmcp::schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::Deserialize;
@@ -57,6 +57,36 @@ impl JsonSchema for Role {
             "type": "string",
             "enum": names,
             "description": "Who does the task (docs/roles.md); none means developer",
+        })
+    }
+}
+
+impl JsonSchema for Risk {
+    fn schema_name() -> Cow<'static, str> {
+        "Risk".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        let names: Vec<&str> = Risk::ALL.iter().map(|r| r.as_str()).collect();
+        json_schema!({
+            "type": "string",
+            "enum": names,
+            "description": "How much the task could do harm (docs/components/organiser.md); none counts as high",
+        })
+    }
+}
+
+impl JsonSchema for DecideAction {
+    fn schema_name() -> Cow<'static, str> {
+        "DecideAction".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        let names: Vec<&str> = DecideAction::ALL.iter().map(|a| a.as_str()).collect();
+        json_schema!({
+            "type": "string",
+            "enum": names,
+            "description": "start or merge a low-risk task, answer a question, tick a manual check, settle another decision, or pass it to the person",
         })
     }
 }
@@ -243,6 +273,9 @@ pub struct AddTaskParams {
     /// `backlog`, `spec` or `planned` (the default).
     #[serde(default)]
     pub stage: Option<Stage>,
+    /// `low` or `high`; omit and it counts as high.
+    #[serde(default)]
+    pub risk: Option<Risk>,
 }
 
 impl From<AddTaskParams> for AddTaskInput {
@@ -255,6 +288,7 @@ impl From<AddTaskParams> for AddTaskInput {
             depends: p.depends,
             role: p.role,
             stage: p.stage,
+            risk: p.risk,
         }
     }
 }
@@ -278,6 +312,9 @@ pub struct EditTaskParams {
     /// A role to set; `null` clears it (back to the default developer).
     #[serde(default, deserialize_with = "crate::tools::double_option")]
     pub role: Option<Option<Role>>,
+    /// You may only raise it to `high`; only the person can lower it, on the dashboard.
+    #[serde(default, deserialize_with = "crate::tools::double_option")]
+    pub risk: Option<Option<Risk>>,
 }
 
 impl From<EditTaskParams> for EditTaskInput {
@@ -290,6 +327,40 @@ impl From<EditTaskParams> for EditTaskInput {
             done_when: p.done_when,
             depends: p.depends,
             role: p.role,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct DecideParams {
+    pub action: DecideAction,
+    /// One line: why.
+    pub reason: String,
+    /// The task, `T3`: for start, merge, tick, settle and pass.
+    #[serde(default)]
+    pub task: Option<String>,
+    /// The question, `Q3`: for answer and pass.
+    #[serde(default)]
+    pub question: Option<String>,
+    /// For tick: the done-when item's position, from 1.
+    #[serde(default)]
+    #[schemars(range(min = 1))]
+    pub item: Option<u32>,
+    /// For answer: the answer. For settle: what you decided.
+    #[serde(default)]
+    pub text: Option<String>,
+}
+
+impl From<DecideParams> for DecideInput {
+    fn from(p: DecideParams) -> Self {
+        DecideInput {
+            action: p.action,
+            reason: p.reason,
+            task: p.task,
+            question: p.question,
+            item: p.item,
+            text: p.text,
         }
     }
 }

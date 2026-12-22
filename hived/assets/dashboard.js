@@ -214,7 +214,7 @@ function flushHeld() {
   keepFocus(() => fns.forEach((f) => { try { f(); } catch (e) { console.error(e); } }));
 }
 
-const onCards = (e) => !!e.target?.closest?.("#needs, #board, #drawer, .project-card");
+const onCards = (e) => !!e.target?.closest?.("#needs, #decided, #board, #drawer, .project-card");
 const release = () => { if (hands.down) { hands.down = 0; hands.moved = Date.now(); } };
 document.addEventListener("pointerdown", (e) => {
   // Only a plain left press: a right- or ctrl-click opens a menu that eats the release.
@@ -530,7 +530,7 @@ function summary(e) {
     case "task.stage": return `${STAGE_LABEL[d.from] || d.from} → ${STAGE_LABEL[d.to] || d.to}${d.reason ? ` · ${d.reason}` : ""}`;
     case "task.claim": return `claimed${e.agent ? ` by ${e.agent}` : ""}${e.branch ? ` on ${e.branch}` : ""}`;
     case "task.release": return "released";
-    case "task.tick": return `${d.done === false ? "unticked" : "ticked"} ${d.text || `item ${d.item}`}`;
+    case "task.tick": return `${d.done === false ? "unticked" : "ticked"} ${d.text || `item ${d.item}`}${d.by === "organiser" ? " (checked by organiser)" : ""}`;
     case "gate.run": {
       const gaveUp = d.result === "fail" && d.attempt > d.max;
       return `gate ${d.result}${gaveUp ? ", gave up" : ""} · attempt ${d.attempt} of ${d.max} · ${Math.round(d.seconds)}s`;
@@ -550,6 +550,8 @@ function summary(e) {
     case "task.edited": return `edited ${(d.fields || []).map((f) => f.replace("_", "-")).join(", ")}`;
     case "task.removed": return `removed: ${d.title || ""}`;
     case "rules.changed": return `board rules changed (${plural(d.count ?? 0, "rule")})`;
+    case "organiser.decided": return d.action === "pass" ? `organiser passed it to you: ${d.reason || ""}` : `decided by organiser: ${d.action === "settle" ? d.text || "" : decidedWhat(d)} · ${d.reason || ""}`;
+    case "decision.returned": return `decision sent back (${d.action})${d.note ? `: ${d.note}` : ""}`;
     case "tool.use": return d.tool || "tool";
     default: return "";
   }
@@ -557,7 +559,8 @@ function summary(e) {
 function kindClass(e) {
   if (e.kind === "gate.run") return e.data?.result === "pass" ? "k-gate-pass" : "k-gate-fail";
   if (e.kind === "merge.approved") return "k-gate-pass";
-  if (e.kind === "needs-you") return "k-needs";
+  if (e.kind === "needs-you" || e.kind === "decision.returned") return "k-needs";
+  if (e.kind === "organiser.decided") return "k-task";
   if (e.kind.startsWith("task.")) return "k-task";
   if (e.kind === "review.finding") return "k-review";
   if (e.kind.startsWith("question.")) return "k-question";
@@ -570,7 +573,7 @@ function kindClass(e) {
 function redraw() {
   keepFocus(() => {
     renderPauseCtl();
-    if (S.mode === "project" && $("board")) { renderNeeds(); renderBoard(); }
+    if (S.mode === "project" && $("board")) { renderNeeds(); renderDecided(); renderBoard(); }
     renderDrawer();
   });
 }
@@ -816,6 +819,8 @@ function renderPauseCtl() {
   const busy = !!S.ui.busy[key];
   const m = S.ui.msg[key];
   box.replaceChildren(...[
+    S.state.conveyor?.on ? h("span", { class: `badge ${p ? "warn" : "ok"}`, title: "Low-risk tasks start, merge and archive without asking you" },
+      p ? "conveyor on, paused" : "conveyor on") : null,
     p ? h("span", { class: "badge warn", title: `Paused by ${p.by}: gates skip on_stop, build and organise start nothing` },
       `Paused${p.since ? ` since ${p.since.replace("T", " ").replace(/:\d\dZ$/, "Z")}` : ""}`) : null,
     h("button", {
@@ -855,7 +860,7 @@ function renderHeader() {
   document.title = `${S.name}${settings ? " settings" : ""} · hive`;
   if (settings || !S.state) return;
   const agents = S.state.agents.length;
-  const needs = S.state.needs_you.length;
+  const needs = needsSplit().yours.length;
   if (S.state.paused) document.title = `⏸ ${document.title}`;
   sum.append(
     h("span", { id: "pausectl", class: "pausectl", style: "display:inline-flex;gap:8px;align-items:center;margin-right:12px" }),
@@ -908,6 +913,7 @@ function renderProjects() {
 function buildProjectSkeleton() {
   $("main").replaceChildren(
     h("section", { id: "needs", class: "needs calm", "aria-label": "Needs you" }),
+    h("section", { id: "decided", class: "panel decided", "aria-label": "Decided by organiser", hidden: true }),
     h("section", { "aria-label": "Board" },
       h("div", { class: "board-head" },
         h("h2", null, "Board"),
@@ -931,6 +937,7 @@ function renderProject() {
   if (S.mode !== "project" || !$("board")) return;
   keepFocus(() => {
     renderNeeds();
+    renderDecided();
     renderBoard();
     renderAgents();
     renderLog();
@@ -989,35 +996,104 @@ function needActions(n, t) {
   return out;
 }
 
+/** Needs-you items: yours, and those the organiser has first (conveyor mode). */
+function needsSplit() {
+  const first = new Set(S.state?.conveyor?.with_organiser || []);
+  const yours = [], organiser = [];
+  for (const n of S.state?.needs_you || []) (first.has(n.question ?? n.task) ? organiser : yours).push(n);
+  return { yours, organiser };
+}
+
+function needCard(n, byId) {
+  const t = n.task ? byId.get(n.task) : null;
+  const what = t ? `${t.id} ${t.title}` : n.task || n.question || "";
+  return h("div", { class: "need", dataset: { reason: n.reason }, ...(t ? dragAttrs(t) : {}) },
+    t ? grip(t) : null,
+    h("div", { class: "row" },
+      h("span", { class: "reason" }, REASON_LABEL[n.reason] || n.reason),
+      n.task
+        ? h("button", { class: "what link", type: "button", title: `Open ${n.task}`, onclick: () => openTask(n.task) }, what)
+        : h("span", { class: "what" }, what),
+      h("span", { class: "age", title: n.since }, ago(n.since))),
+    needDetail(n, t) ? h("div", { class: "detail" }, needDetail(n, t)) : null,
+    needActions(n, t),
+    t && S.dq?.id !== t.id ? actMsg(`drag:${t.id}`) : null);
+}
+
 function renderNeeds() {
   const el = $("needs");
-  const items = S.state?.needs_you || [];
+  const { yours, organiser } = needsSplit();
   const byId = tasksById();
-  if (!items.length) {
-    el.className = "needs calm";
-    el.replaceChildren(h("h2", null, "✓ Nothing needs you"));
-    return;
-  }
-  el.className = "needs";
-  el.replaceChildren(
-    h("h2", null, `Needs you · ${items.length}`),
-    h("div", { class: "needs-items" }, items.map((n) => {
-      const t = n.task ? byId.get(n.task) : null;
-      const what = t ? `${t.id} ${t.title}` : n.task || n.question || "";
-      return h("div", { class: "need", dataset: { reason: n.reason }, ...(t ? dragAttrs(t) : {}) },
-        t ? grip(t) : null,
-        h("div", { class: "row" },
-          h("span", { class: "reason" }, REASON_LABEL[n.reason] || n.reason),
-          n.task
-            ? h("button", { class: "what link", type: "button", title: `Open ${n.task}`, onclick: () => openTask(n.task) }, what)
-            : h("span", { class: "what" }, what),
-          h("span", { class: "age", title: n.since }, ago(n.since))),
-        needDetail(n, t) ? h("div", { class: "detail" }, needDetail(n, t)) : null,
-        needActions(n, t),
-        t && S.dq?.id !== t.id ? actMsg(`drag:${t.id}`) : null);
-    })),
-  );
+  const grid = (items) => h("div", { class: "needs-items" }, items.map((n) => needCard(n, byId)));
+  el.className = yours.length ? "needs" : "needs calm";
+  put(el,
+    h("h2", null, yours.length ? `Needs you · ${yours.length}` : "✓ Nothing needs you"),
+    yours.length ? grid(yours) : null,
+    organiser.length ? h("div", { class: "with-organiser" },
+      h("h3", null, `With the organiser first · ${organiser.length}`),
+      grid(organiser)) : null);
 }
+
+// ---------- decided by organiser (conveyor mode) ----------
+
+const DECISIONS_SHOWN = 5;
+
+/** What a decision did, in a few words. Its text is untrusted: shown as text only. */
+function decidedWhat(d) {
+  switch (d.action) {
+    case "start": return "started";
+    case "merge": return "merged";
+    case "answer": return `answered ${d.question || ""}: ${d.text || ""}`;
+    case "tick": return `ticked “${String(d.text || "").replace(/^Manual check:\s*/i, "")}” (checked by organiser)`;
+    case "settle": return `decided: ${d.text || ""}`;
+    default: return d.action || "";
+  }
+}
+
+/** One decision, with Send back; `where` keeps its form apart from the other list's. */
+function decisionLine(where, d) {
+  const key = `${where}:${d.event}:return`;
+  return h("li", null,
+    h("div", { class: "decided-row" },
+      d.task
+        ? h("button", { class: "tasklink", type: "button", onclick: () => openTask(d.task) }, d.task)
+        : h("span", { class: "mono muted" }, d.question || "project"),
+      h("span", { class: "decided-what" }, decidedWhat(d)),
+      h("span", { class: "age", title: d.ts }, ago(d.ts))),
+    h("div", { class: "faint small" }, d.reason),
+    d.returned
+      ? h("span", { class: "badge warn" }, "sent back")
+      : formAction(key, {
+        label: "Send back", openCls: "quiet", openStyle: "font-size: 0.85em; text-decoration: underline",
+        field: "input", placeholder: "what's wrong? (optional)", confirm: "Send back",
+        run: (note) => act(key, "Sent back", "POST", `/api/projects/${enc(S.name)}/decisions/${enc(d.event)}/return`, note ? { note } : {}),
+      }));
+}
+
+function renderDecided() {
+  const el = $("decided");
+  if (!el) return;
+  const all = S.state?.conveyor?.decisions || [];
+  el.hidden = !all.length;
+  if (!all.length) return;
+  const shown = S.ui.allDecisions ? all : all.slice(0, DECISIONS_SHOWN);
+  put(el,
+    h("h2", null, "Decided by organiser"),
+    h("ul", { class: "decisions" }, shown.map((d) => decisionLine("decided", d))),
+    all.length > shown.length
+      ? h("button", { class: "btn quiet", type: "button", "data-fk": "decided:all", onclick: () => { S.ui.allDecisions = true; redraw(); } }, `show all ${all.length}`)
+      : null);
+}
+
+/** "high risk", "low risk", or while conveyor is on "no risk level"; nothing on done tasks. */
+function riskBadge(t) {
+  if (t.stage === "done") return null;
+  if (t.risk) return h("span", { class: `badge ${t.risk === "high" ? "warn" : "plain"}` }, `${t.risk} risk`);
+  return S.state?.conveyor?.on
+    ? h("span", { class: "badge plain", title: "It counts as high until you set one" }, "no risk level")
+    : null;
+}
+
 
 function roleChip(role) {
   return role ? h("span", { class: "role-chip", title: "Role" }, ROLE_LABEL[role] || role) : null;
@@ -1049,6 +1125,8 @@ function cardMeta(t) {
   const bits = [];
   const ag = agentOn(t.id);
   if (t.role) bits.push(roleChip(t.role));
+  const risk = riskBadge(t);
+  if (risk) bits.push(risk);
   if (t.claim) {
     bits.push(h("span", { class: `level ${t.claim.level}` }, cap(t.claim.level)));
     bits.push(h("span", null, [t.claim.agent, ag?.model].filter(Boolean).join(" · ")));
@@ -1546,10 +1624,11 @@ function renderDrawer() {
   const need = needFor(t.id);
   const facts = [
     ["Stage", h("span", { class: "stage-pill", dataset: { stage: t.stage } }, STAGE_LABEL[t.stage]), ` · ${since(t.stage_since)}`],
-    need && ["Needs you", h("span", { class: "reason" }, REASON_LABEL[need.reason] || need.reason), needDetail(need, t) ? ` ${needDetail(need, t)}` : ""],
+    need && [needsSplit().organiser.includes(need) ? "With organiser" : "Needs you", h("span", { class: "reason" }, REASON_LABEL[need.reason] || need.reason), needDetail(need, t) ? ` ${needDetail(need, t)}` : ""],
     t.approved && ["Merge", h("span", { style: "color: var(--ok); white-space: normal" }, approvedLine(t))],
     t.blocked_reason && ["Blocked", t.blocked_reason],
     t.role && ["Role", roleChip(t.role)],
+    riskBadge(t) && ["Risk", riskBadge(t)],
     t.claim && ["Agent", h("span", { class: `level ${t.claim.level}` }, cap(t.claim.level)), ` ${t.claim.agent}${ag?.model ? ` · ${ag.model}` : ""} · claimed ${since(t.claim.since)}`],
     (t.claim?.branch || t.owner) && ["Branch", h("span", { class: "mono" }, t.claim?.branch || t.owner)],
     ["Spec", /^https?:\/\//.test(t.spec) ? h("a", { href: t.spec, target: "_blank", rel: "noopener" }, t.spec) : h("span", { class: "mono" }, t.spec || "—")],
@@ -1569,6 +1648,7 @@ function renderDrawer() {
   ].filter(Boolean);
 
   const tl = S.timeline && S.timeline.task === t.id ? S.timeline : null;
+  const decided = (S.state.conveyor?.decisions || []).filter((d) => d.task === t.id);
   put(drawer,
     h("button", { class: "close", type: "button", onclick: closeDrawer }, "Close"),
     h("div", { class: "mono muted" }, t.id),
@@ -1581,6 +1661,8 @@ function renderDrawer() {
         optionButtons("drawer", q),
         answerAction("drawer", q)))) : null,
     acts.length ? h("section", null, h("h2", null, "Actions"), h("div", { class: "acts" }, acts)) : null,
+    decided.length ? h("section", null, h("h2", null, "Decided by organiser"),
+      h("ul", { class: "decisions" }, decided.map((d) => decisionLine("drawer", d)))) : null,
     t.done_when.length ? h("section", null, h("h2", null, `Done when · ${t.done_when.filter((c) => c.done).length}/${t.done_when.length}`),
       h("ul", { class: "checks" }, t.done_when.map((c, i) => c.manual
         ? tickBox("drawer", t, c, i)
@@ -1687,6 +1769,9 @@ function openTaskForm(t) {
     ROLES.filter(([k]) => k !== "developer").map(([k, label]) => h("option", { value: k, selected: t?.role === k }, label)),
     h("option", { value: "developer", selected: t?.role === "developer" }, "Developer"));
   const stage = edit ? null : h("select", { name: "stage" }, STARTING.map((x) => h("option", { value: x }, STAGE_LABEL[x] || x)));
+  const risk = h("select", { name: "risk" },
+    [["", "Not set (counts as high)"], ["low", "Low"], ["high", "High"]].map(([v, label]) =>
+      h("option", { value: v, selected: (t?.risk || "") === v }, label)));
   const doneWhen = h("textarea", { name: "done_when", rows: 5, placeholder: "One item per line. Start one with “Manual check:” when a person must check it." });
   doneWhen.value = (t?.done_when || []).map((c) => c.text).join("\n");
   const msg = h("div", { class: "act-msg bad", role: "alert", hidden: true });
@@ -1704,6 +1789,7 @@ function openTaskForm(t) {
     if (!body.title) { msg.textContent = "A task needs a title."; msg.hidden = false; title.focus(); return; }
     if (role.value) body.role = role.value;
     if (!edit) {
+      if (risk.value) body.risk = risk.value;
       body.stage = stage.value;
       dialogSend(d, msg, "POST", path, body, (v) => `Added ${v.id}`).then((v) => { if (v) openTask(v.id); });
       return;
@@ -1717,6 +1803,7 @@ function openTaskForm(t) {
     if (!sameList(body.done_when, t.done_when.map((c) => c.text))) changed.done_when = body.done_when;
     // Back to "Developer (default)" sends null, which clears the role.
     if (role.value !== (t.role || "")) changed.role = role.value || null;
+    if (risk.value !== (t.risk || "")) changed.risk = risk.value || null;
     if (!Object.keys(changed).length) { closeBoardDialog(); return; }
     dialogSend(d, msg, "PATCH", `${path}/${enc(t.id)}`, changed, () => `Saved ${t.id}`);
   };
@@ -1743,6 +1830,7 @@ function openTaskForm(t) {
     bdField("Done when", doneWhen, edit ? "Ticks stay on items whose text you don't change." : null),
     h("div", { class: "bd-row" },
       bdField("Role", role),
+      bdField("Risk", risk),
       stage ? bdField("Starts in", stage) : null),
     bdField("Files", files, "Glob patterns, separated by commas."),
     bdField("Depends on", depends, "Task ids, separated by commas."),
@@ -1804,10 +1892,14 @@ const SETTING_DEFAULTS = {
   "organiser.max_children": "3",
   "organiser.archive_after_merge": "no",
   "organiser.overlap": "refuse",
+  "organiser.conveyor": "off",
+  "organiser.push_after_merge": "no",
 };
 const NUMBER_KEYS = { "checks.max_stop_retries": [0, 20], "organiser.max_children": [1, 32] };
 // Sections a preset sets; checks, files and the project's name stay yours.
 const PRESET_SECTIONS = ["roles", "workflow", "organiser"];
+// A preset leaves these as they are: it must never turn conveyor on.
+const PRESET_KEEPS = new Set(["organiser.conveyor", "organiser.push_after_merge"]);
 const NEEDS_YOU = [
   ["every-merge", "Every merge", "You approve each reviewed task before it's merged."],
   ["failures", "Only failures", "Clean reviews merge on their own; you hear about gates that give up and decisions."],
@@ -1931,7 +2023,7 @@ function applyPreset() {
   if (!p) return;
   const vals = parseToml(p.toml);
   for (const k of Object.keys(SETTING_DEFAULTS)) {
-    if (!PRESET_SECTIONS.includes(k.split(".")[0])) continue;
+    if (!PRESET_SECTIONS.includes(k.split(".")[0]) || PRESET_KEEPS.has(k)) continue;
     st.form[k] = k in vals ? String(vals[k]) : SETTING_DEFAULTS[k];
   }
   st.form["roles.enabled"] = normRoles(st.form["roles.enabled"]);
@@ -2081,7 +2173,16 @@ function renderSettings() {
         h("span", null, h("span", { class: "lbl" }, "Let overlapping tasks run at once"),
           h("span", { class: "hint" }, "Tasks that change the same files run side by side and are rebased at merge. Serial files still run one at a time.")),
         f["organiser.overlap"] !== "rebase" && f["organiser.overlap"] !== "refuse" ? h("span", { class: "badge warn" }, `now “${f["organiser.overlap"]}”`) : null),
-      yesNo("organiser.archive_after_merge", "Archive sessions after merge", "Task sessions are archived once their branch is merged.")),
+      yesNo("organiser.archive_after_merge", "Archive sessions after merge", "Task sessions are archived once their branch is merged."),
+      h("label", { class: "switch-row" },
+        h("input", {
+          type: "checkbox", checked: f["organiser.conveyor"] === "on", "data-fk": "set:organiser.conveyor",
+          onchange: (e) => setForm("organiser.conveyor", e.target.checked ? "on" : "off", true),
+        }),
+        h("span", null, h("span", { class: "lbl" }, "Conveyor"),
+          h("span", { class: "hint" }, "Low-risk tasks then start, merge and archive without asking you. High-risk tasks still wait for you.")),
+        f["organiser.conveyor"] !== "on" && f["organiser.conveyor"] !== "off" ? h("span", { class: "badge warn" }, `now “${f["organiser.conveyor"]}”`) : null),
+      yesNo("organiser.push_after_merge", "Push after merge", "Only used by conveyor.")),
 
     h("section", { class: "panel", "aria-label": "Checks" },
       h("h2", null, "Checks"),
@@ -2113,7 +2214,7 @@ function renderSettings() {
 function renderProjectsTick() { if (S.route.view === "projects") renderProjects(); }
 /** A held redraw may run after the view changed: only while the board is on the page. */
 function renderTimes() {
-  if (S.mode === "project" && $("board")) { renderNeeds(); renderBoard(); renderAgents(); }
+  if (S.mode === "project" && $("board")) { renderNeeds(); renderDecided(); renderBoard(); renderAgents(); }
 }
 
 $("scrim").addEventListener("click", closeDrawer);

@@ -1,6 +1,7 @@
 //! Events (docs/events.md): one JSON object per change. The dashboard is built from these.
 
 use crate::model::{Level, Stage, UnknownName};
+use crate::tools::DecideAction;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::str::FromStr;
@@ -55,10 +56,14 @@ pub enum EventKind {
     TaskRemoved,
     #[serde(rename = "rules.changed")]
     RulesChanged,
+    #[serde(rename = "organiser.decided")]
+    OrganiserDecided,
+    #[serde(rename = "decision.returned")]
+    DecisionReturned,
 }
 
 impl EventKind {
-    pub const ALL: [EventKind; 24] = [
+    pub const ALL: [EventKind; 26] = [
         EventKind::SessionStart,
         EventKind::SessionEnd,
         EventKind::AgentStart,
@@ -83,6 +88,8 @@ impl EventKind {
         EventKind::TaskEdited,
         EventKind::TaskRemoved,
         EventKind::RulesChanged,
+        EventKind::OrganiserDecided,
+        EventKind::DecisionReturned,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -111,6 +118,8 @@ impl EventKind {
             EventKind::TaskEdited => "task.edited",
             EventKind::TaskRemoved => "task.removed",
             EventKind::RulesChanged => "rules.changed",
+            EventKind::OrganiserDecided => "organiser.decided",
+            EventKind::DecisionReturned => "decision.returned",
         }
     }
 }
@@ -291,6 +300,28 @@ pub struct RulesData {
     pub count: usize,
 }
 
+/// `organiser.decided` (T21): a call the organiser made for the person, and why.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DecidedData {
+    pub action: DecideAction,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// `decision.returned` (T21): the person sent back the decision with event id `event`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReturnedData {
+    pub event: i64,
+    pub action: DecideAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
 /// `data` decoded for its kind.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EventData {
@@ -311,6 +342,8 @@ pub enum EventData {
     TaskTitle(TaskTitleData),
     Edited(EditedData),
     Rules(RulesData),
+    Decided(DecidedData),
+    Returned(ReturnedData),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -381,6 +414,8 @@ impl Event {
                 TaskAdded | TaskRemoved => EventData::TaskTitle(serde_json::from_value(d)?),
                 TaskEdited => EventData::Edited(serde_json::from_value(d)?),
                 RulesChanged => EventData::Rules(serde_json::from_value(d)?),
+                OrganiserDecided => EventData::Decided(serde_json::from_value(d)?),
+                DecisionReturned => EventData::Returned(serde_json::from_value(d)?),
             })
         };
         decode(data).map_err(|source| EventError::BadData { kind, source })
