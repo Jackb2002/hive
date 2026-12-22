@@ -468,11 +468,7 @@ impl SqliteStore {
     }
 
     /// Whether the session this store serves holds an open claim in the project: a child.
-    pub(super) fn holds_a_claim(
-        &self,
-        conn: &Connection,
-        project: &str,
-    ) -> rusqlite::Result<bool> {
+    pub(super) fn holds_a_claim(&self, conn: &Connection, project: &str) -> rusqlite::Result<bool> {
         let Some(session) = &self.session else {
             return Ok(false);
         };
@@ -497,8 +493,8 @@ impl SqliteStore {
             return Ok(());
         }
         let claims = open_claims(conn, project).map_err(storage)?;
-        let own = self.session.is_some()
-            && claims.get(id).is_some_and(|c| c.session == self.session);
+        let own =
+            self.session.is_some() && claims.get(id).is_some_and(|c| c.session == self.session);
         if own {
             return Err(ToolError::BadTask(format!(
                 "you hold the claim on {id}, so you can't change its risk"

@@ -4,8 +4,8 @@ use super::*;
 use crate::event::{EventKind, NeedsYouReason};
 use crate::model::{Question, QuestionAbout, QuestionStatus};
 use crate::tools::{
-    AddTaskInput, AnswerInput, AskInput, BoardRules, ClaimTaskInput, EditTaskInput, HiveTools,
-    DecideInput, Decision, ListTasksInput, Listed, MoveTaskInput, Risks, Roundup, SetRulesInput,
+    AddTaskInput, AnswerInput, AskInput, BoardRules, ClaimTaskInput, DecideInput, Decision,
+    EditTaskInput, HiveTools, ListTasksInput, Listed, MoveTaskInput, Risks, Roundup, SetRulesInput,
     TaskIdInput, TickInput, ToolResult,
 };
 use rusqlite::{Transaction, TransactionBehavior};
@@ -499,7 +499,9 @@ impl HiveTools for SqliteStore {
                     EventKind::TaskTick,
                     Some(&input.id),
                     claims.get(&input.id),
-                    self.mark_worktree(json!({"item": input.item, "text": text, "done": input.done})),
+                    self.mark_worktree(
+                        json!({"item": input.item, "text": text, "done": input.done}),
+                    ),
                 ),
             )?;
             self.view(tx, project, &input.id, policy)

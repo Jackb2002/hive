@@ -417,7 +417,9 @@ fn sent_back(
             ),
         ),
         DecideAction::Answer => {
-            let q = was.and_then(|d| d.question.as_deref()).unwrap_or("a question");
+            let q = was
+                .and_then(|d| d.question.as_deref())
+                .unwrap_or("a question");
             let asked: Option<String> = conn
                 .query_row(
                     "SELECT text FROM questions WHERE project = ?1 AND id = ?2",
