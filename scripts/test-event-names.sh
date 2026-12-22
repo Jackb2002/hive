@@ -83,6 +83,7 @@ reads() {
 reads "apostrophe kept" '[project]\nname = "Jack'\''s app"\n' "Jack's app"
 reads "comment, CRLF and byte order mark" '\357\273\277[project]\r\nname = "kiln"  # the "new" one\r\n' kiln
 reads "only the [project] table's name" '[checks]\nname = "no"\n\n[project]\nname = "yes"\n\n[roles]\nname = "no"\n' yes
+reads "leading slash kept" '[project]\nname = "/srv app"\n' '/srv app'
 reads "hash and ampersand kept" '[project]\nname = "a # b & c"\n' 'a # b & c'
 reads "backslashes left as written, like hived" '[project]\nname = "a\\\\b"\n' 'a\\b'
 
@@ -98,6 +99,28 @@ refused "escaped quote" 'name = "say \"hi\" now"'
 refused "escaped quote before a #" 'name = "say \" # hi"'
 refused "quote in a single-quoted string" "name = 'say \"hi\"'"
 refused "single-quoted string" "name = 'kiln'"
+
+toml '[project]\n'; printf '%s\n' 'name = "say \"hi\""' >> "$proj/hive.toml"
+HIVE_PORT="" HIVE_DEFAULT_PORT="$port" CLAUDE_PROJECT_DIR="$proj" bash "$here/event.sh" review.finding 2>&-
+[ $? = 0 ] && ok "refused with stderr closed: still exits 0" || bad "stderr closed: non-zero"
+toml "[project]\nname = \"$name\"\n"
+HIVE_PORT="$port" CLAUDE_PROJECT_DIR="$proj" bash "$here/event.sh" review.finding 2>&-
+[ "$(field "$log" .project)" = "$name" ] && ok "event sent with stderr closed" || bad "stderr closed: event lost"
+
+# A gate with a refused name still runs its checks, without a slot, and says so: after the errors
+# when they fail, to the person when they pass.
+gate() { # <on_stop>
+  toml '[project]\n'; printf '%s\n' 'name = "say \"hi\""' '[checks]' "on_stop = \"$1\"" >> "$proj/hive.toml"
+  printf '{"hook_event_name":"Stop","session_id":"s2"}' \
+    | HIVE_PORT="$port" CLAUDE_PROJECT_DIR="$proj" TMPDIR="$work" bash "$here/gate.sh" >"$work/out" 2>"$work/err"
+}
+gate "echo BROKEN; exit 1"; rc=$?
+[ "$rc" = 2 ] && [ ! -s "$log" ] && head -n 1 "$work/err" | grep -q '^hive gate failed' \
+  && tail -n 1 "$work/err" | grep -q 'ran without a slot.*name' && ! grep -q 'event not sent' "$work/err" \
+  && ok "failed gate: errors first, then why it had no slot" || bad "failed gate: rc=$rc $(cat "$work/err")"
+gate "true"; rc=$?
+[ "$rc" = 0 ] && jq -r .systemMessage "$work/out" | grep -q 'ran without a slot.*name' \
+  && ok "passed gate tells the person" || bad "passed gate: rc=$rc $(cat "$work/out" "$work/err")"
 
 # 6. No name at all stays quiet.
 toml '[project]\nspec = "x"\n'; send "$port"

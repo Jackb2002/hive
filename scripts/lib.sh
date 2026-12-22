@@ -128,12 +128,17 @@ hive_slot_take() {
   fi
   [[ "$port" =~ ^[0-9]+$ ]] && [ "${HIVE_GATE_SLOT:-}" != "$port" ] || return 0
   project="$(hive_project_name)"
+  if [ $? -eq 3 ]; then
+    hive_name_refused=1   # for hive_event
+    hive_slot_waited="ran without a slot, and its events are not sent: $hive_name_rule"
+    hive_slot_say "$hive_slot_waited"
+  fi
   [ -n "$project" ] || return 0
   limit="${HIVE_GATE_WAIT:-}"
   [[ "$limit" =~ ^[0-9]+$ ]] || limit=1800
   hive_slot_port="$port"
   hive_slot_id="$$-$RANDOM$RANDOM-$(date +%s)"
-  body="$(jq -cn --arg id "$hive_slot_id" --arg project "$project" \
+  body="$(MSYS2_ARG_CONV_EXCL='*' jq -cn --arg id "$hive_slot_id" --arg project "$project" \
     --arg branch "$(hive_git symbolic-ref --quiet --short HEAD 2>/dev/null)" \
     --arg session "${1:0:100}" --arg agent "${2:0:100}" --arg max "$(hive_get max_parallel)" \
     '{id: $id, project: $project, max_parallel: $max}

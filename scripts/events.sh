@@ -5,6 +5,8 @@
 # event and returns 0. A project name it refuses (see hive_project_name) is also said on stderr.
 # It reads the hook input from $input (session_id) when the caller has set it.
 
+hive_name_rule='write [project] name in hive.toml as name = "..." with no double quote in it.'
+
 # hive_project_name: `name` from the [project] table of hive.toml, the same name hived reads
 # (hived/src/mcp/project.rs): the text between double quotes, escapes left as written. A name
 # hived can't read whole (one with a `"` in it, or not in double quotes) is refused: nothing is
@@ -100,17 +102,15 @@ hive_event() {
   (
     [ -f "$HIVE_TOML" ] || exit 0
     command -v jq >/dev/null || exit 0
-    project="$(hive_project_name)" || {
-      [ $? -ne 3 ] || echo 'hive: event not sent: write [project] name in hive.toml as name = "..." with no double quote in it.' >&3
-      exit 0
-    }
+    project="$(hive_project_name)" || exit   # 3: refused, said below
     [ -n "$project" ] || exit 0
     # Cut to 200 characters here, so a huge session_id can't overflow jq's argument limit below.
     # jq does the cut: bash counts bytes without a UTF-8 locale, and UTF-16 units on Windows.
     session="$(printf '%s' "${input:-}" | jq -r '.session_id // empty | strings | .[0:200]' 2>/dev/null)"
     branch="$(hive_git symbolic-ref --quiet --short HEAD 2>/dev/null)"
     task="${5:-}"
-    line="$(jq -cn \
+    # MSYS2_ARG_CONV_EXCL: else Git Bash rewrites a name that starts with / as a Windows path.
+    line="$(MSYS2_ARG_CONV_EXCL='*' jq -cn \
       --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg project "$project" --arg kind "$1" --arg task "$task" \
       --arg agent "${3:-}" --arg level "${4:-}" --arg session "$session" --arg branch "$branch" \
       --argjson data "${2:-null}" \
@@ -131,6 +131,8 @@ hive_event() {
     trap '' XFSZ
     printf '%s\n' "$line" >> "$f" && exit 0
     [ -f "$f" ] && [[ "$size" =~ ^[0-9]+$ ]] && dd if=/dev/null of="$f" bs=1 seek="$size" count=0
-  ) 3>&2 2>/dev/null
+  ) 2>/dev/null
+  # A gate that has said it already (hive_slot_take) doesn't say it again above its errors.
+  [ $? -ne 3 ] || [ -n "${hive_name_refused:-}" ] || echo "hive: event not sent: $hive_name_rule" >&2
   return 0
 }
