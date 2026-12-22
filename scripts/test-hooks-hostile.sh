@@ -157,11 +157,11 @@ if [ -n "$RO" ]; then
   chmod 755 "$H3/.hive"
 else skip "H3 read-only .hive $NO_RO"; fi
 
-if [ -n "$LINKS" ] && [ -e /dev/full ]; then
+if [ -n "$LINKS" ]; then   # where there is no /dev/full (macOS) the link dangles, and opening it fails
 H4="$(mk_proj "$home_root/h4")"; mkdir -p "$H4/.hive"; ln -s /dev/full "$H4/.hive/events.jsonl"
 run "$H4" lifecycle.sh "$START" CLAUDE_PROJECT_DIR="$H4"
 verdict "H4 real, events.jsonl -> /dev/full: exit 0" 0 yes no "$H4/.hive/events.jsonl"
-else skip "H4 events.jsonl -> /dev/full (needs symlinks and /dev/full)"; fi
+else skip "H4 events.jsonl -> /dev/full $NO_LINKS"; fi
 
 H5="$(mk_proj "$home_root/h5")"; mkdir -p "$H5/.hive/events.jsonl"
 run "$H5" lifecycle.sh "$START" CLAUDE_PROJECT_DIR="$H5"

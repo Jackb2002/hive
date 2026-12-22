@@ -67,29 +67,35 @@ hive needs hived: the board lives only in its database, and every skill reads an
 The plugin starts `$HIVED` if set, else `hived` on PATH (`cargo install` puts it in `~/.cargo/bin`), else `hived/target/release/hived` in the clone. Details: [hived](components/hived.md#starting-it).
 
 ## Updating hived
-After pulling a new version, build it, put it in place and roll the dashboard over to it without waiting for sessions to end. `hived upgrade` runs the pending migrations on a copy of `~/.hive/hive.db` first and stops with the error if one fails, leaving the database as it was. Otherwise it migrates the database, asks the older hived serving port 7473 to hand over (that one keeps its MCP session) and serves the dashboard; the footer shows the serving build's version, commit and start time. A hived built before T19 can't hand over: the first time, `hived upgrade` waits (trying every 5 s) and serves once the old one's session ends.
+Try the new build on your database first, and put it on PATH only once that has worked: any session you open starts the `hived` on PATH, which migrates the live database without a trial run. Sessions can stay open; they carry on with the old build until they end. Use a terminal of your own, not a session, so `hived upgrade` outlives the session.
 
-Run `hived upgrade` in a terminal of your own, not from a session, so it outlives the session.
-
-**macOS and Linux**
-```bash
-cargo install --path "$HIVE/hived"
-nohup hived upgrade >> ~/.hive/upgrade.log 2>&1 &
-```
-
-**Windows** (Git Bash). A running `hived.exe` can't be overwritten, so `cargo install` fails with `Access is denied` while any session is open. It can be renamed, though: build into a folder nothing runs from, move the old one aside, and copy the new one into its place. Open sessions carry on with the old one until they end.
+**1. Build** into a folder nothing runs from, and copy the result to a name of its own (Git Bash on Windows):
 ```bash
 cargo build --release --manifest-path "$HIVE/hived/Cargo.toml" --target-dir "$HOME/.hive/target"
 ```
 Only once that has succeeded:
 ```bash
-bin="$HOME/.cargo/bin"
-rm -f "$bin"/hived.old-*.exe 2>/dev/null          # left by earlier updates
-mv "$bin/hived.exe" "$bin/hived.old-$(date +%s).exe"
-cp "$HOME/.hive/target/release/hived.exe" "$bin/hived.exe"
-nohup "$bin/hived.exe" upgrade >> ~/.hive/upgrade.log 2>&1 &
+case "$(uname -s)" in MINGW* | MSYS*) exe=.exe ;; *) exe= ;; esac
+new="$HOME/.hive/builds/hived-$(date +%s)$exe"
+mkdir -p "$HOME/.hive/builds" && cp "$HOME/.hive/target/release/hived$exe" "$new"
 ```
-To go back, move the `hived.old-…exe` file back to `hived.exe`. (A database the new build has migrated stays migrated, and an older hived refuses it.)
+**2. Upgrade** with that copy, and read what it says:
+```bash
+nohup "$new" upgrade > ~/.hive/upgrade.log 2>&1 &
+sleep 5; cat ~/.hive/upgrade.log
+```
+You should see `ran cleanly on a copy` or `no migrations pending`. If you see `refusing to upgrade` or another error, stop here: PATH still has the old build, and a refusal has changed nothing.
+
+`hived upgrade` runs the pending migrations on a copy of `~/.hive/hive.db`, then on the database itself, asks the older hived serving port 7473 to hand over (that one keeps its MCP session) and serves the dashboard; the footer shows the serving build's version, commit and start time. A hived built before T19 can't hand over: the first time, `hived upgrade` waits (trying every 5 s) and serves once the old one's session ends.
+
+**3. Put it on PATH.** The old one is moved aside, not overwritten: Windows refuses to overwrite a running `hived.exe` (which is why `cargo install` fails there with `Access is denied` while a session is open), but lets it be renamed.
+```bash
+bin="$HOME/.cargo/bin"
+mv "$bin/hived$exe" "$bin/hived.old-$(date +%s)$exe" && cp "$new" "$bin/hived$exe"
+```
+New sessions now start the new build. Files in `~/.hive/builds` and `hived.old-*` that nothing runs any more can be deleted; Windows refuses to delete one that is still running.
+
+**Going back:** move the current `hived` aside in the same way, then copy the `hived.old-…` file to `hived`. Only do this when the update had no migrations: the database stays migrated, and while an older `hived upgrade` refuses it, an older `hived` in a session doesn't, and would write to a database newer than it knows.
 
 ## hive's own checks
 From the clone, in Git Bash on Windows:

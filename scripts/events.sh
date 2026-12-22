@@ -37,13 +37,19 @@ hive_is_scratch() {
   for t in "$tmp" /tmp /private/tmp /var/folders /private/var/folders /var/tmp /private/var/tmp; do
     [ -n "$t" ] && [ "$t" != / ] || continue
     [[ "$dir" == "${t%/}/"* ]] && return 0
-    # Git Bash on Windows spells one folder both /tmp and /c/.../Temp: compare the Windows form,
-    # ignoring case.
-    if command -v cygpath >/dev/null 2>&1; then
-      ( shopt -s nocasematch; w="$(cygpath -m -l "$t")"; [[ "$(cygpath -m -l "$dir")/" == "${w%/}/"* ]] ) && return 0
-    fi
   done
-  return 1
+  # Git Bash on Windows spells one folder both /tmp and /c/.../Temp: compare the Windows forms,
+  # ignoring case. One cygpath call for all of them: starting a program is slow there.
+  command -v cygpath >/dev/null 2>&1 || return 1
+  local -a forms win
+  forms=("$dir" /tmp); [ -n "$tmp" ] && forms+=("$tmp")
+  mapfile -t win < <(cygpath -m -l "${forms[@]}" 2>/dev/null)
+  [ "${#win[@]}" -eq "${#forms[@]}" ] || return 1
+  (
+    shopt -s nocasematch
+    for t in "${win[@]:1}"; do [[ "${win[0]%/}/" == "${t%/}/"* ]] && exit 0; done
+    exit 1
+  )
 }
 
 # hive_post <event-json>: send one event to hived (POST /events on 127.0.0.1, port $HIVE_PORT,

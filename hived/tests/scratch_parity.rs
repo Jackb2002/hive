@@ -1,5 +1,5 @@
 //! `hived::mcp::project::is_scratch` must agree with `hive_is_scratch` in `scripts/events.sh`
-//! on the same paths, under the same temp folder variable (`%TEMP%` for Rust on Windows). Bash runs in one process for all paths; the Rust
+//! on the same paths, under the same `$TMPDIR`. Bash runs in one process for all paths; the Rust
 //! side is checked in-process, and once more in a child run of this test binary with a
 //! different $TMPDIR (the Rust side reads the environment, so the child is the only way to vary it
 //! without `set_var`). Nothing is written outside the system temp folder, and nothing under the repo.
@@ -37,10 +37,6 @@ fn bash() -> Command {
         .expect("Git's bash.exe");
     Command::new(found)
 }
-
-/// The variable naming the temp folder, as `is_scratch` reads it. The hook script reads
-/// `$TMPDIR` on every system.
-const TMP_VAR: &str = if cfg!(windows) { "TEMP" } else { "TMPDIR" };
 
 struct TempDir(PathBuf);
 
@@ -240,7 +236,7 @@ fn is_scratch_agrees_with_hive_is_scratch_under_another_tmpdir() {
             "--test-threads=1",
         ])
         .env("SCRATCH_PARITY_PATHS", &listing)
-        .env(TMP_VAR, &custom)
+        .env("TMPDIR", &custom)
         .output()
         .expect("run child");
     assert!(out.status.success(), "child failed");

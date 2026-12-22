@@ -73,15 +73,23 @@ fn slashed(path: &Path) -> String {
     }
 }
 
-/// Whether `dir` is a scratch folder: under the system temp folder (`$TMPDIR`, or `%TEMP%` on Windows, /tmp, /var/folders,
-/// /var/tmp, and their /private forms on macOS) or with a path component named `scratchpad`.
+/// Whether `dir` is a scratch folder: under the system temp folder (`$TMPDIR`, on Windows also
+/// `%TEMP%`, /tmp, /var/folders, /var/tmp, and their /private forms on macOS) or with a path
+/// component named `scratchpad`.
 /// The same rule as `hive_is_scratch` in `scripts/events.sh`: `dir` is resolved physically,
 /// and compared on path-component boundaries, so /tmpfoo is not scratch.
 pub fn is_scratch(dir: &Path) -> bool {
-    let tmpdir = std::env::var_os(if cfg!(windows) { "TEMP" } else { "TMPDIR" })
-        .filter(|t| !t.is_empty())
-        .and_then(|t| real_path(Path::new(&t)).ok());
-    is_scratch_with(dir, tmpdir.as_deref())
+    let vars: &[&str] = if cfg!(windows) {
+        &["TMPDIR", "TEMP"]
+    } else {
+        &["TMPDIR"]
+    };
+    vars.iter().any(|var| {
+        let tmpdir = std::env::var_os(var)
+            .filter(|t| !t.is_empty())
+            .and_then(|t| real_path(Path::new(&t)).ok());
+        is_scratch_with(dir, tmpdir.as_deref())
+    })
 }
 
 fn is_scratch_with(dir: &Path, tmpdir: Option<&Path>) -> bool {
