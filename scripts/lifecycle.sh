@@ -1,12 +1,19 @@
 #!/usr/bin/env bash
 # SessionStart, SessionEnd, SubagentStart: record the event in .hive/events.jsonl.
 # agent.stop is sent by gate.sh, which knows whether the subagent's stop was blocked.
+# It also writes down where each session began (hive_use_session_dir start).
 # Always exits 0 and prints nothing: SessionStart stdout would be added to Claude's context.
 source "$(dirname "$0")/lib.sh"
 source "$(dirname "$0")/events.sh"
 input="$(cat)"
 [ -f "$HIVE_TOML" ] || exit 0
 command -v jq >/dev/null || exit 0
+
+if [ "$(printf '%s' "$input" | jq -r '.hook_event_name // empty | strings' 2>/dev/null | tr -d '\r')" = SessionStart ]; then
+  hive_use_session_dir start
+else
+  hive_use_session_dir
+fi
 
 field() { printf '%s' "$input" | jq -r --arg k "$1" '.[$k] // empty | strings' 2>/dev/null; }
 

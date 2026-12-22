@@ -14,6 +14,11 @@ One entry per failure that changed hive, or that the person agreed should change
 
 <!-- entries below -->
 
+### 2026-12-22: the gate skipped every task session in its own worktree
+- What happened: hive recorded 2 gate runs on 2026-12-22, none after 16:25, while tasks were built and merged all evening. The conveyor trial (T34) recorded none, yet both its tasks moved on with the reason "gate passed". Tests did run, because sessions ran them by hand and the organiser ran them on `main`, but nothing enforced it.
+- Why: the desktop app gives a session in a worktree the main checkout as `CLAUDE_PROJECT_DIR`. The gate looked there, found nothing changed and skipped. It also skipped committed work, and `/hive:build` wrote "gate passed" because the agent had finished, not because a pass was recorded. `checks.on_edit` formatted the main checkout too, and events carried its branch, which is the cause of the "gate runs not attributed to tasks" lesson below: many runs recorded before this probably checked the main checkout.
+- What changed in hive: the hooks find the session's own worktree (`hive_use_session_dir` in [lib.sh](../scripts/lib.sh)), the gate checks commits that haven't passed and records which files did, and [build](../skills/build/SKILL.md) asks [gate-passed.sh](../scripts/gate-passed.sh) before it says so ([hooks](components/hooks.md#which-copy-they-check)). [test-gate-worktree.sh](../scripts/test-gate-worktree.sh) sends the input the app really sends; the older tests all set `CLAUDE_PROJECT_DIR` to the folder being checked, which hid this.
+
 ### 2026-12-20: kiln M2: tasks merged after review fixes with no second review
 - What happened: kiln's T5 and T7 were sent back from review at 18:03 (T5 with 7 mediums; T7 with 2 highs, 6 mediums and 8 failing tester tests). After the fixes each passed the gate and went review → needs-you (merge) in 0–4 s; no reviewer or tester ran after 18:03. T2 and T3 merged 2–3 min after their findings (1 high, 6 mediums between them) with no re-review. ([retro](retros/kiln-m2.md))
 - Why: a send-back returns to `building`, and nothing requires a new review pass before the merge.
@@ -32,7 +37,7 @@ One entry per failure that changed hive, or that the person agreed should change
 ### 2026-12-20: kiln M2: gate runs not attributed to tasks
 - What happened: 39 of 50 `gate.run` events have no task: 38 record branch `main`, including every run from a `claude/*` worktree, and 1 is on `t3-hotkeys-config`. 10 tasks show no gate runs, so per-task gate counts can't be trusted. 2 of 13 implementer stops (16:52:38, 17:54:34) had no gate run within 90 s. ([retro](retros/kiln-m2.md))
 - Why: `hive_event` in [events.sh](../scripts/events.sh) takes the branch from `$PROJECT_DIR` (the main checkout, not the hook's worktree), and maps branch to task through the `owner:` lines of `.hive/board.md`, which failed even for `t3-hotkeys-config`.
-- What changed in hive: nothing yet. Proposed: [events.sh](../scripts/events.sh) takes the branch from the hook input's `cwd` and maps it to the task through hived's claim branch, with a test that a gate in a `claude/t5-*` worktree records T5. Follows the SubagentStop lesson below.
+- What changed in hive: fixed on 2026-12-22 (the entry above). It had been proposed that [events.sh](../scripts/events.sh) takes the branch from the hook input's `cwd` and maps it to the task through hived's claim branch, with a test that a gate in a `claude/t5-*` worktree records T5. Follows the SubagentStop lesson below.
 
 ### 2026-12-20: kiln M2: the retro counted merges as waiting on you
 - What happened: kiln's 19m 37s in needs-you included 5m 21s of `merge` waits, which are the organiser's time, not the person's; T2's wait begun before the window wasn't counted, and summing the stats' per-wait minutes gave 18m 04s. ([retro](retros/kiln-m2.md))

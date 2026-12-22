@@ -9,12 +9,15 @@
 # - the main session (Stop), unless background subagents are still running, since their files may be half-written.
 # Other subagents (reviewer, tester, explorers) are not gated: the tester's failing tests can be the point.
 # While the project is paused (docs/components/hooks.md#pause) nobody is gated.
+# It checks the session's own copy of the project (hive_use_session_dir), committed work included,
+# and writes down which files passed, for /hive:build (scripts/gate-passed.sh).
 # Only hive.toml's max_parallel gates run their checks at once, across the machine
 # (docs/components/hooks.md#one-gate-at-a-time).
 source "$(dirname "$0")/lib.sh"
 source "$(dirname "$0")/events.sh"
 input="$(cat)"
 [ -f "$HIVE_TOML" ] || exit 0
+hive_use_session_dir
 
 git_dir="$(hive_git rev-parse --absolute-git-dir 2>/dev/null)"
 
@@ -79,8 +82,9 @@ else
   fi
 fi
 
-# Nothing changed in the working tree: nothing to check. hive's own event log doesn't count.
-if [ -z "$(hive_git status --porcelain -- . ':(exclude).hive/events.jsonl' 2>/dev/null)" ]; then
+# Nothing changed in the working tree (hive's own event log doesn't count), and no commits of its
+# own that haven't passed: nothing to check.
+if [ -z "$(hive_git status --porcelain -- . ':(exclude).hive/events.jsonl' 2>/dev/null)" ] && ! hive_unchecked_commits; then
   allow
 fi
 
@@ -110,11 +114,13 @@ hive_slot_take "$session" "$agent_name" || paused
 trap - EXIT INT TERM
 started=$(date +%s)
 passed=""
+files_id="$(hive_files_id)"   # before the checks: a file changed while they run hasn't passed
 out="$(cd "$PROJECT_DIR" && HIVE_GATE_SLOT="${hive_slot_port:-${HIVE_GATE_SLOT:-}}" bash -c "$cmd" 2>&1)" && passed=1
 hive_slot_release
 trap 'printf "%s" "$hive_slot_notes" >&2' EXIT
 if [ -n "$passed" ]; then
   rm -f "$counter"
+  [ -z "$files_id" ] || printf '%s %s\n' "$files_id" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" 2>/dev/null > "$git_dir/hive-hooks/passed"
   gate_event pass "$tries"
   # Hook output isn't shown while it waits, so say afterwards that it did.
   if [ -n "$hive_slot_waited" ]; then

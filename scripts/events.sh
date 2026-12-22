@@ -123,10 +123,10 @@ hive_event() {
        + (if $data != null and $data != {} then {data: $data} else {} end)' 2>/dev/null)" || exit 0
     [ -n "$line" ] || exit 0
     hive_post "$line" && exit 0
-    mkdir -p "$PROJECT_DIR/.hive" 2>/dev/null || exit 0
+    mkdir -p "$HIVE_EVENTS_DIR/.hive" 2>/dev/null || exit 0
     # A write that fails partway (disk full) is cut back off, so no half line is left for the
     # next event to be glued onto. XFSZ ignored: past a file-size limit the write fails instead.
-    f="$PROJECT_DIR/.hive/events.jsonl"; size=0
+    f="$HIVE_EVENTS_DIR/.hive/events.jsonl"; size=0
     [ -f "$f" ] && size="$(wc -c < "$f" | tr -d ' ')"
     trap '' XFSZ
     printf '%s\n' "$line" >> "$f" && exit 0
