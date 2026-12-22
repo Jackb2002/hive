@@ -154,7 +154,8 @@ pub struct Claim {
 pub struct TaskView {
     #[serde(flatten)]
     pub task: Task,
-    /// Planned, every dependency done, no files overlap with a task in progress.
+    /// Planned, every dependency done, and nothing at work or waiting stops it running
+    /// (docs/hived-contract.md#overlap-and-serial-files).
     pub ready: bool,
     pub claim: Option<Claim>,
     /// When it entered its current stage.
@@ -233,14 +234,17 @@ pub enum ToolError {
     },
     #[error("{id} touches the same files as {} in progress", .with.join(", "))]
     FilesOverlap { id: String, with: Vec<String> },
-    /// Two running tasks may not both be able to change serial files, whatever `overlap` says.
+    /// Serial files go to one task at a time, whatever `overlap` says: a task holds them while
+    /// at work, and while claimed and waiting for you or blocked.
     #[error(
-        "{id} touches serial files ({}), and so does {} in progress: they run one at a time",
-        .files.join(", "), .with.join(", ")
+        "{id} touches serial files ({}), and so does {}",
+        .files.join(", "), holders(.with, .waiting)
     )]
     SerialFiles {
         id: String,
         with: Vec<String>,
+        /// Those of `with` that are claimed but not at work.
+        waiting: Vec<String>,
         /// The `project.serial_files` entries either of them can touch.
         files: Vec<String>,
     },
@@ -262,6 +266,28 @@ pub enum ToolError {
     ScratchProject,
     #[error("storage: {0}")]
     Storage(String),
+}
+
+/// `T1, T2 in progress: they run one at a time`, naming those that only wait.
+fn holders(with: &[String], waiting: &[String]) -> String {
+    let busy: Vec<&str> = with
+        .iter()
+        .filter(|t| !waiting.contains(t))
+        .map(String::as_str)
+        .collect();
+    let mut who = vec![];
+    if !busy.is_empty() {
+        who.push(format!("{} in progress", busy.join(", ")));
+    }
+    if !waiting.is_empty() {
+        who.push(format!("{} (claimed, waiting)", waiting.join(", ")));
+    }
+    let first = if waiting.is_empty() {
+        String::new()
+    } else {
+        format!(", so {} must be done or released first", waiting.join(", "))
+    };
+    format!("{}: they run one at a time{first}", who.join(" and "))
 }
 
 fn waiting_note(waiting_on: &[String]) -> String {
@@ -315,12 +341,20 @@ pub trait HiveTools {
     fn answer(&self, input: AnswerInput) -> ToolResult<Question>;
 
     /// `roundup()`: the status part of `/hive:roundup`, always current.
+    fn roundup(&self) -> ToolResult<Roundup>;
+
     /// What each listed task overlaps among the running ones, under `overlap = "rebase"`.
     fn overlaps(&self) -> ToolResult<Overlaps> {
         Ok(Overlaps::new())
     }
 
-    fn roundup(&self) -> ToolResult<Roundup>;
+    /// [`claim_task`](Self::claim_task) with the warning its answer carries.
+    fn claim_listed(&self, input: ClaimTaskInput) -> ToolResult<Listed> {
+        Ok(Listed {
+            view: self.claim_task(input)?,
+            overlaps: vec![],
+        })
+    }
 
     /// `add_task(...)`: adds a task with the next id. Errors: `BadTask`. Sends `task.added`.
     fn add_task(&self, input: AddTaskInput) -> ToolResult<TaskView>;

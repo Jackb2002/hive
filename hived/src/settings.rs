@@ -193,11 +193,14 @@ fn key_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_' || c == '-'
 }
 
+/// A leading UTF-8 byte order mark (some Windows editors write one): not part of the first line.
+const BOM: char = '\u{feff}';
+
 /// Every value in the file by `section.key` (keys before any section: just `key`).
 pub fn values(toml: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     let mut section: Option<&str> = None;
-    for line in toml.lines() {
+    for line in toml.strip_prefix(BOM).unwrap_or(toml).lines() {
         if let Some(s) = section_header(line) {
             section = Some(s);
         } else if let Some(a) = parse_assignment(line) {
@@ -249,7 +252,8 @@ fn encode(v: &str, was_quoted: Option<bool>) -> String {
 /// and any trailing comment; a new key goes after its section's last key (or right under its
 /// header); a new section goes at the end.
 pub fn set_values(toml: &str, new: &BTreeMap<String, String>) -> Result<String, SettingsError> {
-    let mut lines: Vec<String> = toml.lines().map(String::from).collect();
+    let body = toml.strip_prefix(BOM).unwrap_or(toml);
+    let mut lines: Vec<String> = body.lines().map(String::from).collect();
     for (full, value) in new {
         let (section, key) = split_key(full)?;
         if value.contains(['\n', '\r']) {
@@ -260,7 +264,11 @@ pub fn set_values(toml: &str, new: &BTreeMap<String, String>) -> Result<String, 
         set_one(&mut lines, section, key, value);
     }
     let mut out = lines.join("\n");
-    if toml.ends_with('\n') || toml.is_empty() {
+    // Kept if the file had one.
+    if body.len() < toml.len() {
+        out.insert(0, BOM);
+    }
+    if body.ends_with('\n') || body.is_empty() {
         out.push('\n');
     }
     Ok(out)
@@ -436,6 +444,18 @@ mod tests {
             out,
             "[checks]\non_stop = \"x\"\non_edit = \"fmt\"\n\n[other]\nk = 1\n\n[organiser]\nmax_children = 3\n\n[workflow]\nneeds_you = \"failures\"\n"
         );
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_read_past_and_kept() {
+        let text = "\u{feff}[organiser]\nmax_children = 2\n";
+        assert_eq!(values(text)["organiser.max_children"], "2");
+        let out = set_values(text, &map(&[("organiser.overlap", "rebase")])).unwrap();
+        assert_eq!(
+            out,
+            "\u{feff}[organiser]\nmax_children = 2\noverlap = \"rebase\"\n"
+        );
+        assert_eq!(out.matches("[organiser]").count(), 1);
     }
 
     #[test]

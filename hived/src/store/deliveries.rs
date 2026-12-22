@@ -387,8 +387,7 @@ fn resolve_all(
         return Ok(vec![]);
     }
     // Only stages and claims are read here, not `ready`: no need for the project's settings.
-    let policy = LazyPolicy::from(Policy::default());
-    let views: HashMap<String, TaskView> = task_views(conn, project, &policy)?
+    let views: HashMap<String, TaskView> = task_views(conn, project, &Policy::default())?
         .into_iter()
         .map(|v| (v.task.id.clone(), v))
         .collect();

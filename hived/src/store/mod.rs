@@ -29,8 +29,7 @@ use crate::event::Event;
 use crate::model::{CheckItem, Level, Stage, Task};
 use crate::tools::{Claim, Overlap, Overlaps, TaskView, ToolError};
 use anyhow::Context;
-use rusqlite::{Connection, OptionalExtension, params};
-use std::cell::OnceCell;
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -117,26 +116,47 @@ impl SqliteStore {
         Ok(())
     }
 
-    /// Reads the project's [`Policy`] now, before a write transaction, when a task is at work
-    /// and so the write may depend on it. Git runs outside the store's lock.
-    fn preload_policy(&self, project: &str) -> LazyPolicy {
-        let root: Option<String> = {
-            let conn = self.lock();
-            let at_work = load_tasks(&conn, project).is_ok_and(|rows| running(&rows));
-            at_work
-                .then(|| {
-                    conn.query_row(
-                        "SELECT root FROM projects WHERE name = ?1",
-                        [project],
-                        |r| r.get(0),
-                    )
-                    .ok()
-                })
-                .flatten()
-        };
-        match root {
-            Some(r) => LazyPolicy::from(Policy::at(Path::new(&r))),
-            None => LazyPolicy::new(),
+    /// Runs `f` in a transaction with the [`Policies`] it needs. Reading `hive.toml` runs git,
+    /// which is never done under the store's lock or in a transaction: when `wanted` names a
+    /// project not read yet, the transaction and lock are let go, it is read, and the
+    /// transaction starts over. Commits on `Ok`.
+    fn in_tx<T, E>(
+        &self,
+        behavior: TransactionBehavior,
+        fail: impl Fn(rusqlite::Error) -> E,
+        wanted: impl Fn(&Connection) -> rusqlite::Result<Vec<String>>,
+        f: impl FnOnce(&Transaction<'_>, &Policies) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let mut policies = Policies::default();
+        loop {
+            let unread: Vec<(String, Option<String>)> = {
+                let mut conn = self.lock();
+                let tx = conn.transaction_with_behavior(behavior).map_err(&fail)?;
+                let unread: Vec<(String, Option<String>)> = wanted(&tx)
+                    .map_err(&fail)?
+                    .into_iter()
+                    .filter(|p| !policies.0.contains_key(p))
+                    .map(|p| {
+                        let root = tx
+                            .query_row("SELECT root FROM projects WHERE name = ?1", [&p], |r| {
+                                r.get(0)
+                            })
+                            .optional()?;
+                        Ok((p, root))
+                    })
+                    .collect::<rusqlite::Result<_>>()
+                    .map_err(&fail)?;
+                if unread.is_empty() {
+                    let out = f(&tx, &policies)?;
+                    tx.commit().map_err(&fail)?;
+                    return Ok(out);
+                }
+                unread
+            };
+            for (project, root) in unread {
+                let policy = root.map(|r| Policy::at(Path::new(&r))).unwrap_or_default();
+                policies.0.insert(project, policy);
+            }
         }
     }
 
@@ -292,49 +312,91 @@ pub(crate) fn waiting_on(row: &TaskRow, rows: &[TaskRow]) -> Vec<String> {
         .collect()
 }
 
-/// What the main checkout's `hive.toml` says about tasks running side by side
-/// (docs/config.md). The default, also when the file can't be read, refuses any overlap.
+/// What hived reads from the main checkout's `hive.toml` (docs/config.md): how tasks may run
+/// side by side, and whether plans wait for approval. The default, also when the file can't be
+/// read, refuses any overlap.
 #[derive(Debug, Default)]
 pub(crate) struct Policy {
     /// `[organiser] overlap = "rebase"`: overlapping files are allowed and rebased at merge.
     rebase: bool,
-    /// `project.serial_files`: no two running tasks may both be able to change these.
+    /// `project.serial_files`: no two tasks holding them may both be able to change these.
     serial: Vec<String>,
+    /// `[workflow] approve_plans = "yes"`: tasks in `spec` need you.
+    pub(crate) approve_plans: bool,
 }
 
-/// A [`Policy`] read at most once, and only when something depends on it: reading runs git, so
-/// writes fill it before taking their transaction ([`SqliteStore::preload_policy`]).
-pub(crate) type LazyPolicy = OnceCell<Policy>;
+/// The [`Policy`] of each project a transaction needs ([`SqliteStore::in_tx`]).
+#[derive(Debug, Default)]
+pub(crate) struct Policies(HashMap<String, Policy>);
+
+impl Policies {
+    /// The project's, or the default when nothing in the transaction depends on it.
+    pub(crate) fn get(&self, project: &str) -> &Policy {
+        static DEFAULT: Policy = Policy {
+            rebase: false,
+            serial: Vec::new(),
+            approve_plans: false,
+        };
+        self.0.get(project).unwrap_or(&DEFAULT)
+    }
+}
 
 impl Policy {
-    /// Reads the project's `hive.toml` in its main checkout: not `projects.config`, which may
-    /// be a task worktree's older copy.
-    fn load(conn: &Connection, project: &str) -> Policy {
-        let root: Option<String> = conn
-            .query_row(
-                "SELECT root FROM projects WHERE name = ?1",
-                [project],
-                |r| r.get(0),
-            )
-            .optional()
-            .ok()
-            .flatten();
-        root.map(|r| Policy::at(Path::new(&r))).unwrap_or_default()
-    }
-
+    /// Reads `hive.toml` in the project's main checkout: not `projects.config`, which may be a
+    /// task worktree's older copy. Runs git.
     fn at(root: &Path) -> Policy {
         let Ok(s) = crate::settings::load(&crate::settings::file(root)) else {
             return Policy::default();
         };
+        let is = |key: &str, value: &str| s.values.get(key).map(String::as_str) == Some(value);
         Policy {
-            rebase: s.values.get("organiser.overlap").map(String::as_str) == Some("rebase"),
+            rebase: is("organiser.overlap", "rebase"),
             serial: s
                 .values
                 .get("project.serial_files")
-                .map(|v| split_patterns(v))
+                .map(|v| serial_entries(v))
                 .unwrap_or_default(),
+            approve_plans: is("workflow.approve_plans", "yes"),
         }
     }
+}
+
+/// Whether anything a transaction answers can depend on the project's `hive.toml`: a task that
+/// holds files (running, or claimed and waiting), or, with `plans`, one waiting in `spec`.
+fn needs_policy(conn: &Connection, project: &str, plans: bool) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM tasks t WHERE t.project = ?1 AND (
+           t.stage IN ('building', 'verifying', 'review')
+           OR (?2 AND t.stage = 'spec')
+           OR (t.stage IN ('needs-you', 'blocked') AND EXISTS (SELECT 1 FROM assignments a
+                 WHERE a.project = t.project AND a.task = t.id AND a.ended_at IS NULL))))",
+        params![project, plans],
+        |r| r.get(0),
+    )
+}
+
+/// `project.serial_files` as written: a comma-separated string, or a one-line TOML array of
+/// strings (`["a", "b"]`; a glob such as `[ab].lock` is not one).
+fn serial_entries(value: &str) -> Vec<String> {
+    let inner = value
+        .trim()
+        .strip_prefix('[')
+        .and_then(|v| v.strip_suffix(']'));
+    let Some(mut rest) = inner
+        .map(str::trim_start)
+        .filter(|v| v.starts_with(['"', '\'']))
+    else {
+        return split_patterns(value);
+    };
+    let mut out = vec![];
+    while let Some(start) = rest.find(['"', '\'']) {
+        let quote = &rest[start..start + 1];
+        let body = &rest[start + 1..];
+        let Some(end) = body.find(quote) else { break };
+        out.extend(split_patterns(&body[..end]));
+        rest = &body[end + 1..];
+    }
+    out
 }
 
 /// `a, b/{c,d}` → `a`, `b/{c,d}`: split on the commas outside braces.
@@ -358,7 +420,14 @@ fn split_patterns(list: &str) -> Vec<String> {
     out
 }
 
-/// One running task that `row` meets.
+/// A task that holds its serial files: at work, or claimed and waiting for you or blocked (it
+/// comes back to work, so another may not take them meanwhile).
+fn holds_serial(row: &TaskRow) -> bool {
+    IN_PROGRESS.contains(&row.task.stage)
+        || (matches!(row.task.stage, Stage::NeedsYou | Stage::Blocked) && row.task.owner.is_some())
+}
+
+/// One task that `row` meets.
 #[derive(Debug)]
 pub(crate) struct Clash {
     pub task: String,
@@ -368,9 +437,11 @@ pub(crate) struct Clash {
     /// When both can change serial files (the same one or not): the entries they can change.
     /// A dependency doesn't excuse these: both are running.
     pub serial: Vec<String>,
+    /// It is claimed but not at work: only serial files count against it.
+    pub waiting: bool,
 }
 
-/// The tasks in progress that `row` overlaps or shares serial files with. `claim_task`,
+/// The tasks in progress that `row` overlaps, and those holding serial files it shares. `claim_task`,
 /// readiness, the dashboard's start and `edit_task` all decide from this.
 pub(crate) fn clashes(row: &TaskRow, rows: &[TaskRow], policy: &Policy) -> Vec<Clash> {
     let by_id: HashMap<&str, &TaskRow> = rows.iter().map(|r| (r.task.id.as_str(), r)).collect();
@@ -383,8 +454,9 @@ pub(crate) fn clashes(row: &TaskRow, rows: &[TaskRow], policy: &Policy) -> Vec<C
     };
     let mine = touched(&row.task.files);
     rows.iter()
-        .filter(|o| o.task.id != row.task.id && IN_PROGRESS.contains(&o.task.stage))
+        .filter(|o| o.task.id != row.task.id && holds_serial(o))
         .filter_map(|o| {
+            let waiting = !IN_PROGRESS.contains(&o.task.stage);
             let ordered = depends_on(&row.task.id, &o.task.id, &by_id)
                 || depends_on(&o.task.id, &row.task.id, &by_id);
             let files: Vec<String> = o
@@ -393,6 +465,7 @@ pub(crate) fn clashes(row: &TaskRow, rows: &[TaskRow], policy: &Policy) -> Vec<C
                 .iter()
                 .filter(|f| {
                     !ordered
+                        && !waiting
                         && row
                             .task
                             .files
@@ -416,6 +489,7 @@ pub(crate) fn clashes(row: &TaskRow, rows: &[TaskRow], policy: &Policy) -> Vec<C
                 task: o.task.id.clone(),
                 files,
                 serial,
+                waiting,
             })
         })
         .collect()
@@ -426,9 +500,11 @@ pub(crate) fn clashes(row: &TaskRow, rows: &[TaskRow], policy: &Policy) -> Vec<C
 pub(crate) enum Blocked {
     /// `overlap = "refuse"` and files meet: each running task and its patterns that do.
     Files(Vec<(String, Vec<String>)>),
-    /// Serial files, under either setting: the running tasks, and the serial entries.
+    /// Serial files, under either setting: the tasks holding them, which of those are not at
+    /// work (`waiting`), and the serial entries.
     Serial {
         with: Vec<String>,
+        waiting: Vec<String>,
         files: Vec<String>,
     },
 }
@@ -442,13 +518,61 @@ impl Blocked {
                 id,
                 with: each.into_iter().map(|(task, _)| task).collect(),
             },
-            Blocked::Serial { with, files } => ToolError::SerialFiles { id, with, files },
+            Blocked::Serial {
+                with,
+                waiting,
+                files,
+            } => ToolError::SerialFiles {
+                id,
+                with,
+                waiting,
+                files,
+            },
         }
     }
 }
 
 pub(crate) fn blocked(row: &TaskRow, rows: &[TaskRow], policy: &Policy) -> Option<Blocked> {
-    let all = clashes(row, rows, policy);
+    decide(clashes(row, rows, policy), policy)
+}
+
+/// [`blocked`] for an edit of a task at work, `old` → `row`: only what the edit adds or widens
+/// counts, so a task can still be narrowed after the setting changed. A pattern one of the old
+/// ones covers reaches nothing new.
+pub(crate) fn blocked_by_edit(
+    old: &TaskRow,
+    old_rows: &[TaskRow],
+    row: &TaskRow,
+    rows: &[TaskRow],
+    policy: &Policy,
+) -> Option<Blocked> {
+    let before = clashes(old, old_rows, policy);
+    let new: Vec<&String> = row
+        .task
+        .files
+        .iter()
+        .filter(|n| !old.task.files.iter().any(|o| overlap::covers(o, n)))
+        .collect();
+    let meets = |patterns: &[String]| {
+        new.iter()
+            .any(|n| patterns.iter().any(|p| overlap::patterns_overlap(n, p)))
+    };
+    let mut all = clashes(row, rows, policy);
+    for c in &mut all {
+        let Some(was) = before.iter().find(|b| b.task == c.task) else {
+            continue;
+        };
+        if !was.files.is_empty() && !meets(&c.files) {
+            c.files.clear();
+        }
+        if !was.serial.is_empty() && !meets(&policy.serial) {
+            c.serial.clear();
+        }
+    }
+    decide(all, policy)
+}
+
+fn decide(all: Vec<Clash>, policy: &Policy) -> Option<Blocked> {
     if !policy.rebase {
         let each: Vec<(String, Vec<String>)> = all
             .iter()
@@ -471,6 +595,11 @@ pub(crate) fn blocked(row: &TaskRow, rows: &[TaskRow], policy: &Policy) -> Optio
     }
     Some(Blocked::Serial {
         with: serial.iter().map(|c| c.task.clone()).collect(),
+        waiting: serial
+            .iter()
+            .filter(|c| c.waiting)
+            .map(|c| c.task.clone())
+            .collect(),
         files,
     })
 }
@@ -480,39 +609,23 @@ fn startable(row: &TaskRow, rows: &[TaskRow]) -> bool {
     row.task.stage == Stage::Planned && waiting_on(row, rows).is_empty()
 }
 
-fn running(rows: &[TaskRow]) -> bool {
-    rows.iter().any(|r| IN_PROGRESS.contains(&r.task.stage))
-}
-
-/// The [`Overlaps`] to warn about: only under `rebase`, on startable and running tasks.
+/// The [`Overlaps`] to warn about: only under `rebase`, on running tasks and on planned ones
+/// that could start (one that serial files hold back won't run beside anything yet).
 pub(crate) fn overlaps(
     conn: &Connection,
     project: &str,
-    policy: &LazyPolicy,
+    policy: &Policy,
 ) -> rusqlite::Result<Overlaps> {
-    let rows = load_tasks(conn, project)?;
-    let listed: Vec<&TaskRow> = rows
-        .iter()
-        .filter(|r| IN_PROGRESS.contains(&r.task.stage) || startable(r, &rows))
-        .collect();
-    // Without a task at work there is nothing to meet, and no reason to read the setting.
-    let meets = running(&rows)
-        && listed.iter().any(|r| {
-            rows.iter().any(|o| {
-                o.task.id != r.task.id
-                    && IN_PROGRESS.contains(&o.task.stage)
-                    && overlap::lists_overlap(&r.task.files, &o.task.files)
-            })
-        });
-    if !meets {
-        return Ok(Overlaps::new());
-    }
-    let policy = policy.get_or_init(|| Policy::load(conn, project));
     if !policy.rebase {
         return Ok(Overlaps::new());
     }
-    Ok(listed
-        .into_iter()
+    let rows = load_tasks(conn, project)?;
+    Ok(rows
+        .iter()
+        .filter(|r| {
+            IN_PROGRESS.contains(&r.task.stage)
+                || (startable(r, &rows) && blocked(r, &rows, policy).is_none())
+        })
         .filter_map(|r| {
             let each: Vec<Overlap> = clashes(r, &rows, policy)
                 .into_iter()
@@ -531,15 +644,10 @@ pub(crate) fn overlaps(
 pub(crate) fn task_views(
     conn: &Connection,
     project: &str,
-    policy: &LazyPolicy,
+    policy: &Policy,
 ) -> rusqlite::Result<Vec<TaskView>> {
     let rows = load_tasks(conn, project)?;
-    let running = running(&rows);
-    let is_ready = |r: &TaskRow| {
-        startable(r, &rows)
-            && (!running
-                || blocked(r, &rows, policy.get_or_init(|| Policy::load(conn, project))).is_none())
-    };
+    let is_ready = |r: &TaskRow| startable(r, &rows) && blocked(r, &rows, policy).is_none();
     let mut claims = open_claims(conn, project)?;
     let approved = approved_tasks(conn, project)?;
     let asked: HashSet<String> = tools_impl::load_questions(conn, project, true)?
@@ -612,7 +720,7 @@ pub(crate) fn task_view(
     conn: &Connection,
     project: &str,
     id: &str,
-    policy: &LazyPolicy,
+    policy: &Policy,
 ) -> rusqlite::Result<Option<TaskView>> {
     Ok(task_views(conn, project, policy)?
         .into_iter()

@@ -9,11 +9,15 @@
 # there, every migration the branch adds in that folder gets the next free numbers after
 # <base>'s highest, in their old order. The files are renamed with `git mv`, references to
 # their names in the files the branch changed are updated, and everything is staged, not
-# committed. <base>'s own migrations are never touched.
+# committed. <base>'s own migrations are never touched. A name that could mean more than one
+# file (the same one in two folders that renumber differently, or one <base> also has) is not
+# rewritten: its lines are listed for a person. Every new name must be free before anything
+# moves, and if a step fails the renames and edits made so far are undone.
 #
 # Prints `renamed <old> -> <new>` per file, `updated <file>` per file with references, and
-# `check: <file>:<line>: <text>` for added lines that still mention an old number: a person or
-# agent has to look at those.
+# `check: <file>:<line>: <text>` for added lines that still mention an old number (as written,
+# or without its leading zeros), and for names it didn't rewrite: a person or agent has to look
+# at those. A count the branch and <base> both changed the same way isn't an added line.
 #
 # Exit: 0 done (also when there was nothing to do); 1 with --check when a number is taken
 # (prints `taken <file>`); 2 when it can't run.
@@ -53,7 +57,31 @@ if [ "$check" = 0 ] && [ -n "$(git status --porcelain --untracked-files=no)" ]; 
 fi
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/hive-renumber.XXXXXX") || die "no temp folder"
-trap 'rm -rf "$tmp"' EXIT
+
+# Set while the worktree is half changed: leaving then puts it back.
+unfinished=0
+
+# Rewritten files get their old text back, then the renames are undone, last first. Only what
+# this run changed is touched.
+undo() {
+  while IFS='	' read -r n file; do
+    cmp -s "$tmp/saved.$n" "$file" && continue
+    cat "$tmp/saved.$n" >"$file" && git add -- "$file"
+  done <"$tmp/saved"
+  sed '1!G;h;$!d' "$tmp/moved" >"$tmp/back"
+  while IFS='	' read -r from to; do
+    git mv -- "$to" "$from"
+  done <"$tmp/back"
+  echo "renumber-migrations: undid its changes" >&2
+}
+leave() {
+  status=$?
+  [ "$unfinished" = 1 ] && undo
+  rm -rf "$tmp"
+  exit "$status"
+}
+trap leave EXIT
+trap 'exit 2' HUP INT TERM
 
 # `<folder>/<number>_<name>`: sets mdir, mfile and mnum (as written, zeros included).
 migration() {
@@ -158,45 +186,97 @@ if [ ! -s "$tmp/plan" ]; then
   exit 0
 fi
 
-# Two passes, so a new name may be another file's old one.
+# Every name it will use must be free, untracked files included, before anything moves. A name
+# another renamed file has now is free by the second pass.
+cut -f1 "$tmp/plan" >"$tmp/olds"
 i=0
 while IFS='	' read -r old new num; do
   i=$((i + 1))
-  git mv -- "$old" "$old.renumber-$i" || die "can't rename $old"
+  for path in "$old.renumber-$i" "$new"; do
+    grep -qxF -- "$path" "$tmp/olds" && continue
+    [ ! -e "$path" ] && [ ! -L "$path" ] || die "$path already exists: nothing renamed"
+  done
+done <"$tmp/plan"
+
+# Two passes, so a new name may be another file's old one.
+: >"$tmp/moved"
+: >"$tmp/saved"
+unfinished=1
+move() {
+  git mv -- "$1" "$2" || die "can't rename $1 to $2"
+  printf '%s\t%s\n' "$1" "$2" >>"$tmp/moved"
+}
+i=0
+while IFS='	' read -r old new num; do
+  i=$((i + 1))
+  move "$old" "$old.renumber-$i"
 done <"$tmp/plan"
 i=0
 while IFS='	' read -r old new num; do
   i=$((i + 1))
-  [ ! -e "$new" ] || die "$new already exists"
-  git mv -- "$old.renumber-$i" "$new" || die "can't rename $old to $new"
-  echo "renamed $old -> $new"
+  move "$old.renumber-$i" "$new"
 done <"$tmp/plan"
 
 # References by name (`0009_add_x.sql`, or the stem `0009_add_x`) in the files the branch
-# changed. Old names become placeholders first, so one rename can't feed the next.
-# <base>'s migrations are left alone, and a name <base> also has stays as it is.
+# changed. <base>'s migrations are left alone.
 git -c core.quotepath=false ls-tree -r --name-only "$base" >"$tmp/tree" || die "can't list $base"
-sed 's|.*/||; s|\..*||' "$tmp/tree" >"$tmp/basestems"
+
+# What each old name becomes (`pairs`), and the names that stay somewhere (`staying`): <base>'s,
+# and the branch's migrations that keep theirs. A name with more than one answer is not
+# rewritten (`unsure`). The sed programs put placeholders for the old names first, so one
+# rename can't feed the next. A name starts and ends where no letter, digit, `_` or `-` is
+# beside it; the loop catches two names one character apart. One awk pass, not a process per
+# name, which adds up on Windows.
 : >"$tmp/first"
 : >"$tmp/second"
 : >"$tmp/stems"
-i=0
-while IFS='	' read -r old new num; do
-  i=$((i + 1))
-  from=${old##*/}
-  from=${from%%.*}
-  to=${new##*/}
-  to=${to%%.*}
-  grep -qxF -- "$from" "$tmp/basestems" && continue
-  grep -qxF -- "$from" "$tmp/stems" && continue
-  printf '%s\n' "$from" >>"$tmp/stems"
-  pattern=$(printf '%s' "$from" | sed 's/[][\.*^$|]/\\&/g')
-  replacement=$(printf '%s' "$to" | sed 's/[\&|]/\\&/g')
-  # A name ends where no letter, digit, `_` or `-` follows.
-  printf 's|%s\\([^A-Za-z0-9_-]\\)|@renumber%s@\\1|g\ns|%s$|@renumber%s@|g\n' \
-    "$pattern" "$i" "$pattern" "$i" >>"$tmp/first"
-  printf 's|@renumber%s@|%s|g\n' "$i" "$replacement" >>"$tmp/second"
-done <"$tmp/plan"
+: >"$tmp/unsure"
+while IFS= read -r path; do
+  migration "$path" && printf '%s\n' "$path"
+done <"$tmp/added" >"$tmp/branch"
+awk -v out="$tmp" '
+  function stem(path,  parts, n) {
+    n = split(path, parts, "/")
+    sub(/\..*/, "", parts[n])
+    return parts[n]
+  }
+  function escape(text, special,  i, c, done) {
+    done = ""
+    for (i = 1; i <= length(text); i++) {
+      c = substr(text, i, 1)
+      if (index(special, c)) done = done "\\"
+      done = done c
+    }
+    return done
+  }
+  FILENAME == ARGV[1] {
+    split($0, f, "\t")
+    renamed[f[1]] = 1
+    from = stem(f[1]); to = stem(f[2])
+    if (!(from in becomes)) { order[++count] = from; becomes[from] = to }
+    else if (becomes[from] != to) unsure[from] = 1
+    next
+  }
+  FILENAME == ARGV[2] { staying[stem($0)] = 1; next }
+  !($0 in renamed) { staying[stem($0)] = 1 }
+  END {
+    first = out "/first"; second = out "/second"
+    for (i = 1; i <= count; i++) {
+      from = order[i]
+      print from > (out "/stems")
+      if (from in unsure || from in staying) { print from > (out "/unsure"); continue }
+      p = escape(from, "[]\\.*^$|")
+      mark = "@renumber" i "@"
+      b = "[^A-Za-z0-9_-]"
+      print "s|^" p "\\(" b "\\)|" mark "\\1|" > first
+      print "s|^" p "$|" mark "|" > first
+      print ":a" i > first
+      print "s|\\(" b "\\)" p "\\(" b "\\)|\\1" mark "\\2|" > first
+      print "t a" i > first
+      print "s|\\(" b "\\)" p "$|\\1" mark "|" > first
+      print "s|" mark "|" escape(becomes[from], "\\&|") "|g" > second
+    }
+  }' "$tmp/plan" "$tmp/tree" "$tmp/branch" || die "can't work out the names"
 
 # Git Bash's sed drops the CR of a CRLF line unless told to read bytes; BSD sed has no -b.
 bytes=
@@ -206,21 +286,44 @@ sed -b -e p </dev/null >/dev/null 2>&1 && bytes=-b
   changed AMT
   cut -f2 "$tmp/plan"
 } | sort -u >"$tmp/files"
+: >"$tmp/updated"
+: >"$tmp/checks"
+n=0
 while IFS= read -r file; do
-  [ -f "$file" ] && [ ! -L "$file" ] && [ -s "$tmp/stems" ] || continue
+  [ -f "$file" ] && [ ! -L "$file" ] || continue
   if migration "$file" && grep -qxF -- "$file" "$tmp/tree"; then
     continue
   fi
   grep -qIF -f "$tmp/stems" -- "$file" || continue
-  sed $bytes -f "$tmp/first" <"$file" | sed $bytes -f "$tmp/second" >"$tmp/content" || die "can't rewrite $file"
+  while IFS= read -r from; do
+    pattern=$(printf '%s' "$from" | sed 's/[][\.*^$(){}?+|]/\\&/g')
+    grep -nE -- "(^|[^A-Za-z0-9_-])$pattern([^A-Za-z0-9_-]|\$)" "$file" |
+      while IFS= read -r hit; do
+        printf 'check: %s:%s: %s\n' "$file" "${hit%%:*}" "${hit#*:}"
+      done >>"$tmp/checks"
+  done <"$tmp/unsure"
+  [ -s "$tmp/first" ] || continue
+  sed $bytes -f "$tmp/first" <"$file" | sed $bytes -f "$tmp/second" >"$tmp/content" \
+    || die "can't rewrite $file"
   cmp -s "$tmp/content" "$file" && continue
+  n=$((n + 1))
+  cp -- "$file" "$tmp/saved.$n" || die "can't keep a copy of $file"
+  printf '%s\t%s\n' "$n" "$file" >>"$tmp/saved"
   cat "$tmp/content" >"$file" || die "can't write $file"
   git add -- "$file" || die "can't stage $file"
-  echo "updated $file"
+  printf 'updated %s\n' "$file" >>"$tmp/updated"
 done <"$tmp/files"
+unfinished=0
+
+while IFS='	' read -r old new num; do
+  echo "renamed $old -> $new"
+done <"$tmp/plan"
+cat "$tmp/updated" "$tmp/checks"
 
 # What names alone can't catch: lines the branch adds that mention an old number.
-numbers=$(cut -f3 "$tmp/plan" | sort -u | tr '\n' ' ')
+numbers=$(cut -f3 "$tmp/plan" | while IFS= read -r num; do
+  printf '%s\n%s\n' "$num" "$((10#$num))"
+done | sort -u | tr '\n' ' ')
 git -c core.quotepath=false diff --cached --no-renames -U0 "$base" |
   awk -v numbers="$numbers" '
     BEGIN { count = split(numbers, old, " ") }

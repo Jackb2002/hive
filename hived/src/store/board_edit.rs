@@ -286,7 +286,7 @@ impl SqliteStore {
         tx: &Transaction<'_>,
         project: &str,
         input: AddTaskInput,
-        policy: &LazyPolicy,
+        policy: &Policy,
     ) -> ToolResult<TaskView> {
         let rows = load_tasks(tx, project).map_err(storage)?;
         let title = title(&input.title)?;
@@ -352,7 +352,7 @@ impl SqliteStore {
         tx: &Transaction<'_>,
         project: &str,
         input: EditTaskInput,
-        policy: &LazyPolicy,
+        policy: &Policy,
     ) -> ToolResult<TaskView> {
         let rows = load_tasks(tx, project).map_err(storage)?;
         let old = rows
@@ -395,11 +395,12 @@ impl SqliteStore {
                 .iter()
                 .find(|r| r.task.id == input.id)
                 .expect("found above");
-            if running(&changed) {
-                let policy = policy.get_or_init(|| Policy::load(tx, project));
-                if let Some(b) = blocked(row, &changed, policy) {
-                    return Err(b.error(&input.id));
-                }
+            let before = rows
+                .iter()
+                .find(|r| r.task.id == input.id)
+                .expect("found above");
+            if let Some(b) = blocked_by_edit(before, &rows, row, &changed, policy) {
+                return Err(b.error(&input.id));
             }
         }
         let mut fields = vec![];
@@ -453,7 +454,7 @@ impl SqliteStore {
         tx: &Transaction<'_>,
         project: &str,
         input: TaskIdInput,
-        policy: &LazyPolicy,
+        policy: &Policy,
     ) -> ToolResult<TaskView> {
         let rows = load_tasks(tx, project).map_err(storage)?;
         let id = input.id;

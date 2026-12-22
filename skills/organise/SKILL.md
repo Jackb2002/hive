@@ -35,7 +35,7 @@ With no ids, use the set from the rules. With ids, check each against the rules 
 - Never more children than `max_children`.
 - With `overlap = "refuse"` (the default): no two children whose `files` globs could match the same file; compare against every child, including ones still starting (`next_ready` only checks claimed tasks).
 - With `overlap = "rebase"`: overlapping tasks may run at once, up to `max_children`; `/hive:merge` rebases each in turn. `next_ready` lists them, each with `overlaps` (the running tasks and files it meets). Still work out, from the `files` globs, what each meets among children still starting and the others in the set you're about to start, since `next_ready` only checks claimed tasks.
-- Under either setting: a task whose `files` could match a `serial_files` path runs with no other child touching serial files, even when they would change different ones. Compare against every child, including ones still starting. Start those first: they merge first, and later tasks usually depend on them.
+- Under either setting: a task whose `files` could match a `serial_files` path runs with no other child touching serial files, even when they would change different ones. Compare against every child, including ones still starting and ones waiting in `needs-you` or `blocked`: a claimed task holds its serial files until it's done or released (hived refuses the next one). Start those first: they merge first, and later tasks usually depend on them.
 - Lower task ids first otherwise.
 
 **For each task:**

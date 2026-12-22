@@ -91,7 +91,7 @@ impl<T: HiveTools + Send + Sync + 'static> HiveServer<T> {
     }
 
     #[tool(
-        description = "Tasks ready to claim: planned, every dependency done, and no `files` overlap with tasks in building, verifying or review. With `[organiser] overlap = \"rebase\"` in hive.toml, overlapping tasks are ready too, each with `overlaps` (the running tasks and their files). A task that can change `serial_files` is never ready while a running one can. Board order.",
+        description = "Tasks ready to claim: planned, every dependency done, and no `files` overlap with tasks in building, verifying or review. With `[organiser] overlap = \"rebase\"` in hive.toml, overlapping tasks are ready too, each with `overlaps` (the running tasks and their files). A task that can change `serial_files` is never ready while another that can is at work, or claimed and waiting. Board order.",
         annotations(read_only_hint = true)
     )]
     async fn next_ready(&self) -> CallToolResult {
@@ -99,16 +99,10 @@ impl<T: HiveTools + Send + Sync + 'static> HiveServer<T> {
     }
 
     #[tool(
-        description = "Atomically claim a ready task for your branch: it moves planned → building. Fails if it is already claimed, not ready, or its files overlap a task in progress; the error says which. With `[organiser] overlap = \"rebase\"` an overlap is allowed and the answer's `overlaps` lists the tasks and files: carry on, and rebase at merge. Serial files are refused either way."
+        description = "Atomically claim a ready task for your branch: it moves planned → building. Fails if it is already claimed, not ready, or its files overlap a task in progress; the error says which. With `[organiser] overlap = \"rebase\"` an overlap is allowed and the answer's `overlaps` lists the tasks and files: carry on, and rebase at merge. Serial files are refused either way, also while the other task waits in needs-you or blocked with its claim."
     )]
     async fn claim_task(&self, Parameters(p): Parameters<ClaimTaskParams>) -> CallToolResult {
-        self.run(move |t| {
-            let view = t.claim_task(p.into())?;
-            // The claim is made: a failure to list its overlaps must not read as a refusal.
-            let mut overlaps = t.overlaps().unwrap_or_default();
-            Ok(Listed::new(view, &mut overlaps))
-        })
-        .await
+        self.run(move |t| t.claim_listed(p.into())).await
     }
 
     #[tool(

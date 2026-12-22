@@ -14,13 +14,27 @@ pub fn lists_overlap(a: &[String], b: &[String]) -> bool {
 }
 
 /// Two glob patterns could match a common path. A pattern with no wildcard in its last
-/// segment also covers what is under it, since it may name a directory.
+/// segment also covers what is under it, since it may name a directory. On Windows and macOS,
+/// whose file systems ignore case, so does the comparison.
 pub fn patterns_overlap(a: &str, b: &str) -> bool {
     let (a, b) = (segments(a), segments(b));
     if a.is_empty() || b.is_empty() {
         return false;
     }
-    seq(&a, &b)
+    seq(&a, &b, 0, 0, &mut memo(&a, &b))
+}
+
+/// Whether every path `small` could name, `big` names too. When unsure, `false`.
+pub fn covers(big: &str, small: &str) -> bool {
+    // A literal last segment may name a folder, so `segments` lets it run on. Under a
+    // pattern that stops at files (`a/{b,c}.rs`), take `a/c.rs` as the file it names.
+    let explicit = small.trim_end_matches('/').ends_with("**");
+    let (big, mut small) = (segments(big), segments(small));
+    if !explicit && big.last().is_some_and(|s| s != "**") && small.last().is_some_and(|s| s == "**")
+    {
+        small.pop();
+    }
+    !big.is_empty() && !small.is_empty() && within(&big, &small, 0, 0, &mut memo(&big, &small))
 }
 
 const META: &[char] = &['*', '?', '[', '{'];
@@ -30,9 +44,19 @@ fn has_meta(s: &str) -> bool {
     s.contains(META)
 }
 
+/// Whether the file system this runs on finds `a` and `A` at the same place.
+const IGNORES_CASE: bool = cfg!(any(windows, target_os = "macos"));
+
 fn segments(p: &str) -> Vec<String> {
-    let p = p.trim();
-    let p = p.strip_prefix("./").unwrap_or(p);
+    let mut p = p.trim().to_string();
+    if IGNORES_CASE {
+        p = p.to_lowercase();
+    }
+    // There `\` separates folders, as it does for globset.
+    if cfg!(windows) {
+        p = p.replace('\\', "/");
+    }
+    let p = p.strip_prefix("./").unwrap_or(&p);
     let mut segs: Vec<String> = p
         .split('/')
         .filter(|s| !s.is_empty() && *s != ".")
@@ -44,19 +68,74 @@ fn segments(p: &str) -> Vec<String> {
             }
         })
         .collect();
+    // `**/**` names what `**` does.
+    segs.dedup_by(|a, b| a == "**" && b == "**");
     if segs.last().is_some_and(|s| !has_meta(s)) {
         segs.push("**".into());
     }
     segs
 }
 
-fn seq(a: &[String], b: &[String]) -> bool {
-    match (a.first().map(String::as_str), b.first().map(String::as_str)) {
+/// An unanswered table over the positions of `a` and `b`.
+fn memo(a: &[String], b: &[String]) -> Vec<Option<bool>> {
+    vec![None; (a.len() + 1) * (b.len() + 1)]
+}
+
+/// Whether `a[i..]` and `b[j..]` could name a common path. Each pair of positions is worked out
+/// once: without that, many `**` take exponential time.
+fn seq(a: &[String], b: &[String], i: usize, j: usize, seen: &mut [Option<bool>]) -> bool {
+    let key = i * (b.len() + 1) + j;
+    if let Some(answer) = seen[key] {
+        return answer;
+    }
+    let answer = match (a.get(i).map(String::as_str), b.get(j).map(String::as_str)) {
         (None, None) => true,
-        (Some("**"), _) => seq(&a[1..], b) || (!b.is_empty() && seq(a, &b[1..])),
-        (_, Some("**")) => seq(a, &b[1..]) || (!a.is_empty() && seq(&a[1..], b)),
+        (Some("**"), _) => seq(a, b, i + 1, j, seen) || (j < b.len() && seq(a, b, i, j + 1, seen)),
+        (_, Some("**")) => seq(a, b, i, j + 1, seen) || (i < a.len() && seq(a, b, i + 1, j, seen)),
         (None, _) | (_, None) => false,
-        (Some(x), Some(y)) => segment_overlap(x, y) && seq(&a[1..], &b[1..]),
+        (Some(x), Some(y)) => segment_overlap(x, y) && seq(a, b, i + 1, j + 1, seen),
+    };
+    seen[key] = Some(answer);
+    answer
+}
+
+/// [`covers`] from `big[i..]` and `small[j..]`.
+fn within(big: &[String], small: &[String], i: usize, j: usize, seen: &mut [Option<bool>]) -> bool {
+    let key = i * (small.len() + 1) + j;
+    if let Some(answer) = seen[key] {
+        return answer;
+    }
+    let answer = match (
+        big.get(i).map(String::as_str),
+        small.get(j).map(String::as_str),
+    ) {
+        (None, None) => true,
+        (Some("**"), _) => {
+            within(big, small, i + 1, j, seen)
+                || (j < small.len() && within(big, small, i, j + 1, seen))
+        }
+        (None, _) | (_, None | Some("**")) => false,
+        (Some(x), Some(y)) => segment_covers(x, y) && within(big, small, i + 1, j + 1, seen),
+    };
+    seen[key] = Some(answer);
+    answer
+}
+
+/// Every name segment `y` matches, `x` matches too. Only the plain cases: the same text, `*`,
+/// a literal `y`, and one-star `x` around `y`'s literal ends.
+fn segment_covers(x: &str, y: &str) -> bool {
+    if x == y || x == "*" {
+        return true;
+    }
+    if !has_meta(y) {
+        return has_meta(x) && glob_matches(x, y);
+    }
+    match x.split_once('*') {
+        Some((before, after)) if !has_meta(before) && !has_meta(after) => {
+            let (start, end) = affixes(y);
+            start.starts_with(before) && end.ends_with(after)
+        }
+        _ => false,
     }
 }
 
@@ -126,6 +205,39 @@ mod tests {
             assert!(!patterns_overlap(a, b), "{a} vs {b}");
             assert!(!patterns_overlap(b, a), "{b} vs {a}");
         }
+    }
+
+    #[test]
+    fn covering() {
+        let yes = [
+            ("core/**", "core/api.rs"),
+            ("core", "core/x/y.rs"),
+            ("core/**", "core/*.rs"),
+            ("**", "a/**/b"),
+            ("src/*.rs", "src/store_*.rs"),
+            ("a/{b,c}.rs", "a/c.rs"),
+        ];
+        for (big, small) in yes {
+            assert!(covers(big, small), "{big} covers {small}");
+        }
+        let no = [
+            ("core/api.rs", "core/**"),
+            ("core/*", "core/**"),
+            ("core/a.rs", "core/b.rs"),
+            ("src/*.rs", "src/*"),
+            ("src/*_impl.rs", "src/store_*.rs"),
+            ("**/x.rs", "a/**"),
+        ];
+        for (big, small) in no {
+            assert!(!covers(big, small), "{big} does not cover {small}");
+        }
+    }
+
+    #[test]
+    fn case_follows_the_file_system() {
+        assert_eq!(patterns_overlap("Cargo.lock", "cargo.lock"), IGNORES_CASE);
+        assert_eq!(patterns_overlap("core/*.RS", "Core/api.rs"), IGNORES_CASE);
+        assert_eq!(covers("core/**", "CORE/x.rs"), IGNORES_CASE);
     }
 
     #[test]

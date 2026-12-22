@@ -105,8 +105,10 @@ One `hived --mcp` per session, bound to the project whose `hive.toml` is in its 
 ### Overlap and serial files
 A task is at work in `building`, `verifying` or `review`. `claim_task`, `ready`/`next_ready`, the dashboard's start (a `planned` task moved to `building`) and `edit_task` decide the same way, from the main checkout's `hive.toml` read at each call ([`[organiser] overlap`](components/organiser.md#overlapping-tasks), `project.serial_files`):
 - `overlap` other than `"rebase"` (the default): `FilesOverlap` when `files` could meet a task at work, unless one of the two depends on the other.
-- Either setting: `SerialFiles` (`T5 touches serial files (Cargo.lock), and so does T2 in progress: they run one at a time`) when both this task and one at work can change a serial file, the same one or not, whatever `depends` says.
-- `"rebase"`: meeting `files` are allowed. `list_tasks`, `next_ready` and `claim_task` answer each such task (planned with its dependencies done, or at work) with `overlaps: [{task, files}]`, the other task's patterns that meet its own; `GET /api/projects/{p}` carries the same on its `tasks`. The field is left out when there is nothing to list, so older readers see what they did before. No event or database change.
+- Either setting: `SerialFiles` when both this task and one holding serial files can change one, the same one or not, whatever `depends` says. A task holds them while at work, and while in `needs-you` or `blocked` with an open claim: `T5 touches serial files (Cargo.lock), and so does T2 in progress: they run one at a time`, or `…, and so does T2 (claimed, waiting): they run one at a time, so T2 must be done or released first`. `move_task` isn't checked, so a send-back to `building` always goes through.
+- `edit_task` refuses only what the edit adds or widens: a task it didn't meet before, or a new pattern that reaches further than the old ones.
+- On Windows and macOS patterns are compared ignoring case.
+- `"rebase"`: meeting `files` are allowed. `list_tasks`, `next_ready` and `claim_task` answer each such task (planned with its dependencies done, or at work) with `overlaps: [{task, files}]`, the other task's patterns that meet its own; `GET /api/projects/{p}` carries the same on its `tasks`. A planned task that serial files hold back has none. The field is left out when there is nothing to list, so older readers see what they did before. No event or database change.
 
 ## HTTP
 Binds 127.0.0.1 only, port 7473; `HIVE_PORT` overrides it, matching the hooks. Errors are `{"error": "<message>"}`.
@@ -121,7 +123,7 @@ Binds 127.0.0.1 only, port 7473; `HIVE_PORT` overrides it, matching the hooks. E
 | `GET /api/projects` | `[ProjectSummary {name, root, agents_active, counts, needs_you}]` |
 | `GET /api/build` | `Build {version, commit, built, schema, started, pid}`: the serving hived (T19). `built` is Unix seconds, `started` a timestamp; the dashboard footer shows it |
 | `POST /api/handover` | Body: the asking hived's `Build`. If it is newer (higher `schema`, then later `built`), `200 {"handed_over": true, "from": Build}` and this web server stops (streams end; an `--mcp` keeps its MCP session, a plain `hived` exits); else `409` and nothing changes. Token. [Starting it](components/hived.md#starting-it) |
-| `GET /api/projects/{p}` | `ProjectState {name, root, tasks, rules, agents, needs_you, open_questions, events}` (`rules` is `BoardRules`) or `404`. `events` = latest 100, oldest first. Also `gates: [{branch?, agent?, state, position, task?}]` while a stop gate of this project runs or waits (left out otherwise), and `overlaps` on tasks that have some |
+| `GET /api/projects/{p}` | `ProjectState {name, root, tasks, rules, agents, needs_you, open_questions, events}` (`rules` is `BoardRules`) or `404`. `events` = latest 100, oldest first. Also `gates: [{branch?, agent?, state, position, task?}]` while a stop gate of this project runs or waits (left out otherwise; [the gate queue](#the-gate-queue)), and `overlaps` on tasks that have some |
 | `GET /api/projects/{p}/rules` | `BoardRules {intro, rules}` |
 | `PUT /api/projects/{p}/rules` | Body `{rules, intro?}`: `set_rules` as you. Token |
 | `POST /api/projects/{p}/tasks` | Body as `add_task`: the new `TaskView`. Token |
@@ -132,7 +134,7 @@ Binds 127.0.0.1 only, port 7473; `HIVE_PORT` overrides it, matching the hooks. E
 `counts` always has every stage. `needs_you` items: `{reason, task?, question?, detail, since}`, oldest first. The routes read through the `Store` trait; `SqliteStore` (H1) implements it, and H5 wires it into `main.rs` with `http::bind(port)` and `http::serve(listener, store)`. Known gap: a task's timeline only covers the latest 100 events plus what streams in; a per-task events route can fix that later. Write-route errors: `400` `BadTask`, `404` unknown task, `409` `CantRemove`. Imports of `.hive/events.jsonl` skip events already stored (same in every field), so an event that reached both hived and the file is kept once.
 
 ### The gate queue
-The stop gates take turns ([one gate at a time](components/hooks.md#one-gate-at-a-time)). The queue is in the serving hived's memory: no table, no event.
+The stop gates take turns ([one gate at a time](components/hooks.md#one-gate-at-a-time)). The queue is in the serving hived's memory: no table, no stored event.
 
 `POST /gate` is both the request and the heartbeat (every 2 s):
 
@@ -140,11 +142,18 @@ The stop gates take turns ([one gate at a time](components/hooks.md#one-gate-at-
 |---|---|
 | `id` | Unique to one run of one gate. Required |
 | `project` | Required |
-| `branch?`, `session?`, `agent?` | Shown in `gates`; `branch` picks the task's card |
-| `max_parallel?` | The project's `[checks] max_parallel`, a number or its digits; anything else is 1 |
+| `branch?`, `agent?` | Shown in `gates`; `branch` picks the task's card |
+| `session?` | Accepted, not shown anywhere |
+| `max_parallel?` | The project's `[checks] max_parallel`: a whole number from 1, or its digits as text; anything else is 1. The latest check-in's value counts |
 | `state` | `"waiting"` or `"running"`. Required |
-| `since?` | The `since` of an earlier answer, so a rejoining gate keeps its place |
+| `since?` | The `since` of an earlier answer, so a rejoining gate keeps its place. 0 is ignored, and a time in the future counts as now |
 
-Answer: `granted`; `position` among the waiting, from 1, and 0 once granted; `running`, the slots in use; `since`, when the gate joined, in Unix milliseconds. The head of the line is granted when fewer gates run than its own `max_parallel`. An entry not heard from for 30 s is dropped; a released `id` isn't taken back (`granted: false`, `position: 0`). A `running` check-in the queue doesn't know is taken as running (hived restarted), and nothing new is granted for 5 s after a start or after a running gate's lease ran out.
+Answer: `granted`; `position` among the waiting, from 1, and 0 once granted; `running`, the slots in use on the machine; `since`, when the gate joined, in Unix milliseconds.
 
-In `gates`, `state` is `running` (`position` 0) or `waiting` (its place in the machine's line), running first; `task` is the one whose claim is on `branch`.
+- A waiting gate is granted when it is first in line (oldest `since`), fewer gates are running than its own `max_parallel`, and the queue isn't pausing.
+- The queue pauses (grants nothing) for 5 s after hived starts, and for 5 s after a running gate's entry is dropped for silence.
+- A `"running"` check-in is taken as running, whatever the queue held or the limit: it is how gates come back after a restart.
+- An entry not heard from for 30 s is dropped.
+- A released `id` is remembered for 30 s: a late heartbeat in that time gets `granted: false, position: 0` and isn't queued again. After that it would join as new.
+
+In `gates`, `state` is `running` (`position` 0) or `waiting` (its place in the machine's line), running first; `task` is the one whose claim is on `branch`, left out when there is none.

@@ -7,7 +7,7 @@ Each project tailors hive to its workflow in `hive.toml`. The settings screen (v
 | Setting | Choices | `hive.toml` | Status |
 |---|---|---|---|
 | Checks | Format, lint and test commands; retries before the gate gives up | `[checks]` | works now |
-| Serial files | Files only one task at a time may change, under either overlap setting | `project.serial_files` | works now |
+| Serial files | Files only one task at a time may change, under either overlap setting; a claimed task waiting on you still holds them | `project.serial_files` | works now |
 | Roles in use | Switch [roles](roles.md) on or off, e.g. no Designer for a CLI | `[roles] enabled` | works (v2) |
 | Level per role | Lead, Senior or Junior for each role | `[roles] <role> = "<level>"` | works (v2) |
 | Stages | Skip the design step; require your approval of plans | `[workflow]` | works (v2) |
