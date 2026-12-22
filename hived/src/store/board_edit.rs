@@ -286,6 +286,7 @@ impl SqliteStore {
         tx: &Transaction<'_>,
         project: &str,
         input: AddTaskInput,
+        policy: &LazyPolicy,
     ) -> ToolResult<TaskView> {
         let rows = load_tasks(tx, project).map_err(storage)?;
         let title = title(&input.title)?;
@@ -343,7 +344,7 @@ impl SqliteStore {
                 json!({"title": title}),
             ),
         )?;
-        self.view(tx, project, &id)
+        self.view(tx, project, &id, policy)
     }
 
     pub(super) fn edit_task_in(
@@ -351,6 +352,7 @@ impl SqliteStore {
         tx: &Transaction<'_>,
         project: &str,
         input: EditTaskInput,
+        policy: &LazyPolicy,
     ) -> ToolResult<TaskView> {
         let rows = load_tasks(tx, project).map_err(storage)?;
         let old = rows
@@ -393,12 +395,11 @@ impl SqliteStore {
                 .iter()
                 .find(|r| r.task.id == input.id)
                 .expect("found above");
-            let with = overlapping(row, &changed);
-            if !with.is_empty() {
-                return Err(ToolError::FilesOverlap {
-                    id: input.id.clone(),
-                    with,
-                });
+            if running(&changed) {
+                let policy = policy.get_or_init(|| Policy::load(tx, project));
+                if let Some(b) = blocked(row, &changed, policy) {
+                    return Err(b.error(&input.id));
+                }
             }
         }
         let mut fields = vec![];
@@ -415,7 +416,7 @@ impl SqliteStore {
             }
         }
         if fields.is_empty() {
-            return self.view(tx, project, &input.id);
+            return self.view(tx, project, &input.id, policy);
         }
         tx.execute(
             "UPDATE tasks SET title = ?3, depends = ?4, files = ?5, spec = ?6, done_when = ?7,
@@ -444,7 +445,7 @@ impl SqliteStore {
                 json!({"fields": fields}),
             ),
         )?;
-        self.view(tx, project, &input.id)
+        self.view(tx, project, &input.id, policy)
     }
 
     pub(super) fn remove_task_in(
@@ -452,6 +453,7 @@ impl SqliteStore {
         tx: &Transaction<'_>,
         project: &str,
         input: TaskIdInput,
+        policy: &LazyPolicy,
     ) -> ToolResult<TaskView> {
         let rows = load_tasks(tx, project).map_err(storage)?;
         let id = input.id;
@@ -491,7 +493,7 @@ impl SqliteStore {
         if !dependents.is_empty() {
             return Err(cant(format!("{} depend on it", dependents.join(", "))));
         }
-        let view = self.view(tx, project, &id)?;
+        let view = self.view(tx, project, &id, policy)?;
         if let Some(n) = number(&id) {
             note_id(tx, project, n).map_err(storage)?;
         }

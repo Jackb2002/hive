@@ -69,6 +69,7 @@ impl SqliteStore {
             .optional()
             .map_err(anyhow::Error::from)?;
         let paused = root.and_then(|r| crate::pause::read(std::path::Path::new(&r)));
+        let policy = self.preload_policy(project);
         let mut conn = self.lock();
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -103,31 +104,28 @@ impl SqliteStore {
                 waiting.join(", ")
             )));
         }
-        let with = overlapping(row, &rows);
-        if !with.is_empty() {
-            let each: Vec<String> = rows
-                .iter()
-                .filter(|o| with.contains(&o.task.id))
-                .map(|o| {
-                    let files: Vec<&str> = o
-                        .task
-                        .files
-                        .iter()
-                        .filter(|f| {
-                            row.task
-                                .files
-                                .iter()
-                                .any(|g| overlap::patterns_overlap(f, g))
-                        })
-                        .map(String::as_str)
-                        .collect();
-                    format!("{} is using ({})", o.task.id, files.join(", "))
-                })
-                .collect();
-            return Err(ActionError::Conflict(format!(
-                "{id} can't start: it changes files {}.",
-                each.join(" and ")
-            )));
+        let why = running(&rows)
+            .then(|| policy.get_or_init(|| Policy::load(&tx, project)))
+            .and_then(|p| blocked(row, &rows, p));
+        match why {
+            Some(Blocked::Files(each)) => {
+                let each: Vec<String> = each
+                    .iter()
+                    .map(|(task, files)| format!("{task} is using ({})", files.join(", ")))
+                    .collect();
+                return Err(ActionError::Conflict(format!(
+                    "{id} can't start: it changes files {}.",
+                    each.join(" and ")
+                )));
+            }
+            Some(Blocked::Serial { with, files }) => {
+                return Err(ActionError::Conflict(format!(
+                    "{id} can't start: it touches serial files ({}), and so does {}. They run one at a time.",
+                    files.join(", "),
+                    with.join(" and ")
+                )));
+            }
+            None => {}
         }
         // An open request blocks another for two minutes; after that the person may ask again
         // (the organiser may have declined it).
@@ -161,7 +159,7 @@ impl SqliteStore {
             data: json!({}),
         };
         insert_event(&tx, &event).map_err(anyhow::Error::from)?;
-        let view = task_view(&tx, project, id).map_err(anyhow::Error::from)?;
+        let view = task_view(&tx, project, id, &policy).map_err(anyhow::Error::from)?;
         tx.commit().map_err(anyhow::Error::from)?;
         Ok(Some(json!({ "requested": true, "task": view })))
     }
@@ -241,6 +239,7 @@ impl SqliteStore {
         id: &str,
         note: Option<String>,
     ) -> Result<TaskView, ActionError> {
+        let policy = self.preload_policy(project);
         let mut conn = self.lock();
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -248,7 +247,7 @@ impl SqliteStore {
         if !project_exists(&tx, project).map_err(anyhow::Error::from)? {
             return Err(ActionError::no_project(project));
         }
-        let view = task_view(&tx, project, id)
+        let view = task_view(&tx, project, id, &policy)
             .map_err(anyhow::Error::from)?
             .ok_or_else(|| ActionError::NotFound(format!("no task {id} in this project")))?;
         if view.task.stage != Stage::NeedsYou {
@@ -277,7 +276,7 @@ impl SqliteStore {
             data,
         };
         insert_event(&tx, &event).map_err(anyhow::Error::from)?;
-        let view = task_view(&tx, project, id)
+        let view = task_view(&tx, project, id, &policy)
             .map_err(anyhow::Error::from)?
             .ok_or_else(|| ActionError::NotFound(format!("no task {id} in this project")))?;
         tx.commit().map_err(anyhow::Error::from)?;

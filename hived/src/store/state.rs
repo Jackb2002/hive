@@ -192,7 +192,7 @@ fn agents(conn: &Connection, project: &str) -> rusqlite::Result<Vec<AgentView>> 
 }
 
 fn summary(conn: &Connection, name: String, root: String) -> rusqlite::Result<ProjectSummary> {
-    let views = task_views(conn, &name)?;
+    let views = task_views(conn, &name, &LazyPolicy::new())?;
     let questions = load_questions(conn, &name, true)?;
     let needs = needs_you(conn, &name, &views, &questions)?.len();
     let agents_active: i64 = conn.query_row(
@@ -258,6 +258,12 @@ impl Store for SqliteStore {
             .map(|(name, root)| summary(&tx, name, root))
             .collect::<rusqlite::Result<_>>()?;
         Ok(out)
+    }
+
+    fn overlaps(&self, project: &str) -> anyhow::Result<crate::tools::Overlaps> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        Ok(super::overlaps(&tx, project, &LazyPolicy::new())?)
     }
 
     fn project(&self, name: &str) -> anyhow::Result<Option<ProjectState>> {
@@ -430,7 +436,7 @@ impl SqliteStore {
             })
             .optional()?;
         let Some(root) = root else { return Ok(None) };
-        let tasks = task_views(&tx, name)?;
+        let tasks = task_views(&tx, name, &LazyPolicy::new())?;
         let open_questions = load_questions(&tx, name, true)?;
         let needs_you = needs_you(&tx, name, &tasks, &open_questions)?;
         let mut events: Vec<Event> = tx

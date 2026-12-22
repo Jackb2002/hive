@@ -22,13 +22,21 @@ impl SqliteStore {
     }
 
     /// Runs `f` in a `BEGIN IMMEDIATE` transaction on the bound project; commits on `Ok`.
-    fn write<T>(&self, f: impl FnOnce(&Transaction<'_>, &str) -> ToolResult<T>) -> ToolResult<T> {
+    fn write<T>(
+        &self,
+        f: impl FnOnce(&Transaction<'_>, &str, &LazyPolicy) -> ToolResult<T>,
+    ) -> ToolResult<T> {
+        let policy = self
+            .project
+            .as_deref()
+            .map(|p| self.preload_policy(p))
+            .unwrap_or_default();
         let mut conn = self.lock();
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage)?;
         let project = self.bound(&tx)?;
-        let out = f(&tx, &project)?;
+        let out = f(&tx, &project, &policy)?;
         tx.commit().map_err(storage)?;
         Ok(out)
     }
@@ -191,8 +199,14 @@ impl SqliteStore {
         Ok(())
     }
 
-    pub(super) fn view(&self, tx: &Connection, project: &str, id: &str) -> ToolResult<TaskView> {
-        task_view(tx, project, id)
+    pub(super) fn view(
+        &self,
+        tx: &Connection,
+        project: &str,
+        id: &str,
+        policy: &LazyPolicy,
+    ) -> ToolResult<TaskView> {
+        task_view(tx, project, id, policy)
             .map_err(storage)?
             .ok_or_else(|| ToolError::UnknownTask(id.to_string()))
     }
@@ -276,7 +290,7 @@ fn question(conn: &Connection, project: &str, id: &str) -> ToolResult<Question> 
 
 impl HiveTools for SqliteStore {
     fn list_tasks(&self, input: ListTasksInput) -> ToolResult<Vec<TaskView>> {
-        let all = self.read(task_views)?;
+        let all = self.read(|conn, project| task_views(conn, project, &LazyPolicy::new()))?;
         Ok(match input.stage {
             Some(s) => all.into_iter().filter(|v| v.task.stage == s).collect(),
             None => all,
@@ -285,14 +299,14 @@ impl HiveTools for SqliteStore {
 
     fn next_ready(&self) -> ToolResult<Vec<TaskView>> {
         Ok(self
-            .read(task_views)?
+            .read(|conn, project| task_views(conn, project, &LazyPolicy::new()))?
             .into_iter()
             .filter(|v| v.ready)
             .collect())
     }
 
     fn claim_task(&self, input: ClaimTaskInput) -> ToolResult<TaskView> {
-        self.write(|tx, project| {
+        self.write(|tx, project, policy| {
             let rows = load_tasks(tx, project).map_err(storage)?;
             let row = find(&rows, &input.id)?;
             if let Some(branch) = &row.task.owner {
@@ -309,12 +323,11 @@ impl HiveTools for SqliteStore {
                     waiting_on: waiting,
                 });
             }
-            let with = overlapping(row, &rows);
-            if !with.is_empty() {
-                return Err(ToolError::FilesOverlap {
-                    id: input.id.clone(),
-                    with,
-                });
+            if running(&rows) {
+                let policy = policy.get_or_init(|| Policy::load(tx, project));
+                if let Some(b) = blocked(row, &rows, policy) {
+                    return Err(b.error(&input.id));
+                }
             }
             let agent = self.agent_for(tx, project, &input.agent, input.level)?;
             let now = time::now();
@@ -351,12 +364,12 @@ impl HiveTools for SqliteStore {
                 ),
             )?;
             self.set_stage(tx, project, row, Stage::Building, None, None, Some(&claim))?;
-            self.view(tx, project, &input.id)
+            self.view(tx, project, &input.id, policy)
         })
     }
 
     fn move_task(&self, input: MoveTaskInput) -> ToolResult<TaskView> {
-        self.write(|tx, project| {
+        self.write(|tx, project, policy| {
             let rows = load_tasks(tx, project).map_err(storage)?;
             let row = find(&rows, &input.id)?;
             let (from, to) = (row.task.stage, input.to);
@@ -400,12 +413,12 @@ impl HiveTools for SqliteStore {
                 }
                 _ => {}
             }
-            self.view(tx, project, &input.id)
+            self.view(tx, project, &input.id, policy)
         })
     }
 
     fn release_task(&self, input: TaskIdInput) -> ToolResult<TaskView> {
-        self.write(|tx, project| {
+        self.write(|tx, project, policy| {
             let rows = load_tasks(tx, project).map_err(storage)?;
             let row = find(&rows, &input.id)?;
             let claims = open_claims(tx, project).map_err(storage)?;
@@ -431,12 +444,12 @@ impl HiveTools for SqliteStore {
                 }
                 _ => {}
             }
-            self.view(tx, project, &input.id)
+            self.view(tx, project, &input.id, policy)
         })
     }
 
     fn tick(&self, input: TickInput) -> ToolResult<TaskView> {
-        self.write(|tx, project| {
+        self.write(|tx, project, policy| {
             let rows = load_tasks(tx, project).map_err(storage)?;
             let row = find(&rows, &input.id)?;
             let mut items = row.task.done_when.clone();
@@ -468,12 +481,12 @@ impl HiveTools for SqliteStore {
                     json!({"item": input.item, "text": text, "done": input.done}),
                 ),
             )?;
-            self.view(tx, project, &input.id)
+            self.view(tx, project, &input.id, policy)
         })
     }
 
     fn ask(&self, input: AskInput) -> ToolResult<Question> {
-        self.write(|tx, project| {
+        self.write(|tx, project, _| {
             let rows = load_tasks(tx, project).map_err(storage)?;
             let row = input.task.as_deref().map(|t| find(&rows, t)).transpose()?;
             let n: i64 = tx
@@ -525,7 +538,7 @@ impl HiveTools for SqliteStore {
     }
 
     fn answer(&self, input: AnswerInput) -> ToolResult<Question> {
-        self.write(|tx, project| {
+        self.write(|tx, project, _| {
             let q = question(tx, project, &input.id)?;
             if q.status == QuestionStatus::Answered {
                 return Err(ToolError::AlreadyAnswered(input.id.clone()));
@@ -552,9 +565,13 @@ impl HiveTools for SqliteStore {
         })
     }
 
+    fn overlaps(&self) -> ToolResult<Overlaps> {
+        self.read(|conn, project| super::overlaps(conn, project, &LazyPolicy::new()))
+    }
+
     fn roundup(&self) -> ToolResult<Roundup> {
         self.read(|conn, project| {
-            let views = task_views(conn, project)?;
+            let views = task_views(conn, project, &LazyPolicy::new())?;
             let open_questions = load_questions(conn, project, true)?;
             let needs = state::needs_you(conn, project, &views, &open_questions)?;
             let mut counts: BTreeMap<Stage, usize> = Stage::ALL.iter().map(|s| (*s, 0)).collect();
@@ -577,15 +594,15 @@ impl HiveTools for SqliteStore {
     }
 
     fn add_task(&self, input: AddTaskInput) -> ToolResult<TaskView> {
-        self.write(|tx, project| self.add_task_in(tx, project, input))
+        self.write(|tx, project, policy| self.add_task_in(tx, project, input, policy))
     }
 
     fn edit_task(&self, input: EditTaskInput) -> ToolResult<TaskView> {
-        self.write(|tx, project| self.edit_task_in(tx, project, input))
+        self.write(|tx, project, policy| self.edit_task_in(tx, project, input, policy))
     }
 
     fn remove_task(&self, input: TaskIdInput) -> ToolResult<TaskView> {
-        self.write(|tx, project| self.remove_task_in(tx, project, input))
+        self.write(|tx, project, policy| self.remove_task_in(tx, project, input, policy))
     }
 
     fn get_rules(&self) -> ToolResult<BoardRules> {
@@ -593,7 +610,7 @@ impl HiveTools for SqliteStore {
     }
 
     fn set_rules(&self, input: SetRulesInput) -> ToolResult<BoardRules> {
-        self.write(|tx, project| self.set_rules_in(tx, project, input))
+        self.write(|tx, project, _| self.set_rules_in(tx, project, input))
     }
 }
 

@@ -167,6 +167,7 @@ impl From<ToolError> for ActionError {
             | ToolError::BadMove { .. }
             | ToolError::NotReady { .. }
             | ToolError::FilesOverlap { .. }
+            | ToolError::SerialFiles { .. }
             | ToolError::BadTask(_) => ActionError::BadInput(text),
             ToolError::AlreadyClaimed { .. }
             | ToolError::AlreadyAnswered(_)
@@ -244,6 +245,11 @@ impl EventFilter {
 /// read-only store only implements the first four.
 pub trait Store: Send + Sync + 'static {
     fn projects(&self) -> anyhow::Result<Vec<ProjectSummary>>;
+    /// Each task's overlaps with running tasks, under `overlap = "rebase"`.
+    fn overlaps(&self, _project: &str) -> anyhow::Result<crate::tools::Overlaps> {
+        Ok(Default::default())
+    }
+
     fn project(&self, name: &str) -> anyhow::Result<Option<ProjectState>>;
     /// Stores a validated event and returns its id.
     fn append_event(&self, event: &Event) -> anyhow::Result<i64>;
@@ -917,7 +923,7 @@ pub async fn get_project(State(store): State<SharedStore>, Path(p): Path<String>
 }
 
 /// The project route: [`get_project`]'s state, plus `gates` while any of the project's stop
-/// gates is running or queued (T20).
+/// gates is running or queued (T20), and `overlaps` on the tasks that have some.
 async fn project_with_gates(State(app): State<AppState>, Path(p): Path<String>) -> Response {
     let name = p.clone();
     let state = match blocking(&app.store, move |s| s.project(&name)).await {
@@ -941,6 +947,18 @@ async fn project_with_gates(State(app): State<AppState>, Path(p): Path<String>) 
         Ok(v) => v,
         Err(e) => return internal(e.into()),
     };
+    let name = p.clone();
+    let overlaps = match blocking(&app.store, move |s| s.overlaps(&name)).await {
+        Ok(o) => o,
+        Err(e) => return internal(e),
+    };
+    if let Some(tasks) = body["tasks"].as_array_mut() {
+        for t in tasks {
+            if let Some(o) = t["id"].as_str().and_then(|id| overlaps.get(id)) {
+                t["overlaps"] = json!(o);
+            }
+        }
+    }
     if !gates.is_empty() {
         body["gates"] = json!(gates);
     }
