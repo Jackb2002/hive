@@ -3,8 +3,9 @@
 //! Contract: docs/hived-contract.md#storage.
 
 use anyhow::{Context, Result};
-use rusqlite::Connection;
+use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// Migrations in order; `PRAGMA user_version` records how many have run.
 pub const MIGRATIONS: &[&str] = &[
@@ -49,6 +50,9 @@ pub fn default_path() -> Result<PathBuf> {
     Ok(Path::new(&home).join(".hive").join("hive.db"))
 }
 
+/// How long to wait for another process to let go of the database.
+const BUSY_WAIT: Duration = Duration::from_secs(5);
+
 /// Opens (creating if needed) the database and brings the schema up to date.
 pub fn open(path: &Path) -> Result<Connection> {
     if let Some(dir) = path.parent() {
@@ -57,8 +61,26 @@ pub fn open(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
     // WAL lets the web server read while MCP processes write; busy_timeout makes
     // concurrent writers (one hived per session) wait instead of failing.
-    conn.pragma_update(None, "journal_mode", "WAL")?;
+    use_wal(&conn)?;
     prepare(conn)
+}
+
+/// Puts the database in WAL mode. While another process is in the way of that (a new database
+/// being converted by several at once), SQLite can answer "database is locked" straight away,
+/// without waiting out the busy timeout, so this tries again for as long.
+fn use_wal(conn: &Connection) -> Result<()> {
+    let started = Instant::now();
+    loop {
+        match conn.pragma_update(None, "journal_mode", "WAL") {
+            Err(e)
+                if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+                    && started.elapsed() < BUSY_WAIT =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            done => return Ok(done?),
+        }
+    }
 }
 
 /// An in-memory database with the schema, for tests.
@@ -68,21 +90,33 @@ pub fn open_in_memory() -> Result<Connection> {
 
 fn prepare(mut conn: Connection) -> Result<Connection> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
-    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    conn.busy_timeout(BUSY_WAIT)?;
     migrate(&mut conn)?;
     Ok(conn)
 }
 
+/// Runs the pending migrations, each once however many processes are doing it: the version that
+/// decides is read inside an IMMEDIATE transaction, which holds the write lock, so another
+/// process either waits or finds that migration done. A newer database is left as it is.
 pub fn migrate(conn: &mut Connection) -> Result<()> {
-    let done: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    for (i, sql) in MIGRATIONS.iter().enumerate().skip(done as usize) {
-        let tx = conn.transaction()?;
+    let version = |c: &Connection| -> rusqlite::Result<i64> {
+        c.pragma_query_value(None, "user_version", |r| r.get(0))
+    };
+    // Only to spare an up-to-date database the write lock.
+    if version(conn)? as usize >= MIGRATIONS.len() {
+        return Ok(());
+    }
+    loop {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let done = version(&tx)? as usize;
+        let Some(sql) = MIGRATIONS.get(done) else {
+            return Ok(());
+        };
         tx.execute_batch(sql)
-            .with_context(|| format!("migration {}", i + 1))?;
-        tx.pragma_update(None, "user_version", (i + 1) as i64)?;
+            .with_context(|| format!("migration {}", done + 1))?;
+        tx.pragma_update(None, "user_version", (done + 1) as i64)?;
         tx.commit()?;
     }
-    Ok(())
 }
 
 #[cfg(test)]

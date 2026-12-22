@@ -1008,11 +1008,9 @@ fn migration_0010_from_schema_9_keeps_rows_whatever_their_data_looks_like() {
 }
 
 /// Two processes open an old database at once, as two session hiveds would at the first start
-/// after the upgrade. Both must open it. `db::migrate` reads `user_version` before its
-/// transaction, so the second runs the last migration again. Every migration has had this; T27
-/// fixes it and takes the `ignore` off.
+/// after the upgrade. Both must open it: `db::migrate` reads `user_version` under the write
+/// lock, so the second one finds the last migration done.
 #[test]
-#[ignore = "T27: db::migrate reads the version outside its transaction"]
 fn an_old_schema_database_opened_by_two_processes_at_once_opens_for_both() {
     for round in 0..5 {
         let dir = temp(&format!("mig-race-{round}"));

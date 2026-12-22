@@ -624,7 +624,6 @@ fn three_hived_one_after_another_converge_on_the_newest() {
 }
 
 #[test]
-#[ignore = "db::migrate races when several hived migrate a fresh database at once (hived/src/db.rs, outside T19's files): reported as a follow-up"]
 fn three_hived_started_at_once_settle_on_the_newest() {
     let s = Scratch::new("three-race");
     let mut old = Killed(s.spawn(OLD, &[], "old.log"));
