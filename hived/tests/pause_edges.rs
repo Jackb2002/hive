@@ -603,11 +603,12 @@ fn migration_0006_keeps_ids_the_counter_indexes_and_delivery_floor() {
         .collect::<rusqlite::Result<_>>()
         .unwrap();
     assert_eq!(floor_after, floor_before, "the delivery floor moved");
-    assert_eq!(names(&conn, "index"), idx_before, "indexes changed");
-    // No table is lost; later migrations may add their own.
-    let got = names(&conn, "table");
-    for table in &tables_before {
-        assert!(got.contains(table), "{table} is gone");
+    // No index or table is lost; later migrations may add their own.
+    for (ty, before) in [("index", &idx_before), ("table", &tables_before)] {
+        let got = names(&conn, ty);
+        for name in before {
+            assert!(got.contains(name), "{ty} {name} is gone");
+        }
     }
     let fk: Vec<(String, i64, String)> = conn
         .prepare("PRAGMA foreign_key_check")
