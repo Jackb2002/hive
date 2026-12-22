@@ -155,7 +155,7 @@ fn open_question(tx: &Connection, project: &str, id: &str) -> ToolResult<Questio
 impl SqliteStore {
     /// Marks what a child writes: `worktree` when this session works in a linked worktree, so
     /// `decide` knows one that never claimed, or came back under a new session id.
-    pub(super) fn from_here(&self, mut data: Value) -> Value {
+    pub(super) fn mark_worktree(&self, mut data: Value) -> Value {
         if self.worktree {
             data["worktree"] = json!(true);
         }
