@@ -2,13 +2,27 @@
 # Event helper, sourced by the hook scripts after lib.sh. Format: docs/events.md.
 # hive_event sends one event to hived, or appends it to .hive/events.jsonl when hived can't take
 # it. It never fails the hook: on any problem (no hive.toml, no jq, unwritable file) it skips the
-# event and returns 0.
+# event and returns 0. A project name it refuses (see hive_project_name) is also said on stderr.
 # It reads the hook input from $input (session_id) when the caller has set it.
 
-# hive_project_name: `name` from the [project] table of hive.toml.
+hive_name_rule='write [project] name in hive.toml as name = "..." with no double quote in it.'
+
+# hive_project_name: `name` from the [project] table of hive.toml, the same name hived reads
+# (hived/src/mcp/project.rs): the text between double quotes, escapes left as written. A name
+# hived can't read whole (one with a `"` in it, or not in double quotes) is refused: nothing is
+# printed and it returns 3, rather than a name cut short.
 hive_project_name() {
-  awk -F'"' '/^[[:space:]]*\[/ { in_p = ($0 ~ /^[[:space:]]*\[project\]/) }
-             in_p && /^[[:space:]]*name[[:space:]]*=/ { print $2; exit }' "$HIVE_TOML" 2>/dev/null
+  LC_ALL=C awk 'NR == 1 { sub(/^\357\273\277/, "") }
+    /^[[:space:]]*\[/ { in_p = ($0 ~ /^[[:space:]]*\[project\]/) }
+    in_p && /^[[:space:]]*name[[:space:]]*=/ {
+      sub(/^[^=]*=[[:space:]]*/, "")
+      if ($0 !~ /^"[^"]*"[[:space:]]*(#.*)?$/) exit 3
+      sub(/^"/, ""); sub(/".*/, "")
+      # An odd number of backslashes at the end: that quote was escaped, not the closing one.
+      for (rest = $0; sub(/\\$/, "", rest); ) odd = !odd
+      if (odd) exit 3
+      print; exit
+    }' "$HIVE_TOML" 2>/dev/null
 }
 
 # hive_agent_info <agent_type>: prints "<name> <model> <level>" for hive's own agents
@@ -71,9 +85,10 @@ hive_post() {
   fi
   [[ "$port" =~ ^[0-9]+$ ]] || return 1
   command -v curl >/dev/null || return 1
-  code="$(curl -q -s -o /dev/null -w '%{http_code}' --noproxy '*' \
+  # The body goes through stdin, as in hive_slot_post: Git Bash garbles non-ASCII arguments.
+  code="$(printf '%s' "$1" | curl -q -s -o /dev/null -w '%{http_code}' --noproxy '*' \
     --connect-timeout 0.25 --max-time 1 \
-    -H 'Content-Type: application/json' --data-binary "$1" \
+    -H 'Content-Type: application/json' --data-binary @- \
     "http://127.0.0.1:$port/events" 2>/dev/null)"
   [[ "$code" == 2?? ]]
 }
@@ -87,14 +102,15 @@ hive_event() {
   (
     [ -f "$HIVE_TOML" ] || exit 0
     command -v jq >/dev/null || exit 0
-    project="$(hive_project_name)"
+    project="$(hive_project_name)" || exit   # 3: refused, said below
     [ -n "$project" ] || exit 0
     # Cut to 200 characters here, so a huge session_id can't overflow jq's argument limit below.
     # jq does the cut: bash counts bytes without a UTF-8 locale, and UTF-16 units on Windows.
     session="$(printf '%s' "${input:-}" | jq -r '.session_id // empty | strings | .[0:200]' 2>/dev/null)"
     branch="$(hive_git symbolic-ref --quiet --short HEAD 2>/dev/null)"
     task="${5:-}"
-    line="$(jq -cn \
+    # MSYS2_ARG_CONV_EXCL: else Git Bash rewrites a name that starts with / as a Windows path.
+    line="$(MSYS2_ARG_CONV_EXCL='*' jq -cn \
       --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg project "$project" --arg kind "$1" --arg task "$task" \
       --arg agent "${3:-}" --arg level "${4:-}" --arg session "$session" --arg branch "$branch" \
       --argjson data "${2:-null}" \
@@ -116,5 +132,7 @@ hive_event() {
     printf '%s\n' "$line" >> "$f" && exit 0
     [ -f "$f" ] && [[ "$size" =~ ^[0-9]+$ ]] && dd if=/dev/null of="$f" bs=1 seek="$size" count=0
   ) 2>/dev/null
+  # A gate that has said it already (hive_slot_take) doesn't say it again above its errors.
+  [ $? -ne 3 ] || [ -n "${hive_name_refused:-}" ] || echo "hive: event not sent: $hive_name_rule" >&2
   return 0
 }
