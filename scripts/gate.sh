@@ -9,6 +9,8 @@
 # - the main session (Stop), unless background subagents are still running, since their files may be half-written.
 # Other subagents (reviewer, tester, explorers) are not gated: the tester's failing tests can be the point.
 # While the project is paused (docs/components/hooks.md#pause) nobody is gated.
+# Only hive.toml's max_parallel gates run their checks at once, across the machine
+# (docs/components/hooks.md#one-gate-at-a-time).
 source "$(dirname "$0")/lib.sh"
 source "$(dirname "$0")/events.sh"
 input="$(cat)"
@@ -43,10 +45,11 @@ allow() {
 }
 
 # Paused (/hive:pause, or the Pause button): no checks, every stop goes through.
-if hive_paused; then
+paused() {
   echo "hive gate: paused (/hive:resume to turn checks back on); skipping on_stop." >&2
   allow
-fi
+}
+if hive_paused; then paused; fi
 
 # gate_event <pass|fail> <attempt>: one gate.run event.
 gate_event() {
@@ -99,10 +102,20 @@ fi
 
 prev="$(cat "$counter" 2>/dev/null)"; [[ "$prev" =~ ^[0-9]+$ ]] || prev=0   # never evaluate its contents
 tries=$(( prev + 1 ))
+
+# One of the machine's slots first (after every skip, so only real runs queue).
+hive_slot_take "$session" "$agent_name" || paused
 started=$(date +%s)
-if out="$(cd "$PROJECT_DIR" && bash -c "$cmd" 2>&1)"; then
+passed=""
+out="$(cd "$PROJECT_DIR" && HIVE_GATE_SLOT="${hive_slot_port:-${HIVE_GATE_SLOT:-}}" bash -c "$cmd" 2>&1)" && passed=1
+hive_slot_release
+if [ -n "$passed" ]; then
   rm -f "$counter"
   gate_event pass "$tries"
+  # Hook output isn't shown while it waits, so say afterwards that it did.
+  if [ -n "$hive_slot_waited" ]; then
+    jq -cn --arg m "hive gate: $hive_slot_waited; checks passed." '{systemMessage: $m}'
+  fi
   allow
 fi
 
