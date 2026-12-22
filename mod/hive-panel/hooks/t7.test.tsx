@@ -6,6 +6,8 @@ import type { On } from 'claude-code'
 
 import { parseContext } from './views'
 
+import { fixturePath } from './testpath'
+
 const ROOT = '/Users/me/kiln'
 
 type Done = { text: string; done: boolean; manual: boolean }
@@ -82,8 +84,9 @@ function world(on: On, o: Opts = {}) {
     throw new Error('no app session tools here')
   })
   on('fs.read', (_, e) => {
-    if (e.path === '/Users/me/.hive/token') return { value: 'tok1' }
-    throw new Error(`ENOENT ${e.path}`)
+    const path = fixturePath(e.path)
+    if (path === '/Users/me/.hive/token') return { value: 'tok1' }
+    throw new Error(`ENOENT ${path}`)
   })
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))

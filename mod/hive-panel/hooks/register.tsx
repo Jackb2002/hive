@@ -5,7 +5,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import { back, openTask, parseCommand, run, runSkill, setDraft } from './actions'
 import type { Action } from './actions'
-import { baseUrl, forgetToken } from './api'
+import { baseUrl, browserCommand, forgetToken } from './api'
 import { kickLive, startLive } from './live'
 import { BOARD_VIEW, EMPTY_LIVE, NO_CONNECT, NO_DRAFTS, NO_PENDING } from './values'
 import { bandText, boardView, offlineView, startRequested, taskView } from './views'
@@ -55,11 +55,16 @@ function handlers($: EngineInterface): Handlers {
 async function openDashboard($: EngineInterface): Promise<string> {
   // The app draws only https links, so the browser opens it.
   const url = await baseUrl($)
-  const windows = (await $.env.get('OS')) === 'Windows_NT'
-  const open = windows ? ['rundll32', 'url.dll,FileProtocolHandler', url] : ['open', url]
-  const r = await $.process.run(open, { timeoutMs: 5000 })
+  const os = await $.env.get('OS')
+  try {
+    const kernel = os === 'Windows_NT' ? '' : (await $.process.run(['uname', '-s'], { timeoutMs: 3000 })).stdout.trim()
+    const r = await $.process.run(browserCommand(os, kernel, url), { timeoutMs: 5000 })
 
-  return r.exitCode === 0 ? `Opened ${url}` : `Couldn't open ${url}: ${r.stderr.trim()}`
+    return r.exitCode === 0 ? `Opened ${url}` : `Couldn't open ${url}: ${r.stderr.trim()}`
+  } catch (err) {
+    // No such program (a Linux without xdg-open): the address is what matters.
+    return `Couldn't open ${url}: ${String(err)}`
+  }
 }
 
 export const register: Register = on => {

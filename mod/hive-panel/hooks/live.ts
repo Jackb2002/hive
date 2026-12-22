@@ -7,7 +7,7 @@ import type { Live, NeedsYouItem, ProjectState } from '../types'
 import { EMPTY_LIVE, NO_CONNECT, NO_SEEN } from './values'
 import { getDeliveries, getProject, getProjects, streamUrl } from './api'
 import { deliverMine } from './deliver'
-import { findProject } from './project'
+import { findProject, samePath } from './project'
 
 const live = atom({ plugin: 'hive-panel', key: 'live' } as const, EMPTY_LIVE, { shape: 'live-1' })
 const connect = atom({ plugin: 'hive-panel', key: 'connect' } as const, NO_CONNECT, { shape: 'connect-2' })
@@ -122,8 +122,7 @@ async function setLive($: EngineInterface, patch: Partial<Live>): Promise<Live> 
 export async function isOrganiser($: EngineInterface, main: string): Promise<boolean> {
   const forced = (await read($, connect)).organiser
   if (forced !== 'auto') return forced === 'on'
-  const root = (await $.session.root()).replace(/\/+$/, '')
-  if (main && root === main.replace(/\/+$/, '')) return true
+  if (main && samePath(await $.session.root(), main)) return true
   try {
     // The app's own session tools (desktop app only); a terminal session has none.
     const r = (await $.mcp.call('ccd_session_mgmt', 'get_session', { session_id: 'self' })) as unknown
@@ -291,11 +290,14 @@ async function loop($: EngineInterface): Promise<void> {
 async function follow($: EngineInterface, project: string): Promise<boolean> {
   const after = (await read($, live)).lastEvent
   const ctl = (current = new AbortController())
-  const feed = $.http.stream(
-    await streamUrl($, project, after),
-    { timeoutMs: STREAM_MS, headers: { accept: 'text/event-stream' } },
-    { signal: ctl.signal },
-  )
+  const url = await streamUrl($, project, after)
+  let feed: ReturnType<EngineInterface['http']['stream']>
+  try {
+    feed = $.http.stream(url, { timeoutMs: STREAM_MS, headers: { accept: 'text/event-stream' } }, { signal: ctl.signal })
+  } catch {
+    // A Claude Code too old to stream: the loop polls instead.
+    return false
+  }
   feed.result.catch(() => undefined)
   const t0 = Date.now()
   let buffer = ''

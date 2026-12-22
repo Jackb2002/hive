@@ -3,6 +3,8 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
+import { fixturePath } from './testpath'
+
 const ROOT = '/Users/me/kiln'
 
 function world(on: On) {
@@ -17,8 +19,9 @@ function world(on: On) {
     throw new Error('no app session tools here')
   })
   on('fs.read', (_, e) => {
-    if (e.path === '/Users/me/.hive/token') return { value: 'tok1' }
-    throw new Error(`ENOENT ${e.path}`)
+    const path = fixturePath(e.path)
+    if (path === '/Users/me/.hive/token') return { value: 'tok1' }
+    throw new Error(`ENOENT ${path}`)
   })
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))

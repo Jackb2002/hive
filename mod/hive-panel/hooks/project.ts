@@ -9,6 +9,11 @@ const trim = (p: string) => p.replace(/\/+$/, '')
 const slashed = (p: string) =>
   /^[A-Za-z]:[\\/]/.test(p) ? p[0]!.toLowerCase() + p.slice(1).replace(/\\/g, '/') : p
 
+/** Whether two paths name one folder, however each is written (`D:\\x\\` and `d:/x`). */
+export function samePath(a: string, b: string): boolean {
+  return trim(slashed(a)) === trim(slashed(b))
+}
+
 /** The project whose `root` is the longest prefix of `folder` (whole path parts only). */
 export function matchProject(projects: ProjectSummary[], folder: string): ProjectSummary | undefined {
   const f = trim(slashed(folder))

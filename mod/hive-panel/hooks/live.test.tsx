@@ -2,6 +2,8 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
+import { fixturePath } from './testpath'
+
 const ROOT = '/Users/me/kiln'
 
 const STATE = {
@@ -60,7 +62,7 @@ const BOARD = `# Board: kiln
 type Call = { method: string; url: string; token: string; body: unknown }
 
 /** A fake hived on 7473 and the rest of the world the loop reads. */
-function world(on: On, o: { root?: string; down?: boolean; tokens?: string[]; skills?: boolean } = {}) {
+function world(on: On, o: { root?: string; down?: boolean; tokens?: string[]; skills?: boolean; main?: string } = {}) {
   const calls: Call[] = []
   /** Every file the mod read: the board lives only in hived, so never `.hive/board.md`. */
   const reads: string[] = []
@@ -75,22 +77,23 @@ function world(on: On, o: { root?: string; down?: boolean; tokens?: string[]; sk
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('process.run', (_, e) =>
     e.argv[0] === 'git'
-      ? { value: { exitCode: 0, stdout: `${ROOT}/.git\n`, stderr: '' } }
+      ? { value: { exitCode: 0, stdout: `${o.main ?? ROOT}/.git\n`, stderr: '' } }
       : { value: { exitCode: 0, stdout: '', stderr: '' } },
   )
   on('mcp.call', () => {
     throw new Error('no app session tools here')
   })
   on('fs.read', (_, e) => {
-    reads.push(e.path)
-    if (e.path === '/Users/me/.hive/token') {
+    const path = fixturePath(e.path)
+    reads.push(path)
+    if (path === '/Users/me/.hive/token') {
       const t = tokens[Math.min(tokenReads, tokens.length - 1)]
       tokenReads++
       return { value: t }
     }
     // A stale board file is still there: the pane must not show it.
-    if (e.path.endsWith('/.hive/board.md')) return { value: BOARD }
-    throw new Error(`ENOENT ${e.path}`)
+    if (path.endsWith('/.hive/board.md')) return { value: BOARD }
+    throw new Error(`ENOENT ${path}`)
   })
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
@@ -125,7 +128,7 @@ function world(on: On, o: { root?: string; down?: boolean; tokens?: string[]; sk
       }
       return ok(task('T2', 'needs-you', []))
     }
-    if (url === '/api/projects') return ok([{ name: 'kiln', root: `${ROOT}/`, needs_you: 3 }])
+    if (url === '/api/projects') return ok([{ name: 'kiln', root: `${o.main ?? ROOT}/`, needs_you: 3 }])
     if (url === '/api/projects/kiln') return ok(STATE)
     if (url.startsWith('/api/projects/kiln/events')) {
       return ok([{ id: 4, ts: '2026-12-20T10:00:05Z', project: 'kiln', kind: 'task.claim', task: 'T3', data: { branch: 't3-procmon' } }])
@@ -290,6 +293,15 @@ test('the band shows in the organiser session only', async ($, on) => {
   expect(w.prompts).toEqual(['/hive:merge T4'])
   expect((await pane.find({ type: 'Text', text: /^Sent/ }))?.text).toBe("Sent /hive:merge T4: the session runs it when it's free.")
   await pane.unmount()
+})
+
+test('on Windows the main checkout is the organiser, however its path is written', async ($, on) => {
+  // The session's root comes with `\\`, git and hived's answers are compared with `/`.
+  const w = world(on, { root: 'D:\\code\\kiln', main: 'D:/code/kiln' })
+  await start($, w)
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect((await ui.find({ type: 'Text', text: /^hive ·/ }))?.text).toBe('hive · 3 need you · T4 ready to merge')
+  await ui.unmount()
 })
 
 test('without the hive plugin the organiser buttons say so', async ($, on) => {
