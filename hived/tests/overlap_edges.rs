@@ -764,6 +764,7 @@ fn a_large_board_is_answered_promptly() {
     }
     let ready = p.ready();
     let overlaps = p.overlaps();
+    // About 4 s in a debug build on a quiet PC; the room is for one running many tests at once.
     assert!(
         start.elapsed() < Duration::from_secs(60),
         "{:?}",

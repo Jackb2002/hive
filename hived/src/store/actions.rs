@@ -109,7 +109,7 @@ impl SqliteStore {
                 waiting.join(", ")
             )));
         }
-        match blocked(row, &rows, policy) {
+        match Running::new(&rows, policy).blocked(row) {
             Some(Blocked::Files(each)) => {
                 let each: Vec<String> = each
                     .iter()

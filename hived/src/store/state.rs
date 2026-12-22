@@ -280,7 +280,7 @@ impl Store for SqliteStore {
             TransactionBehavior::Deferred,
             anyhow::Error::from,
             wanted,
-            |tx, policies| Ok(super::overlaps(tx, project, policies.get(project))?),
+            |tx, policies| Ok(super::overlaps(tx, project, policies.get(project), None)?),
         )
     }
 

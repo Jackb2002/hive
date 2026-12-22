@@ -343,7 +343,7 @@ impl HiveTools for SqliteStore {
                     waiting_on: waiting,
                 });
             }
-            if let Some(b) = blocked(row, &rows, policy) {
+            if let Some(b) = Running::new(&rows, policy).blocked(row) {
                 return Err(b.error(&input.id));
             }
             let agent = self.agent_for(tx, project, &input.agent, input.level)?;
@@ -382,7 +382,8 @@ impl HiveTools for SqliteStore {
             )?;
             self.set_stage(tx, project, row, Stage::Building, None, None, Some(&claim))?;
             let view = self.view(tx, project, &input.id, policy)?;
-            let mut overlaps = super::overlaps(tx, project, policy).map_err(storage)?;
+            let mut overlaps =
+                super::overlaps(tx, project, policy, Some(&input.id)).map_err(storage)?;
             Ok(Listed::new(view, &mut overlaps))
         })
     }
@@ -585,7 +586,7 @@ impl HiveTools for SqliteStore {
     }
 
     fn overlaps(&self) -> ToolResult<Overlaps> {
-        self.read(super::overlaps)
+        self.read(|tx, project, policy| super::overlaps(tx, project, policy, None))
     }
 
     fn roundup(&self) -> ToolResult<Roundup> {

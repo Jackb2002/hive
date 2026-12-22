@@ -6,7 +6,8 @@
 //! answers "overlap": a false overlap only delays a task, a missed one lets two agents edit
 //! the same file.
 
-use globset::Glob;
+use globset::{Glob, GlobMatcher};
+use std::cell::OnceCell;
 
 /// Any pattern of `a` could match a path some pattern of `b` matches.
 pub fn lists_overlap(a: &[String], b: &[String]) -> bool {
@@ -17,11 +18,69 @@ pub fn lists_overlap(a: &[String], b: &[String]) -> bool {
 /// segment also covers what is under it, since it may name a directory. On Windows and macOS,
 /// whose file systems ignore case, so does the comparison.
 pub fn patterns_overlap(a: &str, b: &str) -> bool {
-    let (a, b) = (segments(a), segments(b));
-    if a.is_empty() || b.is_empty() {
-        return false;
+    Pattern::new(a).overlaps(&Pattern::new(b))
+}
+
+/// A `files` pattern taken apart once, to compare with many others ([`patterns_overlap`]).
+#[derive(Debug)]
+pub struct Pattern(Vec<Segment>);
+
+#[derive(Debug)]
+struct Segment {
+    text: String,
+    meta: bool,
+    /// Compiled when first needed; `None` inside for a bad glob.
+    glob: OnceCell<Option<GlobMatcher>>,
+}
+
+impl Pattern {
+    pub fn new(p: &str) -> Pattern {
+        Pattern(
+            segments(p)
+                .into_iter()
+                .map(|text| Segment {
+                    meta: has_meta(&text),
+                    text,
+                    glob: OnceCell::new(),
+                })
+                .collect(),
+        )
     }
-    seq(&a, &b, 0, 0, &mut memo(&a, &b))
+
+    pub fn overlaps(&self, other: &Pattern) -> bool {
+        let (a, b) = (&self.0[..], &other.0[..]);
+        let (Some(x), Some(y)) = (a.first(), b.first()) else {
+            return false;
+        };
+        // Most pairs part at the first folder, which needs no table.
+        if x.text != "**" && y.text != "**" && !x.overlaps(y) {
+            return false;
+        }
+        seq(a, b, 0, 0, &mut vec![None; (a.len() + 1) * (b.len() + 1)])
+    }
+}
+
+impl Segment {
+    fn overlaps(&self, other: &Segment) -> bool {
+        match (self.meta, other.meta) {
+            (false, false) => self.text == other.text,
+            (false, true) => other.matches(&self.text),
+            (true, false) => self.matches(&other.text),
+            (true, true) => {
+                let (px, sx) = affixes(&self.text);
+                let (py, sy) = affixes(&other.text);
+                (px.starts_with(py) || py.starts_with(px)) && (sx.ends_with(sy) || sy.ends_with(sx))
+            }
+        }
+    }
+
+    /// A bad glob counts as matching (see the module note).
+    fn matches(&self, name: &str) -> bool {
+        self.glob
+            .get_or_init(|| Glob::new(&self.text).ok().map(|g| g.compile_matcher()))
+            .as_ref()
+            .is_none_or(|m| m.is_match(name))
+    }
 }
 
 /// Whether every path `small` could name, `big` names too. When unsure, `false`.
@@ -84,17 +143,22 @@ fn memo(a: &[String], b: &[String]) -> Vec<Option<bool>> {
 
 /// Whether `a[i..]` and `b[j..]` could name a common path. Each pair of positions is worked out
 /// once: without that, many `**` take exponential time.
-fn seq(a: &[String], b: &[String], i: usize, j: usize, seen: &mut [Option<bool>]) -> bool {
+fn seq(a: &[Segment], b: &[Segment], i: usize, j: usize, seen: &mut [Option<bool>]) -> bool {
     let key = i * (b.len() + 1) + j;
     if let Some(answer) = seen[key] {
         return answer;
     }
-    let answer = match (a.get(i).map(String::as_str), b.get(j).map(String::as_str)) {
+    let any_depth = |s: &Segment| s.text == "**";
+    let answer = match (a.get(i), b.get(j)) {
         (None, None) => true,
-        (Some("**"), _) => seq(a, b, i + 1, j, seen) || (j < b.len() && seq(a, b, i, j + 1, seen)),
-        (_, Some("**")) => seq(a, b, i, j + 1, seen) || (i < a.len() && seq(a, b, i + 1, j, seen)),
+        (Some(x), _) if any_depth(x) => {
+            seq(a, b, i + 1, j, seen) || (j < b.len() && seq(a, b, i, j + 1, seen))
+        }
+        (_, Some(y)) if any_depth(y) => {
+            seq(a, b, i, j + 1, seen) || (i < a.len() && seq(a, b, i + 1, j, seen))
+        }
         (None, _) | (_, None) => false,
-        (Some(x), Some(y)) => segment_overlap(x, y) && seq(a, b, i + 1, j + 1, seen),
+        (Some(x), Some(y)) => x.overlaps(y) && seq(a, b, i + 1, j + 1, seen),
     };
     seen[key] = Some(answer);
     answer
@@ -137,19 +201,6 @@ fn segment_covers(x: &str, y: &str) -> bool {
             start.starts_with(before) && end.ends_with(after)
         }
         _ => false,
-    }
-}
-
-fn segment_overlap(x: &str, y: &str) -> bool {
-    match (has_meta(x), has_meta(y)) {
-        (false, false) => x == y,
-        (false, true) => glob_matches(y, x),
-        (true, false) => glob_matches(x, y),
-        (true, true) => {
-            let (px, sx) = affixes(x);
-            let (py, sy) = affixes(y);
-            (px.starts_with(py) || py.starts_with(px)) && (sx.ends_with(sy) || sy.ends_with(sx))
-        }
     }
 }
 
