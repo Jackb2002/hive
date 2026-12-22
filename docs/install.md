@@ -5,7 +5,7 @@
 hive runs on macOS, Linux and Windows. It is three things: a Claude Code plugin (skills, agents, hooks), the `hived` program it starts, and an optional [panel mod](components/panel-mod.md).
 
 ## What each system needs
-hive needs `git`, `bash`, `curl`, `jq`, Rust (stable, 1.88 or newer, from [rustup](https://rustup.rs)) and a C compiler to build `hived`, and Claude Code (the `claude` program; the desktop app bundles it). Running hive's own tests also needs Python 3, as `python3` or `python`.
+hive needs `git`, `bash`, `curl`, `jq`, a current stable Rust (from [rustup](https://rustup.rs)) and a C compiler to build `hived`, and Claude Code (the `claude` program; the desktop app bundles it). Running hive's own tests also needs Python 3, as `python3` or `python`.
 
 **macOS**
 ```bash
