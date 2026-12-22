@@ -15,6 +15,10 @@ on_edit = "cargo fmt --all"
 on_stop = "cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace"
 max_stop_retries = 3
 max_parallel = 1
+
+[organiser]
+max_children = 2
+overlap = "refuse"
 ```
 
 Per-project choices and presets are described in [settings](settings.md).
@@ -26,6 +30,7 @@ Per-project choices and presets are described in [settings](settings.md).
 | `checks.on_edit` | Runs after every file edit. Should be fast (formatting) |
 | `checks.on_stop` | Must pass before an agent can finish. Lint and tests |
 | `checks.max_stop_retries` | How many times the stop gate blocks before letting the agent stop and report failure |
+| `organiser.overlap` | `"rebase"` lets tasks whose `files` meet run at once, rebased at merge; anything else, or unset, means `"refuse"`. Serial files run alone under both, also while the task holding them waits in `needs-you` or `blocked`. Read from the main checkout's file ([overlapping tasks](components/organiser.md#overlapping-tasks)) |
 | `checks.max_parallel` | How many stop gates may run `on_stop` at once, across every project on the machine; 1 if unset, or not a whole number from 1. A waiting gate goes by its own project's value ([one gate at a time](components/hooks.md#one-gate-at-a-time)) |
 
-The scripts read values with a simple line parser: keep each value on one line, in double quotes (numbers without quotes).
+The scripts read values with a simple line parser: keep each value on one line, in double quotes (numbers without quotes), under a plain `[section]` header. hived reads past a UTF-8 byte order mark, and also takes `serial_files` as a one-line array of strings.

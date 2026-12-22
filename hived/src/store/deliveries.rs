@@ -386,7 +386,8 @@ fn resolve_all(
     if events.is_empty() {
         return Ok(vec![]);
     }
-    let views: HashMap<String, TaskView> = task_views(conn, project)?
+    // Only stages and claims are read here, not `ready`: no need for the project's settings.
+    let views: HashMap<String, TaskView> = task_views(conn, project, &Policy::default())?
         .into_iter()
         .map(|v| (v.task.id.clone(), v))
         .collect();

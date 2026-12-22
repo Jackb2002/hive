@@ -31,6 +31,7 @@ pub(crate) fn needs_you(
     project: &str,
     views: &[TaskView],
     open_questions: &[Question],
+    policy: &Policy,
 ) -> rusqlite::Result<Vec<NeedsYouItem>> {
     let mut items = vec![];
     let mut shown: Vec<&str> = vec![];
@@ -64,12 +65,11 @@ pub(crate) fn needs_you(
             since: v.stage_since.clone(),
         });
     }
-    // Reading the setting runs git, so only when some task is waiting in spec.
     let spec: Vec<&TaskView> = views
         .iter()
         .filter(|v| v.task.stage == Stage::Spec)
         .collect();
-    if !spec.is_empty() && approve_plans(conn, project) {
+    if policy.approve_plans {
         for v in spec {
             items.push(NeedsYouItem {
                 reason: NeedsYouReason::Decision,
@@ -94,23 +94,6 @@ pub(crate) fn needs_you(
     }
     items.sort_by(|a, b| a.since.cmp(&b.since));
     Ok(items)
-}
-
-/// Whether the project's `hive.toml` has `[workflow] approve_plans = "yes"`.
-fn approve_plans(conn: &Connection, project: &str) -> bool {
-    let root: Option<String> = conn
-        .query_row(
-            "SELECT root FROM projects WHERE name = ?1",
-            [project],
-            |r| r.get(0),
-        )
-        .optional()
-        .ok()
-        .flatten();
-    let Some(root) = root else { return false };
-    crate::settings::load(&crate::settings::file(std::path::Path::new(&root)))
-        .map(|s| s.values.get("workflow.approve_plans").map(String::as_str) == Some("yes"))
-        .unwrap_or(false)
 }
 
 fn default_detail(reason: NeedsYouReason, task: &Task) -> String {
@@ -191,10 +174,15 @@ fn agents(conn: &Connection, project: &str) -> rusqlite::Result<Vec<AgentView>> 
     .collect()
 }
 
-fn summary(conn: &Connection, name: String, root: String) -> rusqlite::Result<ProjectSummary> {
-    let views = task_views(conn, &name)?;
+fn summary(
+    conn: &Connection,
+    name: String,
+    root: String,
+    policy: &Policy,
+) -> rusqlite::Result<ProjectSummary> {
+    let views = task_views(conn, &name, policy)?;
     let questions = load_questions(conn, &name, true)?;
-    let needs = needs_you(conn, &name, &views, &questions)?.len();
+    let needs = needs_you(conn, &name, &views, &questions, policy)?.len();
     let agents_active: i64 = conn.query_row(
         "SELECT COUNT(*) FROM agents WHERE project = ?1 AND stopped_at IS NULL",
         [&name],
@@ -247,17 +235,53 @@ fn track_agents(conn: &Connection, e: &Event, data: &EventData) -> rusqlite::Res
 
 impl Store for SqliteStore {
     fn projects(&self) -> anyhow::Result<Vec<ProjectSummary>> {
-        let mut conn = self.lock();
-        let tx = conn.transaction()?;
-        let names: Vec<(String, String)> = tx
-            .prepare("SELECT name, root FROM projects ORDER BY name")?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-        let out = names
-            .into_iter()
-            .map(|(name, root)| summary(&tx, name, root))
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(out)
+        let wanted = |conn: &Connection| {
+            let names: Vec<String> = conn
+                .prepare("SELECT name FROM projects")?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            let mut wanted = vec![];
+            for name in names {
+                if needs_policy(conn, &name, true)? {
+                    wanted.push(name);
+                }
+            }
+            Ok(wanted)
+        };
+        self.in_tx(
+            TransactionBehavior::Deferred,
+            anyhow::Error::from,
+            wanted,
+            |tx, policies| {
+                let names: Vec<(String, String)> = tx
+                    .prepare("SELECT name, root FROM projects ORDER BY name")?
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<_>>()?;
+                Ok(names
+                    .into_iter()
+                    .map(|(name, root)| {
+                        let policy = policies.get(&name);
+                        summary(tx, name, root, policy)
+                    })
+                    .collect::<rusqlite::Result<_>>()?)
+            },
+        )
+    }
+
+    fn overlaps(&self, project: &str) -> anyhow::Result<crate::tools::Overlaps> {
+        let wanted = |conn: &Connection| {
+            Ok(if needs_policy(conn, project, false)? {
+                vec![project.to_string()]
+            } else {
+                vec![]
+            })
+        };
+        self.in_tx(
+            TransactionBehavior::Deferred,
+            anyhow::Error::from,
+            wanted,
+            |tx, policies| Ok(super::overlaps(tx, project, policies.get(project), None)?),
+        )
     }
 
     fn project(&self, name: &str) -> anyhow::Result<Option<ProjectState>> {
@@ -422,17 +446,24 @@ impl Store for SqliteStore {
 impl SqliteStore {
     /// `project` without the pause state, all under the store's lock.
     fn project_locked(&self, name: &str) -> anyhow::Result<Option<ProjectState>> {
-        let mut conn = self.lock();
-        let tx = conn.transaction()?;
+        let wanted = |conn: &Connection| {
+            Ok(if needs_policy(conn, name, true)? {
+                vec![name.to_string()]
+            } else {
+                vec![]
+            })
+        };
+        self.in_tx(TransactionBehavior::Deferred, anyhow::Error::from, wanted, |tx, policies| {
+        let policy = policies.get(name);
         let root: Option<String> = tx
             .query_row("SELECT root FROM projects WHERE name = ?1", [name], |r| {
                 r.get(0)
             })
             .optional()?;
         let Some(root) = root else { return Ok(None) };
-        let tasks = task_views(&tx, name)?;
-        let open_questions = load_questions(&tx, name, true)?;
-        let needs_you = needs_you(&tx, name, &tasks, &open_questions)?;
+        let tasks = task_views(tx, name, policy)?;
+        let open_questions = load_questions(tx, name, true)?;
+        let needs_you = needs_you(tx, name, &tasks, &open_questions, policy)?;
         let mut events: Vec<Event> = tx
             .prepare(&format!(
                 "SELECT {EVENT_COLUMNS} FROM events WHERE project = ?1 AND {} ORDER BY id DESC LIMIT ?2",
@@ -445,12 +476,13 @@ impl SqliteStore {
             name: name.to_string(),
             root,
             paused: None,
-            agents: agents(&tx, name)?,
-            rules: super::board_edit::load_rules(&tx, name)?,
+            agents: agents(tx, name)?,
+            rules: super::board_edit::load_rules(tx, name)?,
             tasks,
             needs_you,
             open_questions,
             events,
         }))
+        })
     }
 }

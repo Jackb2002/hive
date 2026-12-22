@@ -69,14 +69,20 @@ impl SqliteStore {
             .optional()
             .map_err(anyhow::Error::from)?;
         let paused = root.and_then(|r| crate::pause::read(std::path::Path::new(&r)));
-        let mut conn = self.lock();
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(anyhow::Error::from)?;
-        if !project_exists(&tx, project).map_err(anyhow::Error::from)? {
+        let wanted = |conn: &Connection| {
+            Ok(if needs_policy(conn, project, false)? {
+                vec![project.to_string()]
+            } else {
+                vec![]
+            })
+        };
+        let fail = |e: rusqlite::Error| ActionError::from(anyhow::Error::from(e));
+        self.in_tx(TransactionBehavior::Immediate, fail, wanted, |tx, policies| {
+        let policy = policies.get(project);
+        if !project_exists(tx, project).map_err(anyhow::Error::from)? {
             return Err(ActionError::no_project(project));
         }
-        let rows = load_tasks(&tx, project).map_err(anyhow::Error::from)?;
+        let rows = load_tasks(tx, project).map_err(anyhow::Error::from)?;
         let Some(row) = rows.iter().find(|r| r.task.id == id) else {
             return Err(ActionError::NotFound(format!(
                 "no task {id} in this project"
@@ -103,35 +109,41 @@ impl SqliteStore {
                 waiting.join(", ")
             )));
         }
-        let with = overlapping(row, &rows);
-        if !with.is_empty() {
-            let each: Vec<String> = rows
-                .iter()
-                .filter(|o| with.contains(&o.task.id))
-                .map(|o| {
-                    let files: Vec<&str> = o
-                        .task
-                        .files
-                        .iter()
-                        .filter(|f| {
-                            row.task
-                                .files
-                                .iter()
-                                .any(|g| overlap::patterns_overlap(f, g))
-                        })
-                        .map(String::as_str)
-                        .collect();
-                    format!("{} is using ({})", o.task.id, files.join(", "))
-                })
-                .collect();
-            return Err(ActionError::Conflict(format!(
-                "{id} can't start: it changes files {}.",
-                each.join(" and ")
-            )));
+        match Running::new(&rows, policy).blocked(row) {
+            Some(Blocked::Files(each)) => {
+                let each: Vec<String> = each
+                    .iter()
+                    .map(|(task, files)| format!("{task} is using ({})", files.join(", ")))
+                    .collect();
+                return Err(ActionError::Conflict(format!(
+                    "{id} can't start: it changes files {}.",
+                    each.join(" and ")
+                )));
+            }
+            Some(Blocked::Serial {
+                with,
+                waiting,
+                files,
+            }) => {
+                let held = if waiting.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " {} is claimed and waiting: it must be done or released first.",
+                        waiting.join(" and ")
+                    )
+                };
+                return Err(ActionError::Conflict(format!(
+                    "{id} can't start: it touches serial files ({}), and so does {}. They run one at a time.{held}",
+                    files.join(", "),
+                    with.join(" and ")
+                )));
+            }
+            None => {}
         }
         // An open request blocks another for two minutes; after that the person may ask again
         // (the organiser may have declined it).
-        if let Some((_, ts)) = open_start_requests(&tx, project)
+        if let Some((_, ts)) = open_start_requests(tx, project)
             .map_err(anyhow::Error::from)?
             .get(id)
         {
@@ -160,10 +172,10 @@ impl SqliteStore {
             branch: None,
             data: json!({}),
         };
-        insert_event(&tx, &event).map_err(anyhow::Error::from)?;
-        let view = task_view(&tx, project, id).map_err(anyhow::Error::from)?;
-        tx.commit().map_err(anyhow::Error::from)?;
+        insert_event(tx, &event).map_err(anyhow::Error::from)?;
+        let view = task_view(tx, project, id, policy).map_err(anyhow::Error::from)?;
         Ok(Some(json!({ "requested": true, "task": view })))
+        })
     }
 
     pub(crate) fn tick_as_you(
@@ -241,47 +253,62 @@ impl SqliteStore {
         id: &str,
         note: Option<String>,
     ) -> Result<TaskView, ActionError> {
-        let mut conn = self.lock();
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(anyhow::Error::from)?;
-        if !project_exists(&tx, project).map_err(anyhow::Error::from)? {
-            return Err(ActionError::no_project(project));
-        }
-        let view = task_view(&tx, project, id)
-            .map_err(anyhow::Error::from)?
-            .ok_or_else(|| ActionError::NotFound(format!("no task {id} in this project")))?;
-        if view.task.stage != Stage::NeedsYou {
-            return Err(ActionError::BadInput(format!(
-                "{id} is `{}`: only a task in `needs-you` can be approved",
-                view.task.stage
-            )));
-        }
-        if view.approved {
-            return Err(ActionError::Conflict(format!("{id} is already approved")));
-        }
-        let mut data = json!({});
-        if let Some(n) = note {
-            data["note"] = json!(n);
-        }
-        let event = Event {
-            id: None,
-            ts: time::now(),
-            project: project.to_string(),
-            kind: EventKind::MergeApproved,
-            task: Some(id.to_string()),
-            agent: Some(YOU.to_string()),
-            level: None,
-            session: None,
-            branch: view.claim.as_ref().map(|c| c.branch.clone()),
-            data,
+        let wanted = |conn: &Connection| {
+            Ok(if needs_policy(conn, project, false)? {
+                vec![project.to_string()]
+            } else {
+                vec![]
+            })
         };
-        insert_event(&tx, &event).map_err(anyhow::Error::from)?;
-        let view = task_view(&tx, project, id)
-            .map_err(anyhow::Error::from)?
-            .ok_or_else(|| ActionError::NotFound(format!("no task {id} in this project")))?;
-        tx.commit().map_err(anyhow::Error::from)?;
-        Ok(view)
+        let fail = |e: rusqlite::Error| ActionError::from(anyhow::Error::from(e));
+        self.in_tx(
+            TransactionBehavior::Immediate,
+            fail,
+            wanted,
+            |tx, policies| {
+                let policy = policies.get(project);
+                if !project_exists(tx, project).map_err(anyhow::Error::from)? {
+                    return Err(ActionError::no_project(project));
+                }
+                let view = task_view(tx, project, id, policy)
+                    .map_err(anyhow::Error::from)?
+                    .ok_or_else(|| {
+                        ActionError::NotFound(format!("no task {id} in this project"))
+                    })?;
+                if view.task.stage != Stage::NeedsYou {
+                    return Err(ActionError::BadInput(format!(
+                        "{id} is `{}`: only a task in `needs-you` can be approved",
+                        view.task.stage
+                    )));
+                }
+                if view.approved {
+                    return Err(ActionError::Conflict(format!("{id} is already approved")));
+                }
+                let mut data = json!({});
+                if let Some(n) = note {
+                    data["note"] = json!(n);
+                }
+                let event = Event {
+                    id: None,
+                    ts: time::now(),
+                    project: project.to_string(),
+                    kind: EventKind::MergeApproved,
+                    task: Some(id.to_string()),
+                    agent: Some(YOU.to_string()),
+                    level: None,
+                    session: None,
+                    branch: view.claim.as_ref().map(|c| c.branch.clone()),
+                    data,
+                };
+                insert_event(tx, &event).map_err(anyhow::Error::from)?;
+                let view = task_view(tx, project, id, policy)
+                    .map_err(anyhow::Error::from)?
+                    .ok_or_else(|| {
+                        ActionError::NotFound(format!("no task {id} in this project"))
+                    })?;
+                Ok(view)
+            },
+        )
     }
 
     /// A project's events matching `filter`, oldest first (only kinds this build knows);

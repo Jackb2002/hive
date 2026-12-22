@@ -1040,6 +1040,11 @@ function gateBadge(g) {
   return h("span", { class: "badge warn", title: "Waiting for another gate's checks to finish" }, `gate queued, ${ordinal(g.position)} in line`);
 }
 
+/** "T1 (core/**); T2 (a.rs)": a task's overlaps with running tasks (only under overlap = "rebase"). */
+function overlapLines(t) {
+  return t.overlaps.map((o) => `${o.task} (${o.files.join(", ")})`).join("; ");
+}
+
 function cardMeta(t) {
   const bits = [];
   const ag = agentOn(t.id);
@@ -1070,6 +1075,7 @@ function cardMeta(t) {
   }
   const gate = gateOn(t.id);
   if (gate) extra.push(gateBadge(gate));
+  if (t.overlaps?.length) extra.push(h("span", { class: "badge", title: `Changes the same files as running tasks; rebased at merge. ${overlapLines(t)}` }, `overlaps ${t.overlaps.map((o) => o.task).join(", ")}`));
   if (t.stage === "verifying" || t.stage === "building") {
     const g = lastOf(t.id, "gate.run");
     if (g && g.data) {
@@ -1549,6 +1555,7 @@ function renderDrawer() {
     ["Spec", /^https?:\/\//.test(t.spec) ? h("a", { href: t.spec, target: "_blank", rel: "noopener" }, t.spec) : h("span", { class: "mono" }, t.spec || "—")],
     ["Depends", t.depends.length ? t.depends.map((d, i) => [i ? ", " : "", h("button", { class: "tasklink", type: "button", onclick: () => openTask(d) }, d)]) : "none"],
     ["Files", t.files.length ? h("span", { class: "mono" }, t.files.join(", ")) : "none"],
+    t.overlaps?.length && ["Overlaps", h("span", { class: "mono" }, overlapLines(t))],
     t.stage === "planned" && ["Ready", t.ready ? h("span", { class: "badge ok" }, "ready") : "not yet"],
   ].filter(Boolean);
 
@@ -1796,6 +1803,7 @@ const SETTING_DEFAULTS = {
   "workflow.design_review": "no",
   "organiser.max_children": "3",
   "organiser.archive_after_merge": "no",
+  "organiser.overlap": "refuse",
 };
 const NUMBER_KEYS = { "checks.max_stop_retries": [0, 20], "organiser.max_children": [1, 32] };
 // Sections a preset sets; checks, files and the project's name stay yours.
@@ -2065,6 +2073,14 @@ function renderSettings() {
           oninput: (e) => setForm("organiser.max_children", e.target.value, false, e.target),
         }),
         h("span", { class: "hint" }, "How many task sessions the organiser runs at once.")),
+      h("label", { class: "switch-row" },
+        h("input", {
+          type: "checkbox", checked: f["organiser.overlap"] === "rebase", "data-fk": "set:organiser.overlap",
+          onchange: (e) => setForm("organiser.overlap", e.target.checked ? "rebase" : "refuse", true),
+        }),
+        h("span", null, h("span", { class: "lbl" }, "Let overlapping tasks run at once"),
+          h("span", { class: "hint" }, "Tasks that change the same files run side by side and are rebased at merge. Serial files still run one at a time.")),
+        f["organiser.overlap"] !== "rebase" && f["organiser.overlap"] !== "refuse" ? h("span", { class: "badge warn" }, `now “${f["organiser.overlap"]}”`) : null),
       yesNo("organiser.archive_after_merge", "Archive sessions after merge", "Task sessions are archived once their branch is merged.")),
 
     h("section", { class: "panel", "aria-label": "Checks" },

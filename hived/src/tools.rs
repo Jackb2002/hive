@@ -154,7 +154,8 @@ pub struct Claim {
 pub struct TaskView {
     #[serde(flatten)]
     pub task: Task,
-    /// Planned, every dependency done, no files overlap with a task in progress.
+    /// Planned, every dependency done, and nothing at work or waiting stops it running
+    /// (docs/hived-contract.md#overlap-and-serial-files).
     pub ready: bool,
     pub claim: Option<Claim>,
     /// When it entered its current stage.
@@ -170,6 +171,36 @@ pub struct TaskView {
     /// stage change answers it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_requested: Option<String>,
+}
+
+/// A running task whose `files` a task also touches, allowed under `[organiser] overlap =
+/// "rebase"`: the warning to carry on with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Overlap {
+    pub task: String,
+    /// The other task's `files` patterns that meet this task's.
+    pub files: Vec<String>,
+}
+
+/// Overlaps by the id of the task they're listed on.
+pub type Overlaps = BTreeMap<String, Vec<Overlap>>;
+
+/// A [`TaskView`] as `list_tasks`, `next_ready`, `claim_task` and the project route answer it:
+/// with `overlaps` when there are any.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Listed {
+    #[serde(flatten)]
+    pub view: TaskView,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overlaps: Vec<Overlap>,
+}
+
+impl Listed {
+    /// `view` with its entry in `overlaps`, if it has one.
+    pub fn new(view: TaskView, overlaps: &mut Overlaps) -> Self {
+        let overlaps = overlaps.remove(&view.task.id).unwrap_or_default();
+        Listed { view, overlaps }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -203,6 +234,20 @@ pub enum ToolError {
     },
     #[error("{id} touches the same files as {} in progress", .with.join(", "))]
     FilesOverlap { id: String, with: Vec<String> },
+    /// Serial files go to one task at a time, whatever `overlap` says: a task holds them while
+    /// at work, and while claimed and waiting for you or blocked.
+    #[error(
+        "{id} touches serial files ({}), and so does {}",
+        .files.join(", "), holders(.with, .waiting)
+    )]
+    SerialFiles {
+        id: String,
+        with: Vec<String>,
+        /// Those of `with` that are claimed but not at work.
+        waiting: Vec<String>,
+        /// The `project.serial_files` entries either of them can touch.
+        files: Vec<String>,
+    },
     #[error("{id} is not claimed")]
     NotClaimed { id: String },
     #[error("can't move {id} from `{from}` to `{to}` (see docs/hived-contract.md#stage-moves)")]
@@ -221,6 +266,28 @@ pub enum ToolError {
     ScratchProject,
     #[error("storage: {0}")]
     Storage(String),
+}
+
+/// `T1, T2 in progress: they run one at a time`, naming those that only wait.
+fn holders(with: &[String], waiting: &[String]) -> String {
+    let busy: Vec<&str> = with
+        .iter()
+        .filter(|t| !waiting.contains(t))
+        .map(String::as_str)
+        .collect();
+    let mut who = vec![];
+    if !busy.is_empty() {
+        who.push(format!("{} in progress", busy.join(", ")));
+    }
+    if !waiting.is_empty() {
+        who.push(format!("{} (claimed, waiting)", waiting.join(", ")));
+    }
+    let first = if waiting.is_empty() {
+        String::new()
+    } else {
+        format!(", so {} must be done or released first", waiting.join(", "))
+    };
+    format!("{}: they run one at a time{first}", who.join(" and "))
 }
 
 fn waiting_note(waiting_on: &[String]) -> String {
@@ -245,7 +312,8 @@ pub trait HiveTools {
     fn next_ready(&self) -> ToolResult<Vec<TaskView>>;
 
     /// `claim_task(id, agent, level, branch)`: atomic. Opens an assignment and moves the task
-    /// `planned → building`. Errors: `UnknownTask`, `AlreadyClaimed`, `NotReady`, `FilesOverlap`.
+    /// `planned → building`. Errors: `UnknownTask`, `AlreadyClaimed`, `NotReady`, `FilesOverlap`,
+    /// `SerialFiles`.
     /// Sends `task.claim` and `task.stage`.
     fn claim_task(&self, input: ClaimTaskInput) -> ToolResult<TaskView>;
 
@@ -274,6 +342,19 @@ pub trait HiveTools {
 
     /// `roundup()`: the status part of `/hive:roundup`, always current.
     fn roundup(&self) -> ToolResult<Roundup>;
+
+    /// What each listed task overlaps among the running ones, under `overlap = "rebase"`.
+    fn overlaps(&self) -> ToolResult<Overlaps> {
+        Ok(Overlaps::new())
+    }
+
+    /// [`claim_task`](Self::claim_task) with the warning its answer carries.
+    fn claim_listed(&self, input: ClaimTaskInput) -> ToolResult<Listed> {
+        Ok(Listed {
+            view: self.claim_task(input)?,
+            overlaps: vec![],
+        })
+    }
 
     /// `add_task(...)`: adds a task with the next id. Errors: `BadTask`. Sends `task.added`.
     fn add_task(&self, input: AddTaskInput) -> ToolResult<TaskView>;

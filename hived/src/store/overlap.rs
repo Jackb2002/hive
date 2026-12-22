@@ -6,7 +6,8 @@
 //! answers "overlap": a false overlap only delays a task, a missed one lets two agents edit
 //! the same file.
 
-use globset::Glob;
+use globset::{Glob, GlobMatcher};
+use std::cell::OnceCell;
 
 /// Any pattern of `a` could match a path some pattern of `b` matches.
 pub fn lists_overlap(a: &[String], b: &[String]) -> bool {
@@ -14,13 +15,86 @@ pub fn lists_overlap(a: &[String], b: &[String]) -> bool {
 }
 
 /// Two glob patterns could match a common path. A pattern with no wildcard in its last
-/// segment also covers what is under it, since it may name a directory.
+/// segment also covers what is under it, since it may name a directory. On Windows and macOS,
+/// whose file systems ignore case, so does the comparison.
 pub fn patterns_overlap(a: &str, b: &str) -> bool {
-    let (a, b) = (segments(a), segments(b));
-    if a.is_empty() || b.is_empty() {
-        return false;
+    Pattern::new(a).overlaps(&Pattern::new(b))
+}
+
+/// A `files` pattern taken apart once, to compare with many others ([`patterns_overlap`]).
+#[derive(Debug)]
+pub struct Pattern(Vec<Segment>);
+
+#[derive(Debug)]
+struct Segment {
+    text: String,
+    meta: bool,
+    /// Compiled when first needed; `None` inside for a bad glob.
+    glob: OnceCell<Option<GlobMatcher>>,
+}
+
+impl Pattern {
+    pub fn new(p: &str) -> Pattern {
+        Pattern(
+            segments(p)
+                .into_iter()
+                .map(|text| Segment {
+                    meta: has_meta(&text),
+                    text,
+                    glob: OnceCell::new(),
+                })
+                .collect(),
+        )
     }
-    seq(&a, &b)
+
+    pub fn overlaps(&self, other: &Pattern) -> bool {
+        let (a, b) = (&self.0[..], &other.0[..]);
+        let (Some(x), Some(y)) = (a.first(), b.first()) else {
+            return false;
+        };
+        // Most pairs part at the first folder, which needs no table.
+        if x.text != "**" && y.text != "**" && !x.overlaps(y) {
+            return false;
+        }
+        seq(a, b, 0, 0, &mut vec![None; (a.len() + 1) * (b.len() + 1)])
+    }
+}
+
+impl Segment {
+    fn overlaps(&self, other: &Segment) -> bool {
+        match (self.meta, other.meta) {
+            (false, false) => self.text == other.text,
+            (false, true) => other.matches(&self.text),
+            (true, false) => self.matches(&other.text),
+            (true, true) => {
+                let (px, sx) = affixes(&self.text);
+                let (py, sy) = affixes(&other.text);
+                (px.starts_with(py) || py.starts_with(px)) && (sx.ends_with(sy) || sy.ends_with(sx))
+            }
+        }
+    }
+
+    /// A bad glob counts as matching (see the module note).
+    fn matches(&self, name: &str) -> bool {
+        self.glob
+            .get_or_init(|| Glob::new(&self.text).ok().map(|g| g.compile_matcher()))
+            .as_ref()
+            .is_none_or(|m| m.is_match(name))
+    }
+}
+
+/// Whether every path `small` could name, `big` names too. When unsure, `false`.
+pub fn covers(big: &str, small: &str) -> bool {
+    // A literal last segment may name a folder, so `segments` lets it run on. Under a
+    // pattern that stops at files (`a/{b,c}.rs`), take `a/c.rs` as the file it names. A last
+    // segment with no dot (`a/sub`) may be a folder, so it keeps running on.
+    let last = small.trim().rsplit(['/', '\\']).next().unwrap_or("");
+    let file = !has_meta(last) && last.contains('.');
+    let (big, mut small) = (segments(big), segments(small));
+    if file && big.last().is_some_and(|s| s != "**") && small.last().is_some_and(|s| s == "**") {
+        small.pop();
+    }
+    !big.is_empty() && !small.is_empty() && within(&big, &small, 0, 0, &mut memo(&big, &small))
 }
 
 const META: &[char] = &['*', '?', '[', '{'];
@@ -30,9 +104,19 @@ fn has_meta(s: &str) -> bool {
     s.contains(META)
 }
 
+/// Whether the file system this runs on finds `a` and `A` at the same place.
+const IGNORES_CASE: bool = cfg!(any(windows, target_os = "macos"));
+
 fn segments(p: &str) -> Vec<String> {
-    let p = p.trim();
-    let p = p.strip_prefix("./").unwrap_or(p);
+    let mut p = p.trim().to_string();
+    if IGNORES_CASE {
+        p = p.to_lowercase();
+    }
+    // There `\` separates folders, as it does for globset.
+    if cfg!(windows) {
+        p = p.replace('\\', "/");
+    }
+    let p = p.strip_prefix("./").unwrap_or(&p);
     let mut segs: Vec<String> = p
         .split('/')
         .filter(|s| !s.is_empty() && *s != ".")
@@ -44,32 +128,79 @@ fn segments(p: &str) -> Vec<String> {
             }
         })
         .collect();
+    // `**/**` names what `**` does.
+    segs.dedup_by(|a, b| a == "**" && b == "**");
     if segs.last().is_some_and(|s| !has_meta(s)) {
         segs.push("**".into());
     }
     segs
 }
 
-fn seq(a: &[String], b: &[String]) -> bool {
-    match (a.first().map(String::as_str), b.first().map(String::as_str)) {
-        (None, None) => true,
-        (Some("**"), _) => seq(&a[1..], b) || (!b.is_empty() && seq(a, &b[1..])),
-        (_, Some("**")) => seq(a, &b[1..]) || (!a.is_empty() && seq(&a[1..], b)),
-        (None, _) | (_, None) => false,
-        (Some(x), Some(y)) => segment_overlap(x, y) && seq(&a[1..], &b[1..]),
-    }
+/// An unanswered table over the positions of `a` and `b`.
+fn memo(a: &[String], b: &[String]) -> Vec<Option<bool>> {
+    vec![None; (a.len() + 1) * (b.len() + 1)]
 }
 
-fn segment_overlap(x: &str, y: &str) -> bool {
-    match (has_meta(x), has_meta(y)) {
-        (false, false) => x == y,
-        (false, true) => glob_matches(y, x),
-        (true, false) => glob_matches(x, y),
-        (true, true) => {
-            let (px, sx) = affixes(x);
-            let (py, sy) = affixes(y);
-            (px.starts_with(py) || py.starts_with(px)) && (sx.ends_with(sy) || sy.ends_with(sx))
+/// Whether `a[i..]` and `b[j..]` could name a common path. Each pair of positions is worked out
+/// once: without that, many `**` take exponential time.
+fn seq(a: &[Segment], b: &[Segment], i: usize, j: usize, seen: &mut [Option<bool>]) -> bool {
+    let key = i * (b.len() + 1) + j;
+    if let Some(answer) = seen[key] {
+        return answer;
+    }
+    let any_depth = |s: &Segment| s.text == "**";
+    let answer = match (a.get(i), b.get(j)) {
+        (None, None) => true,
+        (Some(x), _) if any_depth(x) => {
+            seq(a, b, i + 1, j, seen) || (j < b.len() && seq(a, b, i, j + 1, seen))
         }
+        (_, Some(y)) if any_depth(y) => {
+            seq(a, b, i, j + 1, seen) || (i < a.len() && seq(a, b, i + 1, j, seen))
+        }
+        (None, _) | (_, None) => false,
+        (Some(x), Some(y)) => x.overlaps(y) && seq(a, b, i + 1, j + 1, seen),
+    };
+    seen[key] = Some(answer);
+    answer
+}
+
+/// [`covers`] from `big[i..]` and `small[j..]`.
+fn within(big: &[String], small: &[String], i: usize, j: usize, seen: &mut [Option<bool>]) -> bool {
+    let key = i * (small.len() + 1) + j;
+    if let Some(answer) = seen[key] {
+        return answer;
+    }
+    let answer = match (
+        big.get(i).map(String::as_str),
+        small.get(j).map(String::as_str),
+    ) {
+        (None, None) => true,
+        (Some("**"), _) => {
+            within(big, small, i + 1, j, seen)
+                || (j < small.len() && within(big, small, i, j + 1, seen))
+        }
+        (None, _) | (_, None | Some("**")) => false,
+        (Some(x), Some(y)) => segment_covers(x, y) && within(big, small, i + 1, j + 1, seen),
+    };
+    seen[key] = Some(answer);
+    answer
+}
+
+/// Every name segment `y` matches, `x` matches too. Only the plain cases: the same text, `*`,
+/// a literal `y`, and one-star `x` around `y`'s literal ends.
+fn segment_covers(x: &str, y: &str) -> bool {
+    if x == y || x == "*" {
+        return true;
+    }
+    if !has_meta(y) {
+        return has_meta(x) && glob_matches(x, y);
+    }
+    match x.split_once('*') {
+        Some((before, after)) if !has_meta(before) && !has_meta(after) => {
+            let (start, end) = affixes(y);
+            start.starts_with(before) && end.ends_with(after)
+        }
+        _ => false,
     }
 }
 
@@ -126,6 +257,40 @@ mod tests {
             assert!(!patterns_overlap(a, b), "{a} vs {b}");
             assert!(!patterns_overlap(b, a), "{b} vs {a}");
         }
+    }
+
+    #[test]
+    fn covering() {
+        let yes = [
+            ("core/**", "core/api.rs"),
+            ("core", "core/x/y.rs"),
+            ("core/**", "core/*.rs"),
+            ("**", "a/**/b"),
+            ("src/*.rs", "src/store_*.rs"),
+            ("a/{b,c}.rs", "a/c.rs"),
+        ];
+        for (big, small) in yes {
+            assert!(covers(big, small), "{big} covers {small}");
+        }
+        let no = [
+            ("core/api.rs", "core/**"),
+            ("core/*", "core/**"),
+            ("core/*", "core/sub"),
+            ("core/a.rs", "core/b.rs"),
+            ("src/*.rs", "src/*"),
+            ("src/*_impl.rs", "src/store_*.rs"),
+            ("**/x.rs", "a/**"),
+        ];
+        for (big, small) in no {
+            assert!(!covers(big, small), "{big} does not cover {small}");
+        }
+    }
+
+    #[test]
+    fn case_follows_the_file_system() {
+        assert_eq!(patterns_overlap("Cargo.lock", "cargo.lock"), IGNORES_CASE);
+        assert_eq!(patterns_overlap("core/*.RS", "Core/api.rs"), IGNORES_CASE);
+        assert_eq!(covers("core/**", "CORE/x.rs"), IGNORES_CASE);
     }
 
     #[test]

@@ -277,7 +277,8 @@ fn git(dir: &Path, arg: &str) -> Option<String> {
 /// one `key = "value"` per line.
 pub fn project_name(config: &str) -> Option<String> {
     let mut in_project = false;
-    for line in config.lines() {
+    // Some Windows editors start a file with a byte order mark.
+    for line in config.trim_start_matches('\u{feff}').lines() {
         let line = line.trim();
         if line.starts_with('[') {
             in_project = line == "[project]";

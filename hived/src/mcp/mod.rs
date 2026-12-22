@@ -25,7 +25,7 @@
 pub mod params;
 pub mod project;
 
-use crate::tools::{HiveTools, ToolError, ToolResult};
+use crate::tools::{HiveTools, Listed, TaskView, ToolError, ToolResult};
 use params::{
     AddTaskParams, AnswerParams, AskParams, ClaimTaskParams, EditTaskParams, ListTasksParams,
     MoveTaskParams, SetRulesParams, TaskIdParams, TickParams,
@@ -87,22 +87,22 @@ impl<T: HiveTools + Send + Sync + 'static> HiveServer<T> {
         annotations(read_only_hint = true)
     )]
     async fn list_tasks(&self, Parameters(p): Parameters<ListTasksParams>) -> CallToolResult {
-        self.run(move |t| t.list_tasks(p.into())).await
+        self.run(move |t| listed(t, t.list_tasks(p.into())?)).await
     }
 
     #[tool(
-        description = "Tasks ready to claim: planned, every dependency done, and no `files` overlap with tasks in building, verifying or review. Board order.",
+        description = "Tasks ready to claim: planned, every dependency done, and no `files` overlap with tasks in building, verifying or review. With `[organiser] overlap = \"rebase\"` in hive.toml, overlapping tasks are ready too, each with `overlaps` (the running tasks and their files). A task that can change `serial_files` is never ready while another that can is at work, or claimed and waiting. Board order.",
         annotations(read_only_hint = true)
     )]
     async fn next_ready(&self) -> CallToolResult {
-        self.run(|t| t.next_ready()).await
+        self.run(|t| listed(t, t.next_ready()?)).await
     }
 
     #[tool(
-        description = "Atomically claim a ready task for your branch: it moves planned → building. Fails if it is already claimed, not ready, or its files overlap a task in progress; the error says which."
+        description = "Atomically claim a ready task for your branch: it moves planned → building. Fails if it is already claimed, not ready, or its files overlap a task in progress; the error says which. With `[organiser] overlap = \"rebase\"` an overlap is allowed and the answer's `overlaps` lists the tasks and files: carry on, and rebase at merge. Serial files are refused either way, also while the other task waits in needs-you or blocked with its claim."
     )]
     async fn claim_task(&self, Parameters(p): Parameters<ClaimTaskParams>) -> CallToolResult {
-        self.run(move |t| t.claim_task(p.into())).await
+        self.run(move |t| t.claim_listed(p.into())).await
     }
 
     #[tool(
@@ -186,6 +186,15 @@ impl<T: HiveTools + Send + Sync + 'static> HiveServer<T> {
     instructions = "hive's task board for the project in this session's folder (its hive.toml). The board lives only here: there is no board file. Claim work with next_ready then claim_task; tick done-when items with tick; move it with move_task; ask the person with ask; roundup for status. Plan with add_task, edit_task, remove_task, get_rules and set_rules."
 )]
 impl<T: HiveTools + Send + Sync + 'static> ServerHandler for HiveServer<T> {}
+
+/// Each view with its `overlaps`.
+fn listed<T: HiveTools>(tools: &T, views: Vec<TaskView>) -> ToolResult<Vec<Listed>> {
+    let mut overlaps = tools.overlaps()?;
+    Ok(views
+        .into_iter()
+        .map(|v| Listed::new(v, &mut overlaps))
+        .collect())
+}
 
 fn error_result(message: String) -> CallToolResult {
     CallToolResult::error(vec![ContentBlock::text(message)])
