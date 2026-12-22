@@ -23,11 +23,11 @@
 | Owns | How |
 |---|---|
 | **Its place** | The project's main checkout, on the default branch, always. It never switches branches there: children branch from it and merges land on it (kiln's T3 once ran in the main checkout) |
-| **Starting children** | One child session per task, each in its own new worktree and branch, started from its brief. At most `[organiser] max_children` at once (2 if unset). No two children whose `files` could meet; a task touching `serial_files` runs with no other serial-file child, and starts first |
+| **Starting children** | One child session per task, each in its own new worktree and branch, started from its brief. At most `[organiser] max_children` at once (2 if unset). No two children whose `files` could meet, unless [`overlap = "rebase"`](#overlapping-tasks); under either setting a task touching `serial_files` runs with no other serial-file child, and starts first |
 | **The board** | It lives in hived ([hive needs hived](skills.md#hive-needs-hived)). Children claim, move and tick through the tools themselves; the organiser reads (`list_tasks`, `get_rules`, `roundup`), approves plans with `move_task`, and adds new tasks found in reports with `add_task` on your yes. There's no board file to commit |
 | **Reports** | Each child ends with a [report](handover.md#report). The organiser checks it against the branch (head commit, diff inside `files`) before applying it, and compares it with hived's state |
 | **The needs-you queue** | One list across every child: manual checks with the child's steps, merges, answers, failed gates, ordered by how many tasks each unblocks. The same list is on the [dashboard](dashboard.md) and panel; you answer in either place or in the organiser session |
-| **Merge order** | `/hive:merge`: serial-file tasks first, then one branch at a time (rebase, merge, gate on the default branch, `done`). A conflict or a red gate goes back to `building` |
+| **Merge order** | `/hive:merge`: serial-file tasks first, then one branch at a time (rebase, renumber migrations, merge, gate on the default branch, `done`). A conflict or a red gate goes back to `building`, and the child is told |
 | **Housekeeping** | After a merge, archives the child's session (and so its worktree) by itself; with `archive_after_merge = "no"` it asks first. Never clears or reuses one: a fresh context per task is the point |
 | **Friction** | Anything a child reports about hive itself becomes an `about: hive` question |
 
@@ -40,6 +40,25 @@
 | `/hive:organise merge [T<n>]` | Runs `/hive:merge`, archives the merged children (asks first under `archive_after_merge = "no"`), shows what became ready |
 
 A child counts from when its brief is written (`.hive/briefs/T<n>.md`), not from its claim, so two starts in a row can't overrun `max_children` or overlap before the first child has claimed.
+
+## Overlapping tasks
+By default two tasks whose `files` could meet never run at once: one writer per file. `[organiser] overlap = "rebase"` in [`hive.toml`](../config.md) trades that for more tasks at once and a rebase at merge. Anything else, and a file that can't be read, means `"refuse"`. hived reads the main checkout's file at each call, never a task worktree's copy.
+
+| | `"refuse"` (default) | `"rebase"` |
+|---|---|---|
+| `claim_task`, the dashboard's start, `edit_task` on a task at work | Refused when `files` meet a task in building, verifying or review | Allowed |
+| `next_ready` and `ready` | Leave such a task out | Include it |
+| What's said | The error names the tasks | `overlaps: [{task, files}]` on the task in the answers of `claim_task`, `next_ready`, `list_tasks` and the project route, and on its dashboard card |
+| `/hive:organise` | Starts no two children that could meet | Starts them up to `max_children` and says which overlap |
+
+**Serial files run alone under either setting.** Two tasks that can both change any `project.serial_files` entry never run at once, even when each would change a different one (one a manifest, the other its lock file). `depends` doesn't excuse this for two tasks already running. The refusal names the running task and the serial files.
+
+**At merge**, whatever the setting, `/hive:merge` takes one branch at a time:
+1. Rebases it on the new default branch in its own worktree (a worktree with uncommitted work is skipped). A conflict sends the task back to `building` with `rebase onto main and fix: <files>`, and the organiser messages its child.
+2. If a migration the branch adds (`<number>_<name>` in a `migrations` folder) has a number the default branch already uses, renumbers the branch's new ones to the next free numbers with [`renumber-migrations.sh`](../../skills/merge/renumber-migrations.sh), commits, and reruns the checks on the branch; a failure sends the task back. The script fixes references by name in the files the branch changed, and lists the added lines that mention an old number for the session to check. It doesn't see other layouts (a folder per migration), or version counts in files the branch didn't change.
+3. Merges, and runs the checks on the default branch.
+
+A child sent back rebases its own branch, resolves, renumbers if need be, runs the checks and reviews again (`/hive:build`, "Sent back").
 
 ## In the app, or in a terminal
 - **Claude desktop app:** when the organiser session has the app's session tools, it starts each child with `start_session` (fresh context, `cwd` set to the project root so the worktree is cut from the project's own repo even when the organiser runs elsewhere, its own worktree from the default branch, branch `t<n>-<slug>` plus the app's prefix and suffix, titled with the child's name, the brief as its prompt), finds children with `list_sessions` by title, renames itself `{Project} : Organiser`, and archives merged children with `archive_session`. A child's report reaches the organiser by itself when the child ends its turn.

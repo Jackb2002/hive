@@ -7,12 +7,13 @@ Each project tailors hive to its workflow in `hive.toml`. The settings screen (v
 | Setting | Choices | `hive.toml` | Status |
 |---|---|---|---|
 | Checks | Format, lint and test commands; retries before the gate gives up | `[checks]` | works now |
-| Serial files | Files only one task at a time may change | `project.serial_files` | works now |
+| Serial files | Files only one task at a time may change, under either overlap setting | `project.serial_files` | works now |
 | Roles in use | Switch [roles](roles.md) on or off, e.g. no Designer for a CLI | `[roles] enabled` | works (v2) |
 | Level per role | Lead, Senior or Junior for each role | `[roles] <role> = "<level>"` | works (v2) |
 | Stages | Skip the design step; require your approval of plans | `[workflow]` | works (v2) |
 | When to involve you | Every merge, only failures, or manual checks only. With `failures` or `manual-checks`, `/hive:merge` merges clean reviews without waiting for your approval | `[workflow] needs_you` | works (v2) |
 | Parallel limit | How many task sessions run at once | `[organiser] max_children` | works (v2) |
+| Overlapping tasks | Refuse (default): tasks that share files run one after another. Rebase: they run at once and are rebased at merge ([how](components/organiser.md#overlapping-tasks)) | `[organiser] overlap` | works (v2) |
 | Session housekeeping | Naming format, archive after merge | `[organiser]` | works (v2) |
 
 ## Presets

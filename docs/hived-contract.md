@@ -14,6 +14,7 @@ The interfaces of [hived](components/hived.md) that v1's build tasks code agains
 | `hived/src/board.rs` | Board Markdown: `parse` (the one-time import) and `render` (`hived export`) |
 | `hived/src/tools.rs` | `HiveTools`: the MCP tools' inputs, outputs and errors |
 | `hived/src/http.rs` | Routes, JSON shapes, and the `Store` trait the routes read through |
+| `hived/src/gate_queue.rs` | The stop gates' queue, in memory: `Check`, `Answer`, `GateView` |
 | `hived/src/main.rs` | `hived` (web server only), `hived --mcp` (MCP over stdio, plus the web server if the port is free) and `hived export <project>` |
 
 ## Crates
@@ -83,8 +84,8 @@ One `hived --mcp` per session, bound to the project whose `hive.toml` is in its 
 | Tool | Returns | Errors | Events sent |
 |---|---|---|---|
 | `list_tasks(stage?)` | `[TaskView]` | | |
-| `next_ready()` | `[TaskView]`: ready, and no `files` overlap with tasks in building/verifying/review | | |
-| `claim_task(id, agent, level, branch)` | `TaskView` (now `building`) | `UnknownTask`, `AlreadyClaimed`, `NotReady`, `FilesOverlap` | `task.claim`, `task.stage` |
+| `next_ready()` | `[TaskView]`: ready ([overlap](#overlap-and-serial-files)) | | |
+| `claim_task(id, agent, level, branch)` | `TaskView` (now `building`) | `UnknownTask`, `AlreadyClaimed`, `NotReady`, `FilesOverlap`, `SerialFiles` | `task.claim`, `task.stage` |
 | `move_task(id, to, reason?)` | `TaskView` | `UnknownTask`, `BadMove` | `task.stage` (+ `needs-you`) |
 | `release_task(id)` | `TaskView` (back to `planned`) | `UnknownTask`, `NotClaimed` | `task.release`, `task.stage` |
 | `ask(question, task?, about?, context?)` | `Question`; its task goes to `needs-you`, unless it is in `spec`, `needs-you` or `done` | `UnknownTask` | `question.open` |
@@ -92,14 +93,20 @@ One `hived --mcp` per session, bound to the project whose `hive.toml` is in its 
 | `tick(id, item, done?)` | `TaskView` | `UnknownTask`, `UnknownItem` | `task.tick` |
 | `roundup()` | `Roundup {counts, ready, open_questions, next_step}` | | |
 | `add_task(title, spec, files, done_when, depends?, role?, stage?)` | `TaskView` of the new task, id `T<n>` | `BadTask` | `task.added {title}` |
-| `edit_task(id, title?, spec?, files?, done_when?, depends?, role?)` | `TaskView` | `UnknownTask`, `BadTask`, `FilesOverlap` | `task.edited {fields}` (none when nothing changed) |
+| `edit_task(id, title?, spec?, files?, done_when?, depends?, role?)` | `TaskView` | `UnknownTask`, `BadTask`, `FilesOverlap`, `SerialFiles` | `task.edited {fields}` (none when nothing changed) |
 | `remove_task(id)` | `TaskView` as it was | `UnknownTask`, `CantRemove` | `task.removed {title}` |
 | `get_rules()` | `BoardRules {intro, rules}` | | |
 | `set_rules(rules, intro?)` | `BoardRules` | `BadTask` | `rules.changed {count}` |
 
-**Changing the board.** `add_task`'s `stage` is `backlog`, `spec` or `planned` (the default); `depends` must name tasks on the board and may not make a cycle; `title` and each done-when item must be one non-empty line (an item starting `Manual check:` is a manual item); `spec` and each `files` pattern must be one line, its braces must balance, and it may have a comma only inside `{…}` (the export writes them as one comma list); `role` defaults to none (the Developer). `edit_task` changes only the fields given; `role: null` clears the role. A new `done_when` replaces the list, and an item whose text matches an old item keeps its tick (each old item lends its tick once). While the task is claimed its worker ticks by number, so every old item must stay at its position (new items go after the last; `BadTask` otherwise). A changed `files` or `depends` on a claimed or in-progress task is checked as `claim_task` checks it (`FilesOverlap`). Neither touches the stage, the claim or the ticks of other items: stages move only through `claim_task`, `move_task` and `release_task`, ticks only through `tick`, exactly as before. `remove_task` deletes a task that is `backlog`, `spec`, `planned`, `blocked` or `done`, unclaimed, and that no other task depends on and that has no open question (`CantRemove` says which of these failed); its id is never given out again. `set_rules` replaces the rules (one line each; blank ones dropped) and, when given, the intro, which may not contain a line that reads as a board heading (`# Board:`, `## Rules`, `## T<n>: …`). Every change is one transaction with its event; the event's `agent` is none, or `you` from the dashboard (an edit isn't the claimed agent's doing).
+**Changing the board.** `add_task`'s `stage` is `backlog`, `spec` or `planned` (the default); `depends` must name tasks on the board and may not make a cycle; `title` and each done-when item must be one non-empty line (an item starting `Manual check:` is a manual item); `spec` and each `files` pattern must be one line, its braces must balance, and it may have a comma only inside `{…}` (the export writes them as one comma list); `role` defaults to none (the Developer). `edit_task` changes only the fields given; `role: null` clears the role. A new `done_when` replaces the list, and an item whose text matches an old item keeps its tick (each old item lends its tick once). While the task is claimed its worker ticks by number, so every old item must stay at its position (new items go after the last; `BadTask` otherwise). A changed `files` or `depends` on a claimed or in-progress task is checked as `claim_task` checks it (`FilesOverlap`, `SerialFiles`). Neither touches the stage, the claim or the ticks of other items: stages move only through `claim_task`, `move_task` and `release_task`, ticks only through `tick`, exactly as before. `remove_task` deletes a task that is `backlog`, `spec`, `planned`, `blocked` or `done`, unclaimed, and that no other task depends on and that has no open question (`CantRemove` says which of these failed); its id is never given out again. `set_rules` replaces the rules (one line each; blank ones dropped) and, when given, the intro, which may not contain a line that reads as a board heading (`# Board:`, `## Rules`, `## T<n>: …`). Every change is one transaction with its event; the event's `agent` is none, or `you` from the dashboard (an edit isn't the claimed agent's doing).
 
 `TaskView` = the task's fields plus `ready`, `claim {agent, level, branch, session, since}`, `stage_since`, `blocked_reason`. Every tool can also fail with `NoProject` or `Storage`. An error becomes an MCP tool error whose text is the message. Arguments that don't fit a tool's schema also come back as a tool error (not a JSON-RPC `invalid params` error), with text naming the field. Answers are JSON text; there's no structured output yet, because the output types have no schemas.
+
+### Overlap and serial files
+A task is at work in `building`, `verifying` or `review`. `claim_task`, `ready`/`next_ready`, the dashboard's start (a `planned` task moved to `building`) and `edit_task` decide the same way, from the main checkout's `hive.toml` read at each call ([`[organiser] overlap`](components/organiser.md#overlapping-tasks), `project.serial_files`):
+- `overlap` other than `"rebase"` (the default): `FilesOverlap` when `files` could meet a task at work, unless one of the two depends on the other.
+- Either setting: `SerialFiles` (`T5 touches serial files (Cargo.lock), and so does T2 in progress: they run one at a time`) when both this task and one at work can change a serial file, the same one or not, whatever `depends` says.
+- `"rebase"`: meeting `files` are allowed. `list_tasks`, `next_ready` and `claim_task` answer each such task (planned with its dependencies done, or at work) with `overlaps: [{task, files}]`, the other task's patterns that meet its own; `GET /api/projects/{p}` carries the same on its `tasks`. The field is left out when there is nothing to list, so older readers see what they did before. No event or database change.
 
 ## HTTP
 Binds 127.0.0.1 only, port 7473; `HIVE_PORT` overrides it, matching the hooks. Errors are `{"error": "<message>"}`.
@@ -109,15 +116,35 @@ Binds 127.0.0.1 only, port 7473; `HIVE_PORT` overrides it, matching the hooks. E
 | `GET /` | The [dashboard](components/dashboard.md) |
 | `GET /assets/{file}` | The dashboard's CSS and JS. Built into the binary; `HIVED_ASSETS=<dir>` serves them from disk instead, so changes show without rebuilding |
 | `POST /events` | Body: one `Event`. `202 {"id": n}`; `400` when it doesn't parse or validate |
+| `POST /gate` | A stop gate asks for a slot, or says it still holds one ([the gate queue](#the-gate-queue)). `200 {granted, position, running, since}`; `400` when the body doesn't parse, or `id` or `project` is empty or over 400 bytes. No token, like `/events`; `Host` is checked (`421`) |
+| `POST /gate/release` | Body `{id}`: the gate is done, or leaves the line. `200 {"released": id}`, also for an id the queue doesn't hold; `400` as above. No token |
 | `GET /api/projects` | `[ProjectSummary {name, root, agents_active, counts, needs_you}]` |
 | `GET /api/build` | `Build {version, commit, built, schema, started, pid}`: the serving hived (T19). `built` is Unix seconds, `started` a timestamp; the dashboard footer shows it |
 | `POST /api/handover` | Body: the asking hived's `Build`. If it is newer (higher `schema`, then later `built`), `200 {"handed_over": true, "from": Build}` and this web server stops (streams end; an `--mcp` keeps its MCP session, a plain `hived` exits); else `409` and nothing changes. Token. [Starting it](components/hived.md#starting-it) |
-| `GET /api/projects/{p}` | `ProjectState {name, root, tasks, rules, agents, needs_you, open_questions, events}` (`rules` is `BoardRules`) or `404`. `events` = latest 100, oldest first |
+| `GET /api/projects/{p}` | `ProjectState {name, root, tasks, rules, agents, needs_you, open_questions, events}` (`rules` is `BoardRules`) or `404`. `events` = latest 100, oldest first. Also `gates: [{branch?, agent?, state, position, task?}]` while a stop gate of this project runs or waits (left out otherwise), and `overlaps` on tasks that have some |
 | `GET /api/projects/{p}/rules` | `BoardRules {intro, rules}` |
 | `PUT /api/projects/{p}/rules` | Body `{rules, intro?}`: `set_rules` as you. Token |
 | `POST /api/projects/{p}/tasks` | Body as `add_task`: the new `TaskView`. Token |
 | `PATCH /api/projects/{p}/tasks/{id}` | Body as `edit_task` without `id`: `TaskView`. Token |
 | `DELETE /api/projects/{p}/tasks/{id}` | `remove_task` as you: the removed `TaskView`. Token |
-| `GET /api/projects/{p}/stream` | Server-sent events: `id: <event id>`, `data: <Event JSON>`; polls `Store::events_after` every 500 ms. Starts after the browser's `Last-Event-ID`, else after `?after=<id>` (a browser can't send `Last-Event-ID` on its first connection), else after the newest event. `404` for an unknown project |
+| `GET /api/projects/{p}/stream` | Server-sent events: `id: <event id>`, `data: <Event JSON>`; polls `Store::events_after` every 500 ms. Starts after the browser's `Last-Event-ID`, else after `?after=<id>` (a browser can't send `Last-Event-ID` on its first connection), else after the newest event. When the project's gates change it also sends `event: gate`, `data: {"kind":"gate.queue"}`, with no `id` (and once on connecting, if the project has had a gate since this hived started): read the project again. `404` for an unknown project |
 
 `counts` always has every stage. `needs_you` items: `{reason, task?, question?, detail, since}`, oldest first. The routes read through the `Store` trait; `SqliteStore` (H1) implements it, and H5 wires it into `main.rs` with `http::bind(port)` and `http::serve(listener, store)`. Known gap: a task's timeline only covers the latest 100 events plus what streams in; a per-task events route can fix that later. Write-route errors: `400` `BadTask`, `404` unknown task, `409` `CantRemove`. Imports of `.hive/events.jsonl` skip events already stored (same in every field), so an event that reached both hived and the file is kept once.
+
+### The gate queue
+The stop gates take turns ([one gate at a time](components/hooks.md#one-gate-at-a-time)). The queue is in the serving hived's memory: no table, no event.
+
+`POST /gate` is both the request and the heartbeat (every 2 s):
+
+| Field | |
+|---|---|
+| `id` | Unique to one run of one gate. Required |
+| `project` | Required |
+| `branch?`, `session?`, `agent?` | Shown in `gates`; `branch` picks the task's card |
+| `max_parallel?` | The project's `[checks] max_parallel`, a number or its digits; anything else is 1 |
+| `state` | `"waiting"` or `"running"`. Required |
+| `since?` | The `since` of an earlier answer, so a rejoining gate keeps its place |
+
+Answer: `granted`; `position` among the waiting, from 1, and 0 once granted; `running`, the slots in use; `since`, when the gate joined, in Unix milliseconds. The head of the line is granted when fewer gates run than its own `max_parallel`. An entry not heard from for 30 s is dropped; a released `id` isn't taken back (`granted: false`, `position: 0`). A `running` check-in the queue doesn't know is taken as running (hived restarted), and nothing new is granted for 5 s after a start or after a running gate's lease ran out.
+
+In `gates`, `state` is `running` (`position` 0) or `waiting` (its place in the machine's line), running first; `task` is the one whose claim is on `branch`.
