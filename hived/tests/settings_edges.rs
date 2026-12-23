@@ -477,6 +477,8 @@ fn of_eight_concurrent_saves_that_retry_all_land() {
     }
 }
 
+// Windows only: elsewhere a rename over the file needs the folder's permission, not the file's.
+#[cfg(windows)]
 #[test]
 fn a_read_only_hive_toml_is_refused_and_left_alone() {
     let dir = Dir::new("readonly");
@@ -651,6 +653,20 @@ const hasButton = (label) => walk(fixed.main, (n) => n.tag === "button" && n.tex
   await settle();
   out.resaved = { body: puts[puts.length - 1] };
 
+  // Conveyor was off when the page loaded; by Save the file has become Autonomous. Filling
+  // Careful, then keeping my changes, must still turn it off.
+  await open(input.files.A);
+  apply("careful");
+  putReplies.push([409, { error: "hive.toml changed since it was read" }]);
+  press("Save");
+  await settle();
+  current = input.files.autonomous;
+  press("Load the new file, keep my changes");
+  await settle();
+  press("Save");
+  await settle();
+  out.leftInConflict = { body: puts[puts.length - 1], savedMsg: (await snap()).msg };
+
   // The message under each change, true for the form's values.
   const msgs = {};
   await open(input.files.A);
@@ -708,6 +724,7 @@ fn run_screen() -> Option<Value> {
     let files = json!({
         "A": Settings::from_text(MINE.to_string()),
         "B": Settings::from_text(b_text),
+        "autonomous": Settings::from_text(settings::set_values(MINE, &autonomous()).unwrap()),
         "needsCap": Settings::from_text(settings::set_values(MINE, &map(&[
             ("organiser.conveyor", "on"), ("organiser.autonomy", "hands-off"), ("workflow.needs_you", "Failures"),
         ])).unwrap()),
@@ -818,6 +835,17 @@ fn a_409_then_keep_my_changes_saves_only_my_changes_against_the_new_file() {
         !values.contains_key("checks.on_edit"),
         "their value is not sent back: {body}"
     );
+}
+
+#[test]
+fn careful_filled_before_a_409_still_turns_a_now_autonomous_file_off() {
+    let Some(got) = screen() else { return };
+    let values = &got["leftInConflict"]["body"]["values"];
+    assert_eq!(values["organiser.conveyor"], "off", "{values}");
+    assert_eq!(values["organiser.autonomy"], "careful", "{values}");
+    assert_eq!(values["organiser.push_after_merge"], "no", "{values}");
+    let msg = got["leftInConflict"]["savedMsg"].as_str().unwrap();
+    assert!(msg.contains("Commit that file"), "{msg}");
 }
 
 #[test]
