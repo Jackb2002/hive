@@ -842,6 +842,7 @@ fn hives_own_rules_and_gate_scripts_are_never_granted() {
         ".claude/settings.local.json",
         "hooks/hooks.json",
         "hooks",
+        ".claude-plugin/plugin.json",
         "scripts/gate.sh",
         "scripts/pause.sh",
         "scripts/lib.sh",

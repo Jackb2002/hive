@@ -55,7 +55,8 @@ pub(super) fn own_rules(files: &[String]) -> bool {
 
 /// What else hive's gates, checks and hooks live in, which `widen_files` never grants either. Kept out
 /// of [`OWN_RULES`], so tasks that already name these don't start to ask.
-const OWN_SCRIPTS: [&str; 8] = [
+const OWN_SCRIPTS: [&str; 9] = [
+    ".claude-plugin/**",
     "hooks/**",
     "scripts/gate*",
     "scripts/pause*",
