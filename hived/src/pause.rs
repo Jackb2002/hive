@@ -2,6 +2,7 @@
 //! project's git common dir, so every worktree sees the same state and the gates read it with
 //! no network call. Present = paused. Content: one JSON line `{"since": <UTC ISO>, "by": <who>}`.
 
+use crate::mcp::project::{Repo, look_for_repo, real_path};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -17,6 +18,14 @@ pub struct Paused {
 
 /// The git common dir of the project at `root` (the main checkout's `.git`), or `None`.
 pub fn common_dir(root: &Path) -> Option<PathBuf> {
+    // The ordinary cases need no git (see `look_for_repo`).
+    if let Ok(here) = real_path(root) {
+        match look_for_repo(&here) {
+            Repo::Main(git) => return Some(git),
+            Repo::Outside => return None,
+            Repo::AskGit => {}
+        }
+    }
     // GIT_DIR and friends in hived's own environment must not point it at another repo.
     let out = std::process::Command::new("git")
         .arg("-C")
