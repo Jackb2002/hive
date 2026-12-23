@@ -233,6 +233,24 @@ open(); apply("autonomous");
 type("cargo test"); out.typed = seen();
 type("   "); out.blank = seen();
 open(); run(`setForm("workflow.needs_you", "manual-checks", true)`); out.byHand = seen();
+// Picked but not filled, then filled, then discarded.
+const pick = (value) => walk(fixed.main, (n) => n.attrs["data-fk"] === "set:preset").on.change({ target: { value } });
+open(); run(`S.settings.preset = ""; renderSettings()`);
+out.picking = [text("notfilled")];
+pick("careful"); out.picking.push(text("notfilled"), run("changedKeys(S.settings).length"));
+apply("careful"); out.picking.push(text("notfilled"));
+walk(byId("savebar"), (n) => n.tag === "button" && n.textContent === "Discard").on.click();
+out.picking.push(text("notfilled"));
+// The file says Autonomous: what filling another preset would save.
+const auto = input.presets.find((p) => p.name === "autonomous").toml;
+const saved = (toml) => run(`S.settings.orig = formFrom(parseToml(${JSON.stringify(toml)}));`);
+out.fromSaved = {};
+for (const p of input.presets.slice(0, 3)) {
+  open(); saved(auto); run("S.settings.form = { ...S.settings.orig }"); apply(p.name); out.fromSaved[p.name] = seen();
+}
+// Conveyor was off when the page loaded; the file has since become Autonomous (a 409).
+open(); apply("careful"); context.kept = run("editsToKeep(S.settings)");
+out.kept = context.kept;
 out.writes = calls.filter((c) => !c.startsWith("GET "));
 
 // demo.js replaces window.fetch with one that answers the presets itself.
@@ -354,6 +372,32 @@ fn the_screen_fills_the_form_warns_and_says_what_it_turned_off() {
         assert!(says(&got["byHand"], key).contains(warning), "{key}");
     }
     assert_eq!(got["blank"]["canSave"], true);
+
+    // Picking says it isn't applied yet, and changes nothing; Discard goes back to that.
+    let not_yet = "Not applied yet: press “Fill the form”, then Save.";
+    assert_eq!(got["picking"], json!(["", not_yet, 0, "", not_yet]));
+
+    // From a saved Autonomous, Save sends all three as off; and after a conflict they are kept,
+    // though they weren't changes to the file as first read.
+    for (k, v) in [
+        ("organiser.conveyor", "off"),
+        ("organiser.autonomy", "careful"),
+        ("organiser.push_after_merge", "no"),
+    ] {
+        for name in OTHERS {
+            let s = &got["fromSaved"][name];
+            assert_eq!(s["form"][k], v, "{name}");
+            assert!(
+                s["changed"].as_array().unwrap().contains(&json!(k)),
+                "{name}: {k}"
+            );
+        }
+        assert_eq!(got["kept"]["form"][k], v);
+        assert!(
+            got["kept"]["keys"].as_array().unwrap().contains(&json!(k)),
+            "{k}"
+        );
+    }
 
     // Filling the form sends nothing: only Save writes.
     assert_eq!(got["writes"], json!([]));

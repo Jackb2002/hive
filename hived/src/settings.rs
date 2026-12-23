@@ -343,7 +343,7 @@ const PRESETS: [(&str, &str); 4] = [
         "ui-heavy",
         include_str!("../../templates/presets/ui-heavy.toml"),
     ),
-    // Last: the settings screen preselects the first, which must not be the unattended one.
+    // Last, so the unattended one is never the first choice.
     (
         "autonomous",
         include_str!("../../templates/presets/autonomous.toml"),

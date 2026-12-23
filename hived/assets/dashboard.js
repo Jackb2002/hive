@@ -2063,6 +2063,12 @@ function formFrom(values) {
 function changedKeys(st) {
   return Object.keys(st.form).filter((k) => st.form[k] !== st.orig[k]);
 }
+const presetKeys = () => Object.keys(SETTING_DEFAULTS).filter((k) => PRESET_SECTIONS.includes(k.split(".")[0]));
+/** What to keep when a changed hive.toml is loaded: after a fill, all the preset set, or a file that
+    has since turned conveyor on would keep it on under a form filled from Careful. */
+function editsToKeep(st) {
+  return { keys: [...new Set([...changedKeys(st), ...(st.filled ? presetKeys() : [])])], form: { ...st.form } };
+}
 
 /** Whether the project's hive.toml has `[workflow] approve_plans = "yes"`; unreadable reads as no. */
 async function approvePlans(name) {
@@ -2079,13 +2085,15 @@ async function loadSettings(keepEdits) {
   const prev = S.settings && S.settings.name === name ? S.settings : null;
   const st = {
     name, loading: true, error: null, toml: "", etag: null, orig: {}, form: {},
-    presets: prev ? prev.presets : null, presetErr: prev ? prev.presetErr : null, preset: prev ? prev.preset : "",
+    presets: prev ? prev.presets : null, presetErr: prev ? prev.presetErr : null,
+    // Picked in the list, and the one the form was last filled from: picking alone changes nothing.
+    preset: keepEdits && prev ? prev.preset : "", filled: keepEdits && prev ? prev.filled : "",
     saving: false, msg: null, conflict: false,
   };
   S.settings = st;
   renderSettings();
   if (!st.presets) {
-    getJSON("/api/presets").then((p) => { st.presets = p; if (!st.preset && p.length) st.preset = p[0].name; },
+    getJSON("/api/presets").then((p) => { st.presets = p; },
       (e) => { st.presetErr = e.message; }).then(() => { if (S.settings === st) keepFocus(renderSettings); });
   }
   try {
@@ -2097,7 +2105,9 @@ async function loadSettings(keepEdits) {
     st.form = { ...st.orig };
     if (keepEdits) {
       for (const k of keepEdits.keys) st.form[k] = keepEdits.form[k];
-      st.msg = { ok: true, text: `Loaded the new hive.toml and kept your ${plural(keepEdits.keys.length, "change")}. Check, then Save.` };
+      const n = changedKeys(st).length;
+      st.msg = { ok: true, text: n ? `Loaded the new hive.toml and kept your ${plural(n, "change")}. Check, then Save.`
+        : "Loaded the new hive.toml. It already has your changes." };
     }
   } catch (e) {
     if (S.settings !== st) return;
@@ -2130,7 +2140,7 @@ async function saveSettings() {
     await send("PUT", `/api/projects/${enc(st.name)}/settings`, { values, etag: st.etag });
     if (S.settings !== st) return;
     await loadSettings();
-    S.settings.msg = { ok: true, text: `Saved ${plural(keys.length, "setting")} to hive.toml.` };
+    S.settings.msg = { ok: true, text: `Saved ${plural(keys.length, "setting")} to hive.toml. Commit that file: merges wait while it has uncommitted changes, and new sessions start from the commit.` };
     keepFocus(renderSettings);
     return;
   } catch (e) {
@@ -2191,10 +2201,8 @@ function applyPreset() {
   if (!p) return;
   const vals = parseToml(p.toml);
   const before = { ...st.form };
-  for (const k of Object.keys(SETTING_DEFAULTS)) {
-    if (!PRESET_SECTIONS.includes(k.split(".")[0])) continue;
-    st.form[k] = k in vals ? String(vals[k]) : SETTING_DEFAULTS[k];
-  }
+  for (const k of presetKeys()) st.form[k] = k in vals ? String(vals[k]) : SETTING_DEFAULTS[k];
+  st.filled = p.name;
   st.form["roles.enabled"] = normRoles(st.form["roles.enabled"]);
   const off = turnedOffText(before, st.form);
   st.msg = { ok: true, text: `Filled roles, involvement and parallel work from “${p.title}”. ${off ? `${off} ` : ""}Your checks and files are unchanged. Review, then Save.` };
@@ -2246,11 +2254,11 @@ function renderSaveBar() {
     warn ? h("div", { class: "act-msg bad savebar-warn" }, warn) : null,
     h("div", { class: "savebar-msg" },
       st.msg ? h("span", { class: `act-msg ${st.msg.ok ? "ok" : "bad"}`, role: st.msg.ok ? "status" : "alert" }, st.msg.ok ? `✓ ${st.msg.text}` : st.msg.text) : null,
-      st.conflict ? h("button", { class: "btn", type: "button", onclick: () => loadSettings({ keys: changedKeys(st), form: { ...st.form } }) }, "Load the new file, keep my changes") : null,
+      st.conflict ? h("button", { class: "btn", type: "button", onclick: () => loadSettings(editsToKeep(st)) }, "Load the new file, keep my changes") : null,
       n ? h("span", { class: "muted" }, `${plural(n, "unsaved change")}`) : null,
       !st.msg && !n && !st.loading && !st.error ? h("span", { class: "faint" }, "No changes") : null),
     h("div", { class: "act-row" },
-      h("button", { class: "btn quiet", type: "button", disabled: !n || st.saving, onclick: () => { st.form = { ...st.orig }; st.msg = null; st.conflict = false; keepFocus(renderSettings); } }, "Discard"),
+      h("button", { class: "btn quiet", type: "button", disabled: !n || st.saving, onclick: () => { st.form = { ...st.orig }; st.filled = ""; st.msg = null; st.conflict = false; keepFocus(renderSettings); } }, "Discard"),
       h("button", { class: "btn primary", type: "button", disabled: !n || st.saving || st.conflict, onclick: saveSettings }, st.saving ? "Saving…" : "Save")));
 }
 
@@ -2287,9 +2295,11 @@ function renderSettings() {
         : !st.presets ? h("p", { class: "muted small" }, "Loading presets…")
           : h("div", { class: "preset-row" },
             h("select", { "aria-label": "Preset", "data-fk": "set:preset", onchange: (e) => { st.preset = e.target.value; keepFocus(renderSettings); } },
+              h("option", { value: "", selected: !preset }, "Choose a preset…"),
               st.presets.map((p) => h("option", { value: p.name, selected: p.name === st.preset }, p.title))),
             h("button", { class: "btn", type: "button", disabled: !preset, onclick: applyPreset }, "Fill the form"),
-            preset ? h("p", { class: "hint" }, preset.summary) : null),
+            preset ? h("p", { class: "hint" }, preset.summary) : null,
+            preset && st.filled !== preset.name ? h("p", { id: "notfilled", class: "hint" }, "Not applied yet: press “Fill the form”, then Save.") : null),
       unasked ? h("p", { id: "unasked", class: "unasked" }, unasked) : null),
 
     h("section", { class: "panel", "aria-label": "Roles" },

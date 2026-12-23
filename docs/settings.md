@@ -32,10 +32,11 @@ Starter `hive.toml` files in `templates/presets/`; pick one, then adjust.
 A preset fills the roles, involvement and parallel work; the project's name, checks and file lists stay as they are.
 
 ### Autonomous and its safeguards
-- **Only you turn it on.** Picking it fills in the form and says what will run without asking and what still asks; `hive.toml` changes when you press Save. hive's skills and tools never apply a preset. hived can't enforce that: saving needs the dashboard's token, which any program on this computer can read, and `hive.toml` is a file a session can write. Git is what shows you such a change.
+- **Only you turn it on.** Pick it and press **Fill the form**: that fills in the form and says what will run without asking and what still asks; `hive.toml` changes when you press Save. hive's skills and tools never apply a preset. hived can't enforce that: saving needs the dashboard's token, which any program on this computer can read, and `hive.toml` is a file a session can write. Git is what shows you such a change.
 - **Checks.** With no command under "Before an agent stops", the form warns, there and beside Save, that nothing would catch a bad change before it is merged. It warns for any settings that merge without asking, and never blocks Save.
+- **Commit `hive.toml` after you save.** Merges wait while it has uncommitted changes, and new sessions start from the commit, so a check you just added isn't in theirs until then.
 - **What [always asks](components/organiser.md#what-always-asks)** still does, and a manual check the organiser can't do itself still comes to you.
-- **Turning it off:** pick another preset and Save. Each of the others sets conveyor off, autonomy careful and push after merge no, and the form says when that changes something.
+- **Turning it off:** pick another preset, press **Fill the form**, then Save; picking alone changes nothing. Each of the others sets conveyor off, autonomy careful and push after merge no, and the form says when that changes something.
 - **A click may still be needed:** the desktop app may refuse to start a session on a turn an event began, and then the organiser leaves a session card for you to click ([organiser](components/organiser.md#when-it-stops)).
 
 All of these can be edited on the dashboard's settings screen (v2), which also applies presets. With `approve_plans = "yes"`, a new plan waits in `spec` for your yes, under every autonomy setting. So does an idea hive worked out for you; one you added straight to `planned` stays there, and hive asks before it starts it.
