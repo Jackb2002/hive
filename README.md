@@ -17,14 +17,14 @@
 
 ```mermaid
 flowchart LR
-    spec[Your spec] -->|/hive:plan| board[(Task board)]
-    board --> build[Build<br/>own worktree]
-    build --> gate{Your checks}
-    gate -->|fail| build
-    gate -->|pass| review{Review}
-    review -->|problems| build
-    review -->|clean| merge[Merge, then<br/>checks again on main]
-    merge --> done[Done]
+    spec["Your spec"] -- "/hive:plan" --> board["Task board"]
+    board --> build["Build, in its own worktree"]
+    build --> gate{"Your checks"}
+    gate -- "fail" --> build
+    gate -- "pass" --> review{"Review"}
+    review -- "problems" --> build
+    review -- "clean" --> merge["Merge, then checks again on main"]
+    merge --> done["Done"]
 ```
 
 | Piece | What it is |
