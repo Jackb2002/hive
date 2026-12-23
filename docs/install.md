@@ -61,6 +61,28 @@ It loads in the next session opened on that folder (or after `/reload-plugins`);
 ## Per project
 Add `.hive/events.jsonl` to the project's `.gitignore`: it's a local log ([events](events.md)). A project that had a `.hive/board.md` before T24 gets it imported into hived once, then renamed `.hive/board.md.imported`; ignore both (`/.hive/board.md` and `/.hive/board.md.imported*`) and don't commit either.
 
+## Scratch project for a trial
+To try hive without touching your live board, make a new git repo with a `hive.toml` ([format](config.md)) and `.hive/` entries in `.gitignore` as above. In it, install the plugins with scope `project`, which writes them to `.claude/settings.json`:
+```bash
+claude plugin marketplace add "$HIVE" --scope project
+claude plugin install hive@hive-local --scope project
+claude plugin install hive-panel@hive-local --scope project   # if the trial uses the panel
+```
+Add `env` to that file, so it reads like this (the marketplace path is your clone):
+```json
+{
+  "enabledPlugins": { "hive@hive-local": true, "hive-panel@hive-local": true },
+  "extraKnownMarketplaces": {
+    "hive-local": { "source": { "source": "directory", "path": "C:/Users/you/hive" } }
+  },
+  "env": { "HIVE_PORT": "7480", "HIVE_DB": "C:/Users/you/hive-trial-data/hive.db" }
+}
+```
+- `HIVE_PORT` is a spare port, never 7473, where your live hived listens.
+- `HIVE_DB` is an absolute path outside `~/.hive` and outside the repo: hived writes its `token` next to it.
+
+Commit all of it, `.claude/settings.json` included, on the default branch: child worktrees only get what is committed. Then open the trial's organiser yourself, as a session in that folder (a session can't open one in another project), and accept the trust prompt. Before starting any task, check that `http://127.0.0.1:7480` shows the trial's board. If it doesn't, stop: the session may be writing to your live hive.
+
 ## hived
 hive needs hived: the board lives only in its database, and every skill reads and changes it through the plugin's MCP server ([skills](components/skills.md#hive-needs-hived)). If a skill says `hive needs hived: the hive MCP server isn't connected`, install or rebuild hived as here and start a new session.
 
