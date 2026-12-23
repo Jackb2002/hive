@@ -81,11 +81,11 @@ Also considered: pointing Claude Code straight at a hosted MCP address. It leave
 
 **MCP server.** The plugin still starts `hived --mcp` in the session's folder. It finds the project's name in `hive.toml` as now, then looks in `remotes.toml`. Not there: everything is as today. There: it opens no board. Each tool call becomes one HTTPS request with the machine key, the session, the branch, whether the folder is a linked worktree, and a **request key** (a random id made once per call, so a retry can't count twice). Tools keep their names, inputs and answers, with three additions later: the commit handed in, a question's id when it was asked offline, and a tool to fetch actions.
 
-**Hooks.** They still post to the local hived, which stores the event in an *outbox* in its own database, answers, and forwards it. The 1 s limit then never depends on the network. The event scripts gain two things: an id on each event, made once, and the token header. Test slots stay local. The pause check gains one more file to look for ([below](#pause-and-settings)).
+**Hooks.** They still post to the local hived, which stores the event in an *outbox* in its own database, answers, and forwards it. The 1 s limit then never depends on the network. The event scripts gain two things: an id on each event, made once, and a header with the local secret described below. Test slots stay local. The pause check gains one more file to look for ([below](#pause-and-settings)).
 
 **Panel.** It keeps talking to `127.0.0.1`. The local hived answers for shared projects by passing reads and the live stream through, and replaces `root` with this machine's own folder, which is how the panel finds its project. Taking an action meant for its session still works. Buttons that act as you don't: they open the shared dashboard ([why](#sign-in-and-safety)).
 
-**The local hived's own door.** Today anyone who can reach `127.0.0.1`, another user of the same PC included, can read boards and post events. For a shared project that would open the shared board to them, so there the local hived asks for the token on reads, the stream and events too. Local projects stay as they are.
+**The local hived's own door.** Today anyone who can reach `127.0.0.1`, another user of the same PC included, can read boards and post events. For a shared project that would open the shared board to them, so there the local hived asks for a secret on every request, reads, the stream and events included. It can't be today's token, because `GET /` gives that to anyone in the page. It is a second one, `~/.hive/relay-token`, in a file only that user can read, never put in a page or an answer. The hooks and the panel read the file. Local projects stay as they are.
 
 **Dashboard.** The shared hived serves it at its own address, after sign-in, with a machine shown on each claim. The local dashboard lists a shared project as a link there.
 
@@ -214,7 +214,7 @@ Refusing is on purpose: each of those needs to know what the other machines are 
 - **Nothing is doubled.** Each item has its request key. For an event that is the id the hook gave it, so one that reached the local hived too slowly and also went to the file still counts once. The server stores the key in the same transaction as the change, and answers a repeat with the first answer. This covers the worst case: the change was made but the reply was lost. Keys of events are kept for good, those of board changes for 90 days.
 - **Nothing stale is forced through.** A waiting board change names the claim and the stage it expects. If the task was released or moved meanwhile, the server refuses it, the session is told, and it shows on the dashboard. One that has waited over 7 days isn't sent; it is shown for a person to decide.
 - **Claims don't run out.** A quiet laptop may just be shut. The dashboard shows "not heard from since 14:05" and the organiser or a person decides. If the claim is released, the old session learns it on its next call. Its commits are safe on its machine.
-- **A merge cut off half way.** The organiser told the server the merged commit before pushing. Afterwards `/hive:merge` looks for that commit in `origin/main`. There: it only records `done`. Not there: the merge didn't happen, and starts over. (The commit handed in can't be used for this: the rebase gave the work a new one.)
+- **A merge cut off half way.** The organiser told the server the merged commit before pushing. Afterwards `/hive:merge` looks for that commit. In `origin/main`: it only records `done`. Only in the local `main`: it is merged and not pushed yet, so it is pushed, or goes on waiting for your push. In neither: the merge didn't happen, and starts over from a freshly fetched `origin/main`. (The commit handed in can't be used for this: the rebase gave the work a new one.)
 
 ## Local by default, there and back
 With no `remotes.toml`, hived makes no outside connection, asks for no sign-in and behaves as it does now. The existing tests must pass unchanged. A machine can have shared and local projects side by side.
@@ -324,22 +324,22 @@ Claude Code can run sessions on Anthropic's machines. To hive, one is another ma
 In order. Each leaves local use as it is, and hive usable. New crates mean `hived/Cargo.toml` and `Cargo.lock`, which are serial files.
 
 ### S1. A shared board for two machines (risk: high, sign-in and network)
-The smallest version worth using: one owner, their own machines, **new projects only**. You start sessions by hand. The owner names one machine as the project's **merging machine**, and `/hive:merge` in its main checkout may move any task; S4 replaces that with the organiser role. Hook events of a shared project wait in `.hive/events.jsonl` until S3, and `main` is pushed by you.
+The smallest version worth using: one owner, their own machines, **new projects only**. You start sessions by hand. The owner names one machine as the project's **merging machine**, and `/hive:merge` in its main checkout may move any task; S4 replaces that with the organiser role. Hook events of a shared project wait in `.hive/events.jsonl` until S3, and `main` is pushed by you. So is a task branch built on another machine: you push it there and fetch it as a local branch on the merging machine, both steps in `docs/hosting.md`.
 - **Files:** `hived/Cargo.toml`, `hived/Cargo.lock` (an HTTPS client, a hash), `hived/src/lib.rs`, `hived/src/main.rs`, `hived/src/remote/**` (new: relay, join), `hived/src/access.rs` (new), `hived/src/http.rs`, `hived/src/event.rs`, `hived/src/db.rs`, `hived/src/tools.rs`, `hived/src/settings.rs`, `hived/src/mcp/**`, `hived/src/store/**`, a migration (access, who and which machine, request keys, accepted settings, frozen projects), `hived/assets/**`, `skills/merge/**`, `hived/Dockerfile` (new), `docs/hosting.md` (new), `docs/hived-contract.md`, tests
 - **Done when:**
   - Two machines on one shared project see each other's changes. Of two claims at once, exactly one wins
-  - A task built on either machine goes from `planned` to `done` with today's skills, merged by `/hive:merge` on the merging machine
+  - A task built on either machine goes from `planned` to `done`, merged by `/hive:merge` on the merging machine, after you carry its branch over by hand if it was built on another
   - Every route on the shared hived refuses a key that is missing, wrong, withdrawn or for another project. A test walks the full list of routes
   - A machine key is refused every action under [What stays yours](#what-stays-yours), `decide` always, and `move_task` on a claim from another machine or branch, except from the merging machine
   - Events carry the server's `person` and `machine`, whatever was sent
-  - The local hived gives nothing of a shared project without the token
+  - The local hived gives and takes nothing of a shared project without the local secret, and no page or route gives that secret out
   - hived won't listen beyond `127.0.0.1` without a public `https://` address, and `join` won't use plain HTTP
   - The same request sent twice changes the board once
   - Settings come from the accepted copy, a new copy does nothing until accepted, and files are compared ignoring case
   - `join` stops if the machine has its own board of that name, and an older hived can't start one afterwards, also after every later migration
   - A machine with the wrong relay version gets the message above
   - With no `remotes.toml`, all existing tests pass unchanged and no outside connection is made
-  - Manual check: follow `docs/hosting.md` on a spare machine and claim a task from a second one
+  - Manual check: follow `docs/hosting.md` on a spare machine claim and build a task on a second one, and merge it on the first
 
 ### S2. Backups, and moving a project there and back (risk: high, data loss)
 Needed before a board you care about goes on it.
@@ -368,7 +368,7 @@ Needed before a board you care about goes on it.
 - **Done when:**
   - A start request goes to a starter on one machine only, and neither machine passes its own limit
   - A branch built on one machine is merged on the other at the commit handed in; a changed branch is refused
-  - A task is `done` only once `main` is pushed, and a merge cut off before or after the push ends up right
+  - A task is `done` only once `main` is pushed, and a merge that waits for your push, or is cut off before or after it, is never done twice
   - Only one organiser at a time: an old one is refused after the role moved, and a new session on the same machine can take over from one that ended
   - A project-wide pause reaches the gates of both machines, and `/hive:resume` on one doesn't lift it
   - Local projects still never push task branches
