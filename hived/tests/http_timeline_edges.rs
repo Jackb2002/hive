@@ -835,7 +835,7 @@ fn a_since_date_that_is_not_a_day_is_not_accepted() {
     js(
         None,
         r#"
-assert(Number.isNaN(TL.fromDateValue("2026-02-30")), `became ${new Date(TL.fromDateValue("2026-02-30")).toISOString()}`);
+assert(Number.isNaN(TL.fromDateValue("2026-02-30")), `became ${TL.fromDateValue("2026-02-30")}`);
 assert(Number.isNaN(TL.fromDateValue("")));
 assert(Number.isNaN(TL.fromDateValue("garbage")));
 assert(Number.isNaN(TL.fromDateValue(undefined)));
