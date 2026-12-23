@@ -190,6 +190,8 @@ const context = {
 };
 context.window = context;
 vm.createContext(context);
+// As index.html does: timeline.js first, which dashboard.js uses.
+vm.runInContext(fs.readFileSync(dashboard.replace(/dashboard\.js$/, "timeline.js"), "utf8"), context, { filename: "timeline.js" });
 vm.runInContext(fs.readFileSync(dashboard, "utf8"), context, { filename: "dashboard.js" });
 const run = (code) => vm.runInContext(code, context);
 
