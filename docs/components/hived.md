@@ -24,7 +24,7 @@
 | `agents` | role, [level](agents.md), model |
 | `assignments` | task ↔ agent ↔ session ↔ branch/worktree, start and end times |
 | `events` | every [event](../events.md), append-only |
-| `questions` | open and answered questions |
+| `questions` | open and answered questions; one from `widen_files` also keeps the globs it asked for, why, and whether only the person may grant them |
 | `boards` | each project's rules, intro, and the highest task id given out |
 | `delivery_floor` | Internal. The newest event id when migration `0005` ran; older actions are never pending |
 
@@ -37,7 +37,7 @@
 | `move_task(id, to, reason?)` | Changes stage, checking the move is [allowed](../hived-contract.md#stage-moves) |
 | `release_task(id)` | Gives up a claim; the task goes back to `planned` |
 | `tick(id, item, done?)` | Ticks a done-when item by its 1-based position (`done` defaults to true); sends `task.tick` |
-| `widen_files(id, globs, why)` | Adds `globs` to a claimed task's `files` at once when no other task at work is in the way, sending `task.files`; otherwise refuses and leaves a question for the organiser ([asking for more files](../hived-contract.md#asking-for-more-files)) |
+| `widen_files(id, globs, why)` | Adds `globs` to a claimed task's `files` at once when no other task at work is in the way, sending `task.files`; otherwise refuses and leaves a question for the organiser, whose yes adds them ([asking for more files](../hived-contract.md#asking-for-more-files)) |
 | `ask(question, task?, about?, context?)` / `answer(id, text)` | Questions. `about: "hive"` marks a question about hive itself. An open question puts its task in `needs-you`, unless it is in `spec`, `needs-you` or `done` |
 | `roundup()` | Status counts, ready tasks, open questions, next step ([roundup](roundup.md)) |
 | `add_task(…)` / `edit_task(id, …)` / `remove_task(id)` | Change the board's tasks; hived gives out the ids and never reuses one |
