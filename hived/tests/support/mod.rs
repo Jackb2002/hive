@@ -174,7 +174,7 @@ pub fn spare_port() -> u16 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .subsec_nanos();
-    let start = nanos / 100 + std::process::id();
+    let start = (nanos / 100).wrapping_add(std::process::id());
     for i in 0..PAIRS {
         let port = (FIRST + (start % PAIRS + i) % PAIRS * 2) as u16;
         let Ok(held) = TcpListener::bind(("127.0.0.1", port + 1)) else {

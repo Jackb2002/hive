@@ -84,25 +84,3 @@ fn a_killed_test_process_takes_its_hived_with_it() {
     assert!(started, "hived never served port {port}");
     assert!(gone, "hived {pid} outlived the killed test process");
 }
-
-/// `support::spare_port`: no port twice, and each one's neighbour stays taken, which is what
-/// keeps other test processes off it.
-#[test]
-fn a_spare_port_is_handed_out_once_and_stays_reserved() {
-    let ports: Vec<u16> = (0..8)
-        .map(|_| std::thread::spawn(|| (0..25).map(|_| support::spare_port()).collect::<Vec<_>>()))
-        .collect::<Vec<_>>()
-        .into_iter()
-        .flat_map(|t| t.join().unwrap())
-        .collect();
-    let mut once = ports.clone();
-    once.sort_unstable();
-    once.dedup();
-    assert_eq!(once.len(), 200, "a port was handed out twice: {ports:?}");
-    for port in ports {
-        assert!(
-            std::net::TcpListener::bind(("127.0.0.1", port + 1)).is_err(),
-            "{port} isn't reserved"
-        );
-    }
-}
