@@ -164,6 +164,61 @@ archive_after_merge = "yes"
     verifying: ["building", "review", "needs-you"], review: ["building", "needs-you", "done"], "needs-you": ["building", "review", "done"],
   };
 
+  // ---------- ?demo&events=N: a long generated log for the Timeline ----------
+
+  const MANY = Math.min(Number(new URLSearchParams(location.search).get("events")) || 0, 20000);
+  const many = {}; // project -> {log, sampleEnd}
+
+  /** N events over several days: idle gaps, same-second findings, short stages, gate runs with no
+   *  task and waits on the person. Seeded, so ids and order are the same on every load; ids are
+   *  negative, so they sort before anything the live stream brings. */
+  function generate(p, tasks, n) {
+    let seed = 7;
+    const rnd = (k) => { seed = (seed * 16807) % 2147483647; return seed % k; };
+    const sessions = 22;
+    const each = Math.ceil(n / sessions);
+    const out = [];
+    let t = 0;
+    const add = (kind, task, data, branch) => out.push({ t, project: p, kind, task: task || undefined, agent: "implementer", level: "senior", branch: branch || (task ? `wt/${task.toLowerCase()}` : "main"), data });
+    const stage = tasks.map(() => "planned");
+    const move = (i, to, reason) => { add("task.stage", tasks[i], { from: stage[i], to, reason }); stage[i] = to; };
+    const NEXT = { planned: "building", building: "verifying", verifying: "review", review: "needs-you", "needs-you": "done", done: "planned" };
+    for (let s = 0; s < sessions && out.length < n; s++) {
+      if (s) t += s % 4 === 0 ? 9 * 3600e3 : 3700e3 + rnd(3 * 3600) * 1000;
+      const end = Math.min(n, out.length + each);
+      while (out.length < end) {
+        t += 1000 + rnd(150) * 1000;
+        const i = (s + rnd(3)) % tasks.length;
+        const id = tasks[i];
+        const roll = rnd(100);
+        if (roll < 22) {
+          const to = NEXT[stage[i]];
+          move(i, to, to === "needs-you" ? "merge" : undefined);
+          if (to === "needs-you") add("needs-you", id, { reason: "merge" });
+          if (to === "verifying" && rnd(2)) move(i, "review", "gate passed"); // a stage a second long
+        } else if (roll < 38) {
+          add("gate.run", id, { result: rnd(4) ? "pass" : "fail", attempt: 1 + rnd(3), max: 3, seconds: 20 + rnd(90) });
+        } else if (roll < 46) {
+          add("gate.run", null, { result: rnd(5) ? "pass" : "fail", attempt: 1, max: 3, seconds: 20 + rnd(90) });
+        } else if (roll < 49) {
+          for (let k = 3 + rnd(8); k > 0 && out.length < end; k--) {
+            add("review.finding", rnd(8) ? id : null, { severity: ["low", "low", "medium", "high"][rnd(4)], file: `src/file${rnd(30)}.rs`, summary: "a generated finding <b>shown as text</b>" });
+          }
+        } else add("tool.use", id, { tool: "Bash" });
+      }
+    }
+    out.length = n;
+    const shift = Date.now() - 120e3 - out[n - 1].t;
+    return out.map(({ t: at, ...e }, i) => ({ id: i - n, ts: new Date(at + shift).toISOString().replace(/\.\d+Z$/, "Z"), ...e }));
+  }
+
+  /** The generated log, then whatever the demo server has stored since the page first asked. */
+  function longLog(p, st) {
+    const last = st.events.length ? st.events[st.events.length - 1].id : 0;
+    if (!many[p]) many[p] = { log: generate(p, st.tasks.map((t) => t.id), MANY), sampleEnd: last };
+    return [...many[p].log, ...st.events.filter((e) => e.id > many[p].sampleEnd)];
+  }
+
   // ---------- the fake routes ----------
 
   async function route(method, path, query, body) {
@@ -183,8 +238,8 @@ archive_after_merge = "yes"
       const kind = query.get("kind");
       const after = Number(query.get("after") || -Infinity);
       const limit = Math.min(Number(query.get("limit") || 200), 1000);
-      let evs = st.events;
-      if (task) {
+      let evs = MANY && st.tasks.length ? longLog(p, st) : st.events;
+      if (task && !MANY) {
         const t = st.tasks.find((x) => x.id === task);
         if (!t) return fail(404, `no task ${task}`);
         evs = [...olderEvents(p, t), ...evs];

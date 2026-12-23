@@ -29,6 +29,20 @@ A live control room for each project, served by [hived](hived.md). Open it in th
 
 A **Pause** button turns the project's checks off or on. The footer shows the build of the hived that serves the page.
 
+## Timeline (T23)
+`#/p/<project>/timeline` (the **Timeline** tab): one lane per task over time, built in the page from the event log (`GET /api/projects/{p}/events`, paged 1,000 at a time, then the live stream). The code is `hived/assets/timeline.js`; its range, axis, lane and clustering functions touch no page, and `hived/tests/http_timeline.rs` runs them with node where it's installed. A task's drawer opens over it (`…/timeline/t/<id>`).
+
+| Part | Shows |
+|---|---|
+| **Range** | Last 24 h (default), Last run (everything after the latest hour or more with no events), or Since a date |
+| **Axis** | An hour or more with no events collapses to a dashed break ("9h quiet"); breaks narrow so they never take over a third |
+| **Lanes** | A task with an event in the range, or in a stage other than done or backlog during it, in order of first activity. **No task** is first: gate runs and findings that name no task (hover for the branch); the page never guesses one |
+| **Bars** | The stage, in the board's colours; `done` is a thin line; very short stages in a row become one mark that lists them |
+| **Waiting on you** | The `needs-you` stage, hatched over the whole lane |
+| **Marks** | Gate runs (green dot, red diamond) on top, review findings (triangle, by worst of high, medium, low; critical, and any other word the task drawer shows as bad, counts as high; the rest as low) below; close ones share a mark with a count |
+
+Hover or focus shows the event; a click or Enter pins it and offers **Open T12**; Escape closes it. Each lane is one Tab stop: arrows move along and between lanes. **Play** replays the range in 60, 30 or 10 seconds with a playhead, shading what hasn't happened yet; events arriving meanwhile are counted, and drawn on **Stop** or at the end. `?demo&events=2000` serves a generated log.
+
 ## Needs you
 Everything waiting for a person, oldest first. The reason is one of these:
 | Reason | Example |
