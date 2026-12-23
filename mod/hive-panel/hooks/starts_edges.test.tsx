@@ -64,6 +64,7 @@ function world(on: On, o: Opts = {}) {
     /** Takes hived answered with 200. */
     taken: [] as number[],
     returned: [] as number[],
+    toasts: [] as string[],
     mcp: [] as string[],
     appCalls: 0,
     tasks: o.tasks ?? [task('T3', { start_requested: ASKED }), task('T5')],
@@ -94,7 +95,10 @@ function world(on: On, o: Opts = {}) {
   })
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('ui.status', () => ({ value: undefined }))
-  on('ui.toast', () => ({ value: undefined }))
+  on('ui.toast', (_, e) => {
+    w.toasts.push(e.text)
+    return { value: undefined }
+  })
   on('ui.notify', () => ({ value: { isSent: true } }))
   on('prompt.submit', async (_, e) => {
     w.prompts.push(e.text)
@@ -452,6 +456,37 @@ test('a request another organiser window took: the first press says so, the seco
   await ui.press({ key: 'start:T3' })
   await settle($, w)
   expect(w.prompts).toEqual([PROMPT_T3])
+  await ui.unmount()
+})
+
+test('from the band or Start ready, a request another window took never goes in, however often it is pressed', async ($, on) => {
+  const w = world(on, { deliveries: [] })
+  await start($, w)
+  const band = await $.ui.mount(BAND)
+  for (let i = 0; i < 2; i++) {
+    await band.press({ key: 'band:start' })
+    await settle($, w)
+  }
+  expect(w.prompts).toEqual([])
+  expect(w.toasts.filter(t => t.startsWith('hive · T3: another organiser session')).length).toBe(2)
+  await band.unmount()
+  // Start ready sends the others and leaves it out.
+  const pane = await $.ui.mount(PANE)
+  await pane.press({ key: 'org:start' })
+  await settle($, w)
+  expect(w.prompts).toEqual(['The person pressed Start for T5 in the hive panel: run `/hive:organise start T5` now.'])
+  await pane.unmount()
+})
+
+test("a second press before the snapshot catches up is not blamed on another window", async ($, on) => {
+  const w = world(on)
+  await start($, w)
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'start:T3' })
+  await ui.press({ key: 'start:T3' })
+  await settle($, w)
+  expect(w.attempts.map(a => a.event)).toEqual([10])
+  expect(await ui.find({ type: 'Text', text: /another organiser/ })).toBeUndefined()
   await ui.unmount()
 })
 

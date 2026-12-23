@@ -49,7 +49,7 @@ function handlers($: EngineInterface): Handlers {
     back: () => void back($).catch(() => undefined),
     // The skills run as if the person typed them: the organiser's model does the work.
     mergeNext: id => void runSkill($, 'hive:merge', id ?? '').catch(() => undefined),
-    start: ids => startTasks($, ids).catch(() => undefined),
+    start: (ids, onCard) => startTasks($, ids, onCard).catch(() => undefined),
     dashboard: () => void openDashboard($).catch(() => undefined),
   }
 }

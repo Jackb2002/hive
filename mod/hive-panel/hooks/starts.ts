@@ -25,6 +25,9 @@ export function startKey(t: TaskView): string {
  */
 const sending = new Set<string>()
 
+/** Requests this session took: a snapshot from before the take still lists them. */
+const took = new Set<number>()
+
 /** Sets the start line of each task, by `startKey`; `org` is the line under the organiser buttons. */
 async function say($: EngineInterface, keys: string[], ok: boolean, text: string): Promise<void> {
   await update($, pending, p => ({ ...p, result: { ...p.result, ...Object.fromEntries(keys.map(k => [k, { ok, text }])) } }))
@@ -33,18 +36,20 @@ async function say($: EngineInterface, keys: string[], ok: boolean, text: string
 /**
  * Asks this session's model to start `ids`, in a turn that counts as the person's. Call it from the
  * press and return its promise there: `consent` holds only until the press's handler returns.
+ * `onCard`: pressed on the task's own card, where its start line can be read; elsewhere what went
+ * wrong is a toast too.
  */
-export async function startTasks($: EngineInterface, ids: string[]): Promise<void> {
+export async function startTasks($: EngineInterface, ids: string[], onCard = false): Promise<void> {
   const mine = ids.filter(id => !sending.has(id))
   mine.forEach(id => sending.add(id))
   try {
-    if (mine.length > 0) await sendStart($, mine)
+    if (mine.length > 0) await sendStart($, mine, onCard)
   } finally {
     mine.forEach(id => sending.delete(id))
   }
 }
 
-const ELSEWHERE = 'another organiser session has this start: press again to start it from here'
+const ELSEWHERE = 'another organiser session has this start: press Start again on this card to start it from here'
 
 /** Takes a task's start request: its event, undefined when there is none left to take, or why not. */
 async function take(
@@ -53,36 +58,47 @@ async function take(
   waiting: Delivery[] | undefined,
   t: TaskView,
   me: string,
+  onCard: boolean,
 ): Promise<number | undefined | string> {
   const d = waiting?.find(x => x.kind === 'start.requested' && x.task === t.id)
+  if (d && took.has(d.event)) return undefined
   if (!d) {
-    // Taken already: by this session if the card has a line from it, or the person has now read so.
-    return (await read($, pending)).result[startKey(t)] ? undefined : ELSEWHERE
+    // Taken already: by this session if the card has a line from it, else by another. Only a press on
+    // the card, where the person has read that, starts it here all the same.
+    const line = (await read($, pending)).result[startKey(t)]
+    return line && (onCard || line.text !== ELSEWHERE) ? undefined : ELSEWHERE
   }
   if (!me) return 'Not sent: this session has no id yet, press again'
   const r = await deliver($, project, d.event, me)
-  if (r.ok) return d.event
+  if (r.ok) {
+    took.add(d.event)
+    return d.event
+  }
 
   return r.status === 409 ? ELSEWHERE : `Not sent: ${r.error}`
 }
 
-async function sendStart($: EngineInterface, ids: string[]): Promise<void> {
+async function sendStart($: EngineInterface, ids: string[], onCard: boolean): Promise<void> {
+  const fail = async (keys: string[], text: string, about = '') => {
+    if (!onCard) $.ui.toast(`hive · ${about}${text}`)
+    await say($, keys, false, text)
+  }
   const { state, project } = await read($, live)
   // A pause row at the top of the pane says why nothing starts.
   if (!state || state.paused) return
   // Drawn before the last change (a claim since then), a button may name a task that can't start.
   let tasks = state.tasks.filter(t => ids.includes(t.id) && t.stage === 'planned')
   if (!(await $.command.list()).some(c => c.name === 'hive:organise')) {
-    return say($, ['org', ...tasks.map(startKey)], false, "/hive:organise isn't available in this session: turn on the hive plugin here.")
+    return fail(['org', ...tasks.map(startKey)], "/hive:organise isn't available in this session: turn on the hive plugin here.")
   }
   // Take each request first: hived gives it to one session, so two organiser windows start it once.
   const me = await $.session.id().catch(() => '')
   const taken = new Map<string, number>()
   for (const t of tasks.filter(x => x.start_requested)) {
-    const r = await take($, project, state.deliveries, t, me)
+    const r = await take($, project, state.deliveries, t, me, onCard)
     if (typeof r === 'number') taken.set(t.id, r)
     if (typeof r !== 'string') continue
-    await say($, [startKey(t)], false, r)
+    await fail([startKey(t)], r, `${t.id}: `)
     tasks = tasks.filter(x => x !== t)
   }
   // Claimed while this was asking hived: nothing left to start.
@@ -106,10 +122,12 @@ async function sendStart($: EngineInterface, ids: string[]): Promise<void> {
   } catch (err) {
     why = String(err)
   }
-  await say($, keys, false, `${command} didn't run: ${why.slice(0, 160)}`)
+  await fail(keys, `${command} didn't run: ${why.slice(0, 160)}`)
   for (const t of tasks) {
     const event = taken.get(t.id)
-    if (event !== undefined) await giveBack($, project, event, me)
+    if (event === undefined) continue
+    took.delete(event)
+    await giveBack($, project, event, me)
   }
 }
 

@@ -18,7 +18,7 @@ export type Handlers = {
   back: () => void
   mergeNext: (id?: string) => void
   /** Its promise goes back to the press: the start counts as the person's only until that ends. */
-  start: (ids: string[]) => Promise<void>
+  start: (ids: string[], onCard?: boolean) => Promise<void>
   dashboard: () => void
 }
 
@@ -313,7 +313,7 @@ function startRow(ui: UI, t: TaskView, canStart: boolean, pending: Pending, hs: 
           key={`start:${t.id}`}
           variant={r?.ok ? undefined : 'primary'}
           label={r ? `Start ${t.id} again` : `Start ${t.id}`}
-          onPress={() => hs.start([t.id])}
+          onPress={() => hs.start([t.id], true)}
         />
       )}
       {/* Wrapped: a refusal is the app's own words, worth reading in full. */}
