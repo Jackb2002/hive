@@ -54,7 +54,10 @@ if [ -z "$jobs" ]; then
   cores="$(getconf _NPROCESSORS_ONLN 2> /dev/null || nproc 2> /dev/null || echo 4)"
   jobs=$((cores / 4)); [ "$jobs" -ge 2 ] || jobs=2; [ "$jobs" -le 4 ] || jobs=4
 fi
-mkdir "$out/runs" || exit 1
+mkdir "$out/runs" "$out/tmp" || exit 1
+# The tests' temporary folders go in one of this run's own, removed with it. Many are named after
+# the process id, which systems reuse, so a test could meet what an earlier run left behind.
+export TMPDIR="$out/tmp" TMP="$out/tmp" TEMP="$out/tmp"
 tr '\n' '\0' < "$out/order" | xargs -0 -n 1 -P "$jobs" bash "$self" --one "$out/runs"
 ran_rc=$?
 cat "$out/runs"/*.done > "$out/results" 2> /dev/null

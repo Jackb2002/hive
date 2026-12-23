@@ -46,6 +46,12 @@ bin new-4e5f "echo new >> '$tmp/started'; $ok"
 out="$(cd "$tmp" && PATH="$tmp/path:$PATH" FAKE="$tmp" BINS="$bins" bash "$root/scripts/run-checks.sh" 1 2>&1)"
 check "a file with no time first, then the slowest" '[ "$(tr "\n" " " < "$tmp/started")" = "new beta alpha " ]'
 
+reset; bin alpha-0a1b "echo \"\$TMPDIR|\$TMP|\$TEMP\" > '$tmp/temps'; touch \"\$TMPDIR/left\" && echo made >> '$tmp/temps'; $ok"; run A=1
+own="$(head -n 1 "$tmp/temps" | cut -d'|' -f1)"
+check "the tests get a temporary folder of this run's own" '[ $rc -eq 0 ] && [ -n "$own" ] && [ "$own" != "${TMPDIR:-/tmp}" ] && [ "$(cat "$tmp/temps")" = "$own|$own|$own
+made" ]'
+check "and it is gone afterwards, leftovers included" '[ ! -e "$own" ]'
+
 reset; bin beta-2c3d 'echo "thread panicked: the reason"; echo "test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured"; exit 101'; run A=1
 check "a failing test fails" '[ $rc -ne 0 ]'
 check "and its output is shown" '[[ "$out" == *"beta-2c3d failed"*"the reason"* ]]'
