@@ -10,7 +10,7 @@ use hived::mcp::project::real_path;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 use std::sync::{Arc, Barrier, mpsc};
@@ -133,14 +133,6 @@ impl Mcp {
     }
 }
 
-fn spare_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 /// An HTTP/1.0 GET, so the answer is the plain body up to the close (no chunking).
 fn get(port: u16, path: &str) -> (u16, String) {
     let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -242,7 +234,7 @@ fn parallel_claimers_never_claim_a_task_twice() {
     )
     .unwrap();
     let db = tmp.0.join("hive.db");
-    let port = spare_port();
+    let port = support::spare_port();
 
     // Start the claimers one after another, so the first is the one that gets the port.
     let mut first = Mcp::start(&project, &db, port);
@@ -380,8 +372,9 @@ fn parallel_claimers_never_claim_a_task_twice() {
         "task.claim events from the stream"
     );
 
-    // Exactly one process served the web server.
-    let logs: Vec<String> = claimers.into_iter().map(Mcp::finish).collect();
+    // Exactly one process served the web server. The first, which serves it, hangs up last:
+    // once it's gone, another one still running takes the port, as it should.
+    let logs: Vec<String> = claimers.into_iter().rev().map(Mcp::finish).collect();
     let serving = logs.iter().filter(|l| l.contains("dashboard on")).count();
     assert_eq!(serving, 1, "{logs:#?}");
 }
@@ -397,7 +390,7 @@ fn web_server_moves_to_another_session_when_its_one_ends() {
     )
     .unwrap();
     let db = tmp.0.join("hive.db");
-    let port = spare_port();
+    let port = support::spare_port();
 
     let first = Mcp::start(&project, &db, port);
     wait_for_web(port);

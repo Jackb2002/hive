@@ -393,6 +393,8 @@ mod tests {
     #[test]
     fn copy_check_leaves_the_database_alone() {
         let dir = std::env::temp_dir().join(format!("hived-upgrade-unit-{}", std::process::id()));
+        // An earlier run with the same process id may have left one.
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("hive.db");
         drop(db::open(&path).unwrap());

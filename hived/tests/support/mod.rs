@@ -158,3 +158,32 @@ pub fn symlink_file(target: &Path, link: &Path) -> bool {
         }
     }
 }
+
+/// A port for a hived this test starts, that no other test gets, in this process or any other.
+/// Binding port 0 and letting go isn't enough: with several test files running at once, another
+/// test's hived can take the port before ours does. So each port comes with its neighbour, held
+/// until this process ends: whoever holds `port + 1` has `port`. The range is below the ones
+/// Windows, macOS and Linux hand out by themselves.
+pub fn spare_port() -> u16 {
+    use std::net::TcpListener;
+    use std::sync::Mutex;
+    static HELD: Mutex<Vec<TcpListener>> = Mutex::new(Vec::new());
+    const FIRST: u32 = 20_000;
+    const PAIRS: u32 = 6_000;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .subsec_nanos();
+    let start = (nanos / 100).wrapping_add(std::process::id());
+    for i in 0..PAIRS {
+        let port = (FIRST + (start % PAIRS + i) % PAIRS * 2) as u16;
+        let Ok(held) = TcpListener::bind(("127.0.0.1", port + 1)) else {
+            continue; // another test's, or the system's
+        };
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            HELD.lock().unwrap_or_else(|e| e.into_inner()).push(held);
+            return port;
+        }
+    }
+    panic!("no spare port between {FIRST} and {}", FIRST + PAIRS * 2);
+}

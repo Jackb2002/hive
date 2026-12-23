@@ -1781,14 +1781,6 @@ fn the_check_list_in_the_schema_matches_every_event_kind() {
 
 // --- the MCP process and a bad file ---------------------------------------------------------
 
-fn spare_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 #[test]
 fn a_bad_board_file_does_not_stop_mcp_and_is_reported_and_kept() {
     let project = TempDir::new("mcp-bad");
@@ -1804,7 +1796,7 @@ fn a_bad_board_file_does_not_stop_mcp_and_is_reported_and_kept() {
         .arg("--mcp")
         .current_dir(&project.0)
         .env("HIVE_DB", &db)
-        .env("HIVE_PORT", spare_port().to_string())
+        .env("HIVE_PORT", support::spare_port().to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1864,7 +1856,7 @@ fn the_export_command_prints_the_board_and_fails_for_an_unknown_project() {
             .args(args)
             .current_dir(&project.0)
             .env("HIVE_DB", &db)
-            .env("HIVE_PORT", spare_port().to_string())
+            .env("HIVE_PORT", support::spare_port().to_string())
             .output()
             .unwrap()
     };

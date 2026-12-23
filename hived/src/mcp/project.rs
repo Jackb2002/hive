@@ -210,6 +210,11 @@ fn resolve_hops(path: &Path, hops: u32) -> PathBuf {
 pub fn main_checkout(dir: &Path) -> PathBuf {
     let resolve = || -> Option<PathBuf> {
         let here = real_path(dir).ok()?;
+        match look_for_repo(&here) {
+            Repo::Main(_) => return Some(here),
+            Repo::Outside => return None,
+            Repo::AskGit => {}
+        }
         let common = real_path(&here.join(git(&here, "--git-common-dir")?)).ok()?;
         if common.file_name()? != ".git" {
             return None;
@@ -219,6 +224,77 @@ pub fn main_checkout(dir: &Path) -> PathBuf {
         Some(common.parent()?.join(inside))
     };
     resolve().unwrap_or_else(|| dir.to_path_buf())
+}
+
+/// What the files alone say about the repository a folder is in.
+pub(crate) enum Repo {
+    /// In a repository's main checkout, whose `.git` folder this is.
+    Main(PathBuf),
+    /// In no repository.
+    Outside,
+    /// Anything less ordinary (a linked worktree, a submodule, a bare repository): ask git.
+    AskGit,
+}
+
+/// Looks for `here`'s repository (`here` is a real path) without running git. hived asks on
+/// nearly every request, and starting a program takes tens of milliseconds on Windows, so only
+/// what isn't plain from the files is left to git. Nothing is remembered between calls: a
+/// repository made, moved or removed meanwhile is seen by the next one.
+pub(crate) fn look_for_repo(here: &Path) -> Repo {
+    let moved_by_env = std::env::vars_os().any(|(k, v)| {
+        let k = k.to_string_lossy().to_ascii_uppercase();
+        match k.as_str() {
+            "GIT_DIR"
+            | "GIT_WORK_TREE"
+            | "GIT_COMMON_DIR"
+            | "GIT_CEILING_DIRECTORIES"
+            | "GIT_CONFIG_PARAMETERS" => true,
+            k if k.starts_with("GIT_CONFIG_KEY_") => moves_work_tree(&v.to_string_lossy()),
+            _ => false,
+        }
+    });
+    let in_git_dir = here
+        .components()
+        .any(|c| c.as_os_str().eq_ignore_ascii_case(".git"));
+    if moved_by_env || in_git_dir {
+        return Repo::AskGit;
+    }
+    for top in here.ancestors() {
+        // Could itself be a bare repository.
+        if top.join("HEAD").exists() && top.join("objects").exists() {
+            return Repo::AskGit;
+        }
+        let git = top.join(".git");
+        match std::fs::symlink_metadata(&git) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Ok(meta) if meta.is_dir() => {}
+            _ => return Repo::AskGit,
+        }
+        let ordinary = git.join("HEAD").is_file()
+            && git.join("objects").is_dir()
+            && git.join("refs").is_dir()
+            && !git.join("commondir").exists()
+            && std::fs::read_to_string(git.join("config")).is_ok_and(|c| {
+                !c.lines().any(|l| {
+                    let l = l.to_ascii_lowercase().replace([' ', '\t'], "");
+                    l != "bare=false" && moves_work_tree(&l)
+                })
+            });
+        return if ordinary {
+            Repo::Main(git)
+        } else {
+            Repo::AskGit
+        };
+    }
+    Repo::Outside
+}
+
+/// Whether a line or key of git's config could put the work tree somewhere else.
+fn moves_work_tree(config: &str) -> bool {
+    let c = config.to_ascii_lowercase();
+    ["worktree", "bare", "include"]
+        .iter()
+        .any(|w| c.contains(w))
 }
 
 /// Whether `dir` is in a linked worktree: its main checkout's same folder is somewhere else.
@@ -416,5 +492,102 @@ mod tests {
         let home = std::env::temp_dir().join(format!("hived-livedb-dotdot-{}", std::process::id()));
         let via = home.join(".hive/nope/../hive.db");
         assert!(uses_live_db_with(Some(via.into()), Some(home.into())));
+    }
+
+    /// What git itself says, as `main_checkout` works it out when the files don't settle it.
+    fn git_says(dir: &Path) -> PathBuf {
+        let resolve = || -> Option<PathBuf> {
+            let here = real_path(dir).ok()?;
+            let common = real_path(&here.join(git(&here, "--git-common-dir")?)).ok()?;
+            if common.file_name()? != ".git" {
+                return None;
+            }
+            let top = real_path(Path::new(&git(&here, "--show-toplevel")?)).ok()?;
+            Some(common.parent()?.join(here.strip_prefix(&top).ok()?))
+        };
+        resolve().unwrap_or_else(|| dir.to_path_buf())
+    }
+
+    #[test]
+    fn reading_the_files_gives_gits_own_answer_for_every_kind_of_folder() {
+        let base = real_path(&std::env::temp_dir())
+            .unwrap()
+            .join(format!("hived-look-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("none/deep")).unwrap();
+        let run = |dir: &Path, args: &[&str]| {
+            let out = Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        let repo = |name: &str| {
+            let d = base.join(name);
+            std::fs::create_dir_all(d.join("sub/deep")).unwrap();
+            run(&d, &["init", "-q", "-b", "main"]);
+            run(&d, &["commit", "-q", "--allow-empty", "-m", "one"]);
+            d
+        };
+        let plain = repo("plain");
+        run(&plain, &["worktree", "add", "-q", "../linked", "-b", "t1"]);
+        run(&plain, &["worktree", "add", "-q", "inside", "-b", "t2"]);
+        std::fs::create_dir_all(base.join("linked/sub")).unwrap();
+        // A repository in another one's folder, a broken `.git`, and one that says nothing true.
+        run(&plain.join("sub"), &["init", "-q", "nested"]);
+        std::fs::create_dir_all(plain.join("sub/empty/.git")).unwrap();
+        std::fs::create_dir_all(plain.join("sub/file")).unwrap();
+        std::fs::write(plain.join("sub/file/.git"), "gitdir: nowhere").unwrap();
+        run(&base, &["init", "-q", "--bare", "bare.git"]);
+        run(
+            &base,
+            &["init", "-q", "--separate-git-dir", "kept", "apart"],
+        );
+        let moved = repo("moved");
+        let to = base.join("none").to_string_lossy().replace('\\', "/");
+        run(&moved, &["config", "core.worktree", &to]);
+        let was_bare = repo("was-bare");
+        run(&was_bare, &["config", "core.bare", "true"]);
+        let includes = repo("includes");
+        run(&includes, &["config", "include.path", "more"]);
+        std::fs::write(
+            includes.join(".git/more"),
+            format!("[core]\n\tworktree = {to}\n"),
+        )
+        .unwrap();
+
+        let settled = |d: &Path| !matches!(look_for_repo(d), Repo::AskGit);
+        for (dir, by_files) in [
+            ("none", true),
+            ("none/deep", true),
+            ("plain", true),
+            ("plain/sub/deep", true),
+            ("plain/sub/nested", true),
+            ("linked", false),
+            ("linked/sub", false),
+            ("plain/inside", false),
+            ("plain/.git", false),
+            ("plain/sub/empty", false),
+            ("plain/sub/file", false),
+            ("bare.git", false),
+            ("bare.git/refs", false),
+            ("apart", false),
+            ("moved", false),
+            ("moved/sub", false),
+            ("was-bare", false),
+            ("includes", false),
+            ("missing", true),
+        ] {
+            let d = base.join(dir);
+            assert_eq!(main_checkout(&d), git_says(&d), "{dir}");
+            assert_eq!(settled(&d), by_files, "{dir}");
+        }
+        // Nothing is remembered: a folder that becomes a repository is one at the next look.
+        let later = base.join("none/deep");
+        run(&later, &["init", "-q"]);
+        assert!(matches!(look_for_repo(&later), Repo::Main(g) if g == later.join(".git")));
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

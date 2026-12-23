@@ -122,9 +122,25 @@ New sessions now start the new build. Files in `~/.hive/builds` and `hived.old-*
 ## hive's own checks
 From the clone, in Git Bash on Windows:
 ```bash
-for f in scripts/*.sh; do bash -n $f || exit 1; done
-(cd hived && cargo clippy --all-targets -- -D warnings && cargo test)
+bash scripts/run-checks.sh      # the gate's own checks: script syntax, clippy, every hived test
 for f in scripts/test-*.sh; do bash $f || echo "FAILED $f"; done
 claude plugin test mod/hive-panel
 ```
+`scripts/run-checks.sh` needs `jq`, as the hooks do. It runs the same tests as `cargo test`, several test files at once instead of one after another (a quarter of the cores, 2 to 4; a number after it sets another), and passes only if every file cargo built ran and passed.
+
+How long it takes, on Windows with 16 cores (T50, 2026-12-23):
+
+| | Before | After |
+|---|---|---|
+| The gate's checks, already compiled, nothing else running (three runs) | over 5 min | 42 to 52 s |
+| Two gates at once (ten runs, all passing) | not measured | about 80 s |
+| After a change to `hived/src`, with another project's checks running (17 s of it compiling and clippy) | over 5 min | 72 s |
+
+With nothing to compile, the syntax check, clippy and the build take about 1 s together. The slowest test files, run side by side: `upgrade_handover` 31 s, `upgrade_edges` 16 s, `overlap_edges_renumber` 12 s, `http_stream_ping_edges` 10 s.
+
+Each run gives its tests a temporary folder of its own and removes it afterwards. Before, a test could find what an earlier run with the same process id had left behind, and fail.
+
+- **What was slow:** hived started `git` two or three times for nearly every request, at 27 ms each on Windows; one test did it 744 times. Ordinary folders are now read directly (`look_for_repo` in `hived/src/mcp/project.rs`), which makes hived's own answers faster too. The rest was test files waiting for their turn.
+- **The floor is about 31 s, plus compiling.** `upgrade_handover` checks that an older hived leaves the port alone for longer than its three real 5 s tries (16 s), then takes it back once it's free (15 s). `upgrade_edges` (15 s) and `http_stream_ping*` (10 s) also wait for hived's real timeouts, and the `*renumber*` tests start hundreds of `git` and `bash` processes. Going lower means shortening those waits in test builds, which would stop testing the times hived really uses.
+
 The script tests print `SKIP:` and the reason for what a system can't do (on Windows: read-only folders, symlinks, a full disk). The panel tests need a Claude Code that can stream (see [Panel](#panel)). `.github/workflows/checks.yml` runs all of this on the three systems, only when started by hand.

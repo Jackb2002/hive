@@ -30,14 +30,6 @@ fn nanos() -> u128 {
         .as_nanos()
 }
 
-fn spare_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 struct Scratch {
     dir: PathBuf,
     port: u16,
@@ -59,7 +51,7 @@ impl Scratch {
         .unwrap();
         Scratch {
             dir,
-            port: spare_port(),
+            port: support::spare_port(),
         }
     }
 
@@ -1137,4 +1129,26 @@ fn the_check_does_not_delete_a_file_it_did_not_make() {
         foreign.exists(),
         "the check deleted a file it did not make (cleanup on the error path)"
     );
+}
+
+/// `support::spare_port`: no port twice, and each one's neighbour stays taken, which is what
+/// keeps other test processes off it.
+#[test]
+fn a_spare_port_is_handed_out_once_and_stays_reserved() {
+    let ports: Vec<u16> = (0..8)
+        .map(|_| std::thread::spawn(|| (0..25).map(|_| support::spare_port()).collect::<Vec<_>>()))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .flat_map(|t| t.join().unwrap())
+        .collect();
+    let mut once = ports.clone();
+    once.sort_unstable();
+    once.dedup();
+    assert_eq!(once.len(), 200, "a port was handed out twice: {ports:?}");
+    for port in ports {
+        assert!(
+            TcpListener::bind(("127.0.0.1", port + 1)).is_err(),
+            "{port} isn't reserved"
+        );
+    }
 }

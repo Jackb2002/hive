@@ -16,7 +16,6 @@ use hived::tools::{
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -80,14 +79,6 @@ fn restore_tree(dir: &Path) {
     }
 }
 
-fn spare_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 /// A scratch project (under the temp folder, as every TempDir is) with a hive.toml named `name`.
 fn scratch_project(root: &Path, name: &str) -> PathBuf {
     let project = root.join("project");
@@ -133,7 +124,7 @@ impl Session {
         cmd.arg("--mcp")
             .current_dir(dir)
             .env("HOME", home)
-            .env("HIVE_PORT", spare_port().to_string())
+            .env("HIVE_PORT", support::spare_port().to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::from(err));

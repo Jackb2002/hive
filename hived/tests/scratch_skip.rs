@@ -7,7 +7,6 @@ mod support;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 
@@ -33,14 +32,6 @@ impl Drop for TempDir {
 
 const EVENT: &str = r#"{"ts":"2026-12-20T15:37:58Z","project":"scratchtest","kind":"session.start","session":"s1","data":{"source":"startup","model":"m"}}"#;
 
-fn spare_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 fn make_project(root: &Path) -> PathBuf {
     let project = root.join("project");
     std::fs::create_dir_all(project.join(".hive")).unwrap();
@@ -61,7 +52,7 @@ fn run(project: &Path, home: &Path, db: &Path) -> (String, String) {
         .current_dir(project)
         .env("HOME", home)
         .env("HIVE_DB", db)
-        .env("HIVE_PORT", spare_port().to_string())
+        .env("HIVE_PORT", support::spare_port().to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

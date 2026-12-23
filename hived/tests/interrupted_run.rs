@@ -7,7 +7,7 @@
 mod support;
 
 use std::io::{BufRead, BufReader};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -54,11 +54,7 @@ fn child_that_gets_killed() {
 fn a_killed_test_process_takes_its_hived_with_it() {
     let dir = std::env::temp_dir().join(format!("hived-interrupted-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = support::spare_port();
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
