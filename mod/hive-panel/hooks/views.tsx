@@ -6,6 +6,7 @@ import type { Delivery, HiveEvent, HiveQuestion, Live, NeedsYouItem, Pending, Pr
 import type { Action } from './actions'
 import { actionKey } from './actions'
 import { waitingLine } from './deliver'
+import { startKey } from './starts'
 import { itemKey, itemLine, liveStatusLine, splitNeeds } from './live'
 
 export type UI = Elements['desktop']
@@ -16,7 +17,8 @@ export type Handlers = {
   open: (id: string) => void
   back: () => void
   mergeNext: (id?: string) => void
-  startReady: (ids: string[]) => void
+  /** Its promise goes back to the press: the start counts as the person's only until that ends. */
+  start: (ids: string[], onCard?: boolean) => Promise<void>
   dashboard: () => void
 }
 
@@ -296,8 +298,32 @@ function gateLine(ui: UI, s: ProjectState, id: string) {
   )
 }
 
+/** A requested start (T26): its Start button in the organiser session, and how the last try went. */
+function startRow(ui: UI, t: TaskView, canStart: boolean, pending: Pending, hs: Handlers) {
+  const { Box, Text, Button } = ui
+  if (t.stage !== 'planned') return null
+  const r = pending.result[startKey(t)]
+  // With no request, only a refusal is worth a line.
+  if (!t.start_requested && (!r || r.ok)) return null
+
+  return (
+    <Box flexDirection="column">
+      {canStart && t.start_requested && (
+        <Button
+          key={`start:${t.id}`}
+          variant={r?.ok ? undefined : 'primary'}
+          label={r ? `Start ${t.id} again` : `Start ${t.id}`}
+          onPress={() => hs.start([t.id], true)}
+        />
+      )}
+      {/* Wrapped: a refusal is the app's own words, worth reading in full. */}
+      {r && <Text color={r.ok ? 'success' : 'error'} wrap="wrap">{r.text}</Text>}
+    </Box>
+  )
+}
+
 /** The board from hived: one column per stage in route order, empty stages left out. */
-function columns(ui: UI, s: ProjectState, wide: boolean, now: number, hs: Handlers) {
+function columns(ui: UI, s: ProjectState, wide: boolean, now: number, organiser: boolean, pending: Pending, hs: Handlers) {
   const { Box, Text, Button } = ui
   const order = (st: string) => {
     const i = (STAGES as readonly string[]).indexOf(st)
@@ -325,11 +351,12 @@ function columns(ui: UI, s: ProjectState, wide: boolean, now: number, hs: Handle
                     {roleLevel(t)}
                   </Text>
                   {gateLine(ui, s, t.id)}
-                  {waitingFor(s, t.id).map(d => (
+                  {waitingFor(s, t.id).filter(d => !organiser || d.kind !== 'start.requested').map(d => (
                     <Text color="warning" wrap="wrap">
                       {waitingLine(d)}
                     </Text>
                   ))}
+                  {startRow(ui, t, organiser && !s.paused, pending, hs)}
                   <Text dimColor wrap="truncate-end">
                     {[
                       t.ready ? 'ready' : '',
@@ -390,7 +417,7 @@ function organiserRow(ui: UI, s: ProjectState, pending: Pending, hs: Handlers) {
   const merges = s.needs_you.filter(n => n.reason === 'merge' && n.task)
   const firstMerge =
     merges.find(n => s.tasks.find(t => t.id === n.task)?.approved)?.task ?? merges[0]?.task ?? undefined
-  const ready = s.tasks.filter(t => t.ready).map(t => t.id)
+  const ready = s.paused ? [] : s.tasks.filter(t => t.ready).map(t => t.id)
 
   return (
     <Box flexDirection="column">
@@ -403,9 +430,9 @@ function organiserRow(ui: UI, s: ProjectState, pending: Pending, hs: Handlers) {
         />
         <Button
           key="org:start"
-          label={ready.length ? `Start ready (${ready.length})` : 'Nothing ready'}
+          label={ready.length ? `Start ready (${ready.length})` : s.paused ? 'Paused' : 'Nothing ready'}
           dimColor={ready.length === 0}
-          onPress={() => (ready.length ? hs.startReady(ready) : undefined)}
+          onPress={() => (ready.length ? hs.start(ready) : undefined)}
         />
         <Button key="org:dash" plain label="Dashboard ↗" onPress={() => hs.dashboard()} />
       </Box>
@@ -435,7 +462,7 @@ export function boardView(
       </Box>
       {pauseRow(ui, s, pending, hs)}
       {needsBox(ui, s, pending, drafts, hs)}
-      {columns(ui, s, wide, now, hs)}
+      {columns(ui, s, wide, now, lv.organiser, pending, hs)}
       {lv.organiser && organiserRow(ui, s, pending, hs)}
     </Box>
   )

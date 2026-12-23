@@ -20,6 +20,37 @@ Proven: fetch to hived, live SSE streaming, local file read (token-like file), s
 ## What is not proven yet
 The probe loaded in this app session and proved the reads above. Not yet seen: the pane actually drawn on the desktop surface with working buttons and inputs. At `session.start`, `$.session.surfaces()` was empty and no render was recorded in the first 10 s, so the probe now logs surfaces and renders over time. W3's first step (10 minutes): load a tiny pane with a `Button` and an `Input` (`onSubmit` is required) in an app session, press and type, and confirm both reach the mod before building the band and actions on them.
 
+## Can a mod open a new session? (T26)
+Checked 2026-12-22 on Claude Code 2.1.354, from the mod API types (`claude-code.d.ts`), the `plugin-authoring` skill's `reference.md` and the description of the app's `start_session` tool. Nothing was opened to find out.
+
+**Answer: the call exists and takes everything a child needs, but the docs don't say whether the app accepts it when the person pressed nothing in the app. That needs one live try.**
+
+| Question | Answer | Where it comes from |
+|---|---|---|
+| Is there a mod method that opens a session? | No. `$.session` has none, and `$.agent.spawn` starts subagents. The Agent tool's `isolation: "remote"` opens "a separate session of the app", but "availability is gated", and it takes no branch to start from | API types |
+| Can a mod call the app's `start_session`? | Documented as possible: `$.mcp.call("ccd_session", "start_session", {…})`. "No permission prompt: the plugin's call, seen by the hooks above it, is the grant." But "a host may withhold" a tool from the session. Seen listed as reachable in R0, never called | `mcp.call` in the API types; [mod capabilities](mod-capabilities.md#3-sessions) |
+| Folder | `cwd`, but the app refuses it when it names the folder the organiser already runs in (seen in T34). Leave it out there: the session opens in this project | tool description; [lessons](../lessons.md) |
+| Worktree | `use_worktree: true`, `source_branch`, `branch_name` | tool description |
+| Title and prompt | `title` ("under 60 chars", so `{Project} : T<n> <Title>` may need cutting) and `prompt`; `background` of at least 80 characters is required too | tool description |
+| Under the organiser, and its report back? | Yes for a session the organiser's model starts: it's linked and a note arrives when it ends a turn. Not known for one a mod starts | tool description |
+| Does a dashboard start count as the person asking? | **Not to the app.** A turn a mod begins counts as the person's only with `consent`, "in answer to the person's press, typed command or `$.ui.ask` answer" on the mod's own elements in the app. A request that arrives over hived's stream is none of these, and "any other call runs as without `consent`" | `PromptSubmitArgs.consent` in the API types; `reference.md` |
+
+**What is open:** the app refuses `start_session` on a turn an event began ([organiser](../components/organiser.md#when-it-stops)). Whether it holds a mod's own call to that rule isn't written anywhere. If it does, the panel can't open the session from a dashboard request, and the fallback is a session card to click (`initiation: "own_initiative"`). If the app refuses, that is the answer: the panel mustn't look for another way in.
+
+**Decided (Q8, 2026-12-22):** a dashboard start waits for one press on `Start` in the panel. Claude Code counts the turn that press submits with `consent` as the person's, and the organiser's model opens the session in it as it always has ([panel](../components/panel-mod.md)). `$.command.run`, which `Start ready` used before, takes no `consent`. The live try wasn't needed; it stays here for anyone who wants starts with no press.
+
+**Not proven yet:** that the app itself goes by the same rule. T26's manual check is the first real press. How the app has answered this project's organiser so far:
+
+| Answer | Words |
+|---|---|
+| Opened | `Started session "…" (session_id: local_…, name: …). It runs on its own; you get a note here when its turn ends.` |
+| Refused, a turn an event or another session began | "Start sessions only on the user's own words to you here; this turn runs an automated event, another session's message, or the task another session gave you." |
+| Refused, over Remote Control | "The user is working over Remote Control, and this turn didn't begin with a message from them" |
+
+Refusals come marked as errors. `consent` counts only "at the person's own machine", so expect a press from a phone to be refused.
+
+**The live try:** in a scratch project, a mod submits a prompt nobody asked for, waits for that turn to end, then makes the call once with `initiation: "user_asked"` and no `cwd`. That is the order a dashboard start would follow. It settles whether the session opens, whether it is linked to its starter, and the refusal's words if not.
+
 ## Recommended design
 Everything you **act on** moves into the app; the browser dashboard keeps what you **study or configure**.
 
