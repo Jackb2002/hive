@@ -845,6 +845,12 @@ fn hives_own_rules_and_gate_scripts_are_never_granted() {
         "scripts/gate.sh",
         "scripts/pause.sh",
         "scripts/lib.sh",
+        "scripts/run-checks.sh",
+        "scripts/event.sh",
+        "scripts/events.sh",
+        "scripts/lifecycle.sh",
+        "scripts/post-edit.sh",
+        "scripts/run-*",
         "scripts/**",
         "**",
         "*.toml",
@@ -860,7 +866,11 @@ fn hives_own_rules_and_gate_scripts_are_never_granted() {
         assert!(w.question.is_some(), "{glob}");
     }
     assert_eq!(p.files("T1"), strings(&["core/**"]));
-    for glob in ["scripts/event.sh", "docs/hooks/a.md", "hived/src/gate.rs"] {
+    for glob in [
+        "scripts/test-pause.sh",
+        "docs/hooks/a.md",
+        "hived/src/gate.rs",
+    ] {
         assert!(widen(&t1, "T1", &[glob]).granted, "{glob} was refused");
     }
 }

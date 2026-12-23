@@ -53,13 +53,17 @@ pub(super) fn own_rules(files: &[String]) -> bool {
     files.iter().any(up) || super::overlap::lists_overlap(files, &own)
 }
 
-/// What else hive's gates and hooks live in, which `widen_files` never grants either. Kept out
+/// What else hive's gates, checks and hooks live in, which `widen_files` never grants either. Kept out
 /// of [`OWN_RULES`], so tasks that already name these don't start to ask.
-const OWN_SCRIPTS: [&str; 4] = [
+const OWN_SCRIPTS: [&str; 8] = [
     "hooks/**",
     "scripts/gate*",
     "scripts/pause*",
     "scripts/lib*",
+    "scripts/run-checks*",
+    "scripts/event*",
+    "scripts/lifecycle*",
+    "scripts/post-edit*",
 ];
 
 /// Whether `widen_files` must refuse `globs`: they could change [`OWN_RULES`] or
