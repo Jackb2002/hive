@@ -6,6 +6,8 @@
 
 **What:** one small Rust program per machine, serving every hive project. It holds the board (tasks and the project's rules) and the events. Since T24 it is the only place the board lives: sessions read and change it through the MCP tools, the dashboard through HTTP, and `hived export <project>` prints it as [Markdown](../board-format.md) for reading. Nothing writes a board file into the repo ([contract](../hived-contract.md#the-board-lives-in-hived-t24)).
 
+**One machine today.** Each session's `hived --mcp` opens the database file itself, the web server listens on `127.0.0.1` only, and one token file serves everything on the PC. Letting several machines and accounts use one board is designed, not built: [shared hived](../shared-hived.md).
+
 ```
  sessions / agents ──MCP (stdio)──┐
                                   ├──► hived ──► SQLite (~/.hive/hive.db)
