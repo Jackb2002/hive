@@ -15,9 +15,10 @@ archive_after_merge = "yes"
 conveyor = "on"
 push_after_merge = "yes"
 overlap = "rebase"
+autonomy = "hands-off"
 
 [workflow]
-needs_you = "manual-checks"
+needs_you = "failures"
 approve_plans = "no"
 
 [roles]
