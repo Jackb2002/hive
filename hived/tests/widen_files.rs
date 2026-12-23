@@ -6,11 +6,11 @@
 use hived::board;
 use hived::event::{Event, EventKind};
 use hived::http::{self, Store};
-use hived::model::{Level, QuestionStatus, Stage};
+use hived::model::{Level, QuestionStatus, Risk, Stage};
 use hived::store::SqliteStore;
 use hived::tools::{
-    ClaimTaskInput, EditTaskInput, HiveTools, ListTasksInput, MoveTaskInput, Overlap, ToolError,
-    WidenInput, Widened,
+    AnswerInput, ClaimTaskInput, DecideAction, DecideInput, Decision, EditTaskInput, HiveTools,
+    ListTasksInput, MoveTaskInput, Overlap, ToolError, WidenInput, Widened,
 };
 use serde_json::{Value, json};
 use std::net::SocketAddr;
@@ -208,8 +208,17 @@ fn globs_already_covered_are_granted_with_nothing_added() {
 fn a_dependency_does_not_stop_a_grant() {
     let p = project("depends", REFUSE);
     let t1 = p.claim("T1");
-    // T3 depends on T1 and can't be claimed, so it holds nothing against it.
-    assert!(widen(&t1, "T1", &["after/x.rs"]).granted);
+    // T2 is claimed, so it holds its files: refused until it is made to wait for T1.
+    p.claim("T2");
+    assert!(!widen(&t1, "T1", &["ui/a.ts"]).granted);
+    p.org
+        .edit_task(EditTaskInput {
+            id: "T2".into(),
+            depends: Some(strings(&["T1"])),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(widen(&t1, "T1", &["ui/a.ts"]).granted);
 }
 
 #[test]
@@ -292,6 +301,304 @@ fn once_the_other_task_is_out_of_the_way_the_same_request_is_granted() {
     to(Stage::Review);
     to(Stage::Done);
     assert!(widen(&t1, "T1", &["ui/a.ts"]).granted);
+    // The grant settles the question the first refusal left.
+    let answered = p.events(EventKind::QuestionAnswered);
+    assert_eq!(answered.len(), 1);
+    assert_eq!(answered[0].task.as_deref(), Some("T1"));
+    assert!(open(&p).is_empty());
+}
+
+/// The ids of the questions still open.
+fn open(p: &Project) -> Vec<String> {
+    let answered: Vec<Value> = p
+        .events(EventKind::QuestionAnswered)
+        .iter()
+        .map(|e| e.data["id"].clone())
+        .collect();
+    p.events(EventKind::QuestionOpen)
+        .iter()
+        .filter(|e| !answered.contains(&e.data["id"]))
+        .map(|e| e.data["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn answered(p: &Project) -> String {
+    let events = p.events(EventKind::QuestionAnswered);
+    events.last().unwrap().data["text"].as_str().unwrap().into()
+}
+
+const CONVEYOR: &str = "[project]\nname = \"kiln\"\n\n[organiser]\nconveyor = \"on\"\n\
+    autonomy = \"all\"\n";
+
+fn decide_yes(p: &Project, q: &str) -> Result<Decision, ToolError> {
+    // The organiser decides nothing on a task with no level.
+    let t1 = EditTaskInput {
+        id: "T1".into(),
+        ..Default::default()
+    };
+    p.org
+        .act_edit_task_risk("kiln", t1, Some(Some(Risk::Low)), None)
+        .unwrap();
+    p.org.decide(DecideInput {
+        action: DecideAction::Answer,
+        reason: "it needs them".into(),
+        task: None,
+        question: Some(q.into()),
+        item: None,
+        text: Some("yes".into()),
+        risk: None,
+        asks: None,
+    })
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Who {
+    Person,
+    Organiser,
+    Session,
+}
+
+/// T1's session asks for `glob` while T2 runs, then `who` answers `text`.
+fn asked_and_answered(glob: &str, who: Who, text: &str) -> (Project, SqliteStore, String) {
+    let p = project("yes", CONVEYOR);
+    let t1 = p.claim("T1");
+    let w = widen(&t1, "T1", &[glob]);
+    assert!(!w.granted, "{glob}");
+    let q = w.question.unwrap().id;
+    match who {
+        Who::Person => {
+            p.org.act_answer("kiln", &q, text.into()).unwrap();
+        }
+        Who::Organiser => {
+            decide_yes(&p, &q).unwrap();
+        }
+        Who::Session => {
+            t1.answer(AnswerInput {
+                id: q.clone(),
+                text: text.into(),
+            })
+            .unwrap();
+        }
+    }
+    (p, t1, q)
+}
+
+#[test]
+fn a_yes_from_the_person_or_the_organiser_adds_the_globs() {
+    for (who, text) in [
+        (Who::Person, "yes"),
+        (Who::Person, "Yes: add to T1's files"),
+        (Who::Organiser, "yes"),
+    ] {
+        // `..` is refused as hive's own rules; `serial.lock` here is simply free.
+        let p = project("yes-serial", CONVEYOR);
+        let t1 = p.claim("T1");
+        let t2 = p.claim("T2");
+        widen(&t2, "T2", &["Cargo.lock"]);
+        let q = widen(&t1, "T1", &["Cargo.lock"]).question.unwrap().id;
+        // While T2 still has the file, a yes adds nothing and says so.
+        let say = |q: &str| match who {
+            Who::Organiser => {
+                decide_yes(&p, q).unwrap();
+            }
+            _ => {
+                p.org.act_answer("kiln", q, text.into()).unwrap();
+            }
+        };
+        say(&q);
+        assert_eq!(p.files("T1"), strings(&["core/**"]), "{who:?}");
+        let said = answered(&p);
+        assert!(said.contains("nothing was added"), "{said}");
+        assert!(said.contains("T2"), "{said}");
+        // Once T2 is out of the way, asking again is granted.
+        p.org
+            .release_task(hived::tools::TaskIdInput { id: "T2".into() })
+            .unwrap();
+        assert!(widen(&t1, "T1", &["Cargo.lock"]).granted);
+        assert_eq!(p.files("T1"), strings(&["core/**", "Cargo.lock"]));
+    }
+}
+
+#[test]
+fn a_yes_to_hives_own_rules_is_the_persons_alone() {
+    let (p, ..) = asked_and_answered("hooks/x.json", Who::Person, "Yes: add to T1's files");
+    assert_eq!(p.files("T1"), strings(&["core/**", "hooks/x.json"]));
+    let events = p.events(EventKind::TaskFiles);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].data["added"], json!(["hooks/x.json"]));
+    assert!(answered(&p).contains("hive added `hooks/x.json`"));
+    assert_eq!(
+        HiveTools::widened(&*p.org).unwrap()["T1"][0].why,
+        "the test lives there"
+    );
+
+    let p = project("own-organiser", CONVEYOR);
+    let t1 = p.claim("T1");
+    let q = widen(&t1, "T1", &["hive.toml"]).question.unwrap().id;
+    let e = decide_yes(&p, &q).unwrap_err();
+    assert!(matches!(e, ToolError::NotDecided(_)), "{e}");
+    assert_eq!(p.files("T1"), strings(&["core/**"]));
+    assert_eq!(open(&p), [q]);
+
+    let (p, ..) = asked_and_answered("hive.toml", Who::Session, "yes");
+    assert_eq!(p.files("T1"), strings(&["core/**"]));
+    assert!(p.events(EventKind::TaskFiles).is_empty());
+}
+
+#[test]
+fn an_overlap_yes_adds_once_free_and_a_session_or_a_no_adds_nothing() {
+    for who in ["person", "organiser", "session", "no"] {
+        let p = project("free", CONVEYOR);
+        let t1 = p.claim("T1");
+        p.claim("T2");
+        let q = widen(&t1, "T1", &["ui/a.ts"]).question.unwrap().id;
+        // T2 is done with `ui/`.
+        p.org
+            .edit_task(EditTaskInput {
+                id: "T2".into(),
+                files: Some(strings(&["elsewhere/**"])),
+                ..Default::default()
+            })
+            .unwrap();
+        match who {
+            "person" => {
+                p.org.act_answer("kiln", &q, "Yes.".into()).unwrap();
+            }
+            "organiser" => {
+                decide_yes(&p, &q).unwrap();
+            }
+            text => {
+                let text = if text == "no" {
+                    "No: T1 goes without"
+                } else {
+                    "yes"
+                };
+                let input = AnswerInput {
+                    id: q.clone(),
+                    text: text.into(),
+                };
+                if who == "no" {
+                    p.org.act_answer("kiln", &q, input.text).unwrap();
+                } else {
+                    t1.answer(input).unwrap();
+                }
+            }
+        }
+        let yes = matches!(who, "person" | "organiser");
+        assert_eq!(p.files("T1").len(), if yes { 2 } else { 1 }, "{who}");
+        assert_eq!(p.events(EventKind::TaskFiles).len(), usize::from(yes));
+        assert!(open(&p).is_empty(), "{who}");
+    }
+}
+
+#[test]
+fn an_edit_that_adds_the_globs_settles_the_question() {
+    let p = project("settle", &rebase());
+    let t1 = p.claim("T1");
+    let q = widen(&t1, "T1", &["hooks/x.json"]).question.unwrap().id;
+    let edit = |s: &SqliteStore, files: &[&str]| {
+        s.edit_task(EditTaskInput {
+            id: "T1".into(),
+            files: Some(strings(files)),
+            ..Default::default()
+        })
+    };
+    edit(&p.org, &["core/**", "docs/a.md"]).unwrap();
+    assert_eq!(open(&p), [q]);
+    edit(&p.org, &["core/**", "hooks/**"]).unwrap();
+    assert!(open(&p).is_empty());
+    assert!(answered(&p).contains("now in T1's files"));
+}
+
+#[test]
+fn a_building_session_cannot_edit_its_way_to_hives_own_rules() {
+    let p = project("edit", &rebase());
+    let t1 = p.claim("T1");
+    let edit = |s: &SqliteStore, id: &str, glob: &str| {
+        s.edit_task(EditTaskInput {
+            id: id.into(),
+            files: Some(strings(&["core/**", glob])),
+            ..Default::default()
+        })
+    };
+    for glob in ["hive.toml", "scripts/gate.sh", "**", "./hooks/a", "D:/x"] {
+        for s in [&t1, &p.session("s-tree").with_worktree(true)] {
+            let e = edit(s, "T1", glob).unwrap_err();
+            assert!(
+                matches!(&e, ToolError::BadTask(m) if m.contains("widen_files")),
+                "{glob}: {e}"
+            );
+        }
+    }
+    assert_eq!(p.files("T1"), strings(&["core/**"]));
+    edit(&t1, "T1", "docs/a.md").unwrap();
+    // The organiser and the person still can, and so can anyone on a task nobody holds.
+    edit(&p.org, "T1", "hive.toml").unwrap();
+    edit(&p.session("s-tree").with_worktree(true), "T5", "hive.toml").unwrap();
+    p.org
+        .act_edit_task_risk(
+            "kiln",
+            EditTaskInput {
+                id: "T1".into(),
+                files: Some(strings(&["core/**", "hooks/**"])),
+                ..Default::default()
+            },
+            None,
+            None,
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_claim_holder_may_ask_in_needs_you_and_blocked() {
+    for (stage, reason) in [(Stage::NeedsYou, "a check"), (Stage::Blocked, "stuck")] {
+        let p = project("stages", REFUSE);
+        let t1 = p.claim("T1");
+        if stage == Stage::NeedsYou {
+            t1.move_task(MoveTaskInput {
+                id: "T1".into(),
+                to: Stage::Verifying,
+                reason: None,
+            })
+            .unwrap();
+        }
+        t1.move_task(MoveTaskInput {
+            id: "T1".into(),
+            to: stage,
+            reason: Some(reason.into()),
+        })
+        .unwrap();
+        let w = widen(&t1, "T1", &["docs/a.md"]);
+        assert!(w.granted, "{stage}");
+        assert_eq!(w.task.view.task.stage, stage);
+    }
+}
+
+#[test]
+fn stored_long_patterns_load_and_new_ones_are_refused() {
+    let p = project("long", REFUSE);
+    let long = "a/".repeat(3000);
+    let c = rusqlite::Connection::open(p.dir.join("hive.db")).unwrap();
+    c.execute(
+        "UPDATE tasks SET files = ?1 WHERE id = 'T1'",
+        [json!([long]).to_string()],
+    )
+    .unwrap();
+    assert_eq!(p.files("T1"), std::slice::from_ref(&long));
+    let t1 = p.claim("T1");
+    let e = t1
+        .widen_files(input("T1", &[long.as_str()], "why"))
+        .unwrap_err();
+    assert!(matches!(e, ToolError::BadTask(_)), "{e}");
+    let e = p
+        .org
+        .edit_task(EditTaskInput {
+            id: "T5".into(),
+            files: Some(vec![long]),
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert!(matches!(e, ToolError::BadTask(_)), "{e}");
 }
 
 #[test]
