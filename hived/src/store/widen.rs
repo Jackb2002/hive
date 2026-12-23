@@ -202,7 +202,7 @@ pub(super) fn asked(conn: &Connection, project: &str, id: &str) -> rusqlite::Res
 }
 
 /// The open question of `task` whose yes the person sent back and whose globs meet `globs`.
-fn sent_back(
+pub(super) fn sent_back(
     conn: &Connection,
     project: &str,
     task: &str,

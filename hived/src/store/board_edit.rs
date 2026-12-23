@@ -471,6 +471,22 @@ impl SqliteStore {
                  that builds tasks can't add it with edit_task. Ask with widen_files"
             )));
         }
+        // Nor what the person took back, while the question about it waits for them.
+        if new.files != old.files
+            && builds
+            && let Some(q) = super::widen::sent_back(
+                tx,
+                project,
+                &input.id,
+                &super::widen::not_covered(&old.files, new.files.clone()),
+            )
+            .map_err(storage)?
+        {
+            return Err(ToolError::BadTask(format!(
+                "the person sent back the yes to {q}, so they answer it before {} gets those files",
+                input.id
+            )));
+        }
         // Nor, by a dependency, make the overlap rule skip a task someone is building. One
         // that released its claim on the other end is still its builder; one that holds both
         // ends has nobody to get past.

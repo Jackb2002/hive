@@ -676,6 +676,14 @@ fn a_yes_sent_back_takes_out_what_it_added_and_no_more() {
         assert!(!again.granted, "{globs:?}");
         assert_eq!(again.question.unwrap().id, q);
     }
+    let e = t1
+        .edit_task(EditTaskInput {
+            id: "T1".into(),
+            files: Some(strings(&["core/**", "ui/b.ts", "docs/x.md", "ui/a.ts"])),
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert!(e.to_string().contains(&q), "{e}");
     assert_eq!(p.files("T1"), strings(&["core/**", "ui/b.ts", "docs/x.md"]));
     p.org
         .act_answer("kiln", &q, "Yes: add to T1's files".into())
