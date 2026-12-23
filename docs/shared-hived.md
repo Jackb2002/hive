@@ -79,11 +79,13 @@ Also considered: pointing Claude Code straight at a hosted MCP address. It leave
 
 ### What changes for each part
 
-**MCP server.** The plugin still starts `hived --mcp` in the session's folder. It finds the project's name in `hive.toml` as now, then looks in `remotes.toml`. Not there: everything is as today. There: it opens no board. Each tool call becomes one HTTPS request with the machine key, the session, the branch, whether the folder is a linked worktree, and a **request key** (a random id made once per call, so a retry can't count twice). Tool names, inputs and answers don't change.
+**MCP server.** The plugin still starts `hived --mcp` in the session's folder. It finds the project's name in `hive.toml` as now, then looks in `remotes.toml`. Not there: everything is as today. There: it opens no board. Each tool call becomes one HTTPS request with the machine key, the session, the branch, whether the folder is a linked worktree, and a **request key** (a random id made once per call, so a retry can't count twice). Tools keep their names, inputs and answers, with three additions later: the commit handed in, a question's id when it was asked offline, and a tool to fetch actions.
 
-**Hooks.** The event scripts don't change. They post to the local hived, which stores the event in an *outbox* in its own database, answers, and forwards it. The 1 s limit then never depends on the network. Test slots stay local. The pause check gains one more file to look for ([below](#pause-and-settings)).
+**Hooks.** They still post to the local hived, which stores the event in an *outbox* in its own database, answers, and forwards it. The 1 s limit then never depends on the network. The event scripts gain two things: an id on each event, made once, and the token header. Test slots stay local. The pause check gains one more file to look for ([below](#pause-and-settings)).
 
 **Panel.** It keeps talking to `127.0.0.1`. The local hived answers for shared projects by passing reads and the live stream through, and replaces `root` with this machine's own folder, which is how the panel finds its project. Taking an action meant for its session still works. Buttons that act as you don't: they open the shared dashboard ([why](#sign-in-and-safety)).
+
+**The local hived's own door.** Today anyone who can reach `127.0.0.1`, another user of the same PC included, can read boards and post events. For a shared project that would open the shared board to them, so there the local hived asks for the token on reads, the stream and events too. Local projects stay as they are.
 
 **Dashboard.** The shared hived serves it at its own address, after sign-in, with a machine shown on each claim. The local dashboard lists a shared project as a link there.
 
@@ -97,17 +99,18 @@ Also considered: pointing Claude Code straight at a hosted MCP address. It leave
 | Made by | `hived join https://hive.example`, which asks for a code you create on the Access page: one use, 10 minutes | A one-time code from the Access page, or for the first person from a command on the server |
 | Belongs to | One person, one machine, and the projects you tick | One person |
 | Kept in | A file only that user can read. The server keeps a hash | A cookie scripts can't read, sent only over HTTPS and only to that site. Ends after 30 days |
-| Withdrawn | On the Access page: refused from the next request, open streams closed within seconds | The same, per sign-in or for the whole person |
+| Withdrawn | On the Access page: refused from the next request, open streams closed within seconds | The same, per sign-in, or the whole person: that withdraws all their machine keys too |
 
-There are no passwords to leak or reuse. A person is an **owner** (access, settings, moving projects) or a **member** (acts on the projects they are given). Withdrawing a machine doesn't drop its claims: they stay visible until the organiser or a person releases them. It also doesn't take back its clone of the code: remove its access to the git remote too.
+There are no passwords to leak or reuse. A person is an **owner** (access, settings, moving projects) or a **member** (acts on the projects they are given, and may add machines of their own for those). Withdrawing a machine doesn't drop its claims: they stay visible until the organiser or a person releases them. It also doesn't take back its clone of the code: remove its access to the git remote too.
 
 ### What stays yours
 The server refuses these with a machine key, whatever the session says:
 
-- approving a merge, sending a decision or a task back, releasing another session's claim
+- approving a merge, or sending back a decision
 - lowering, clearing or lifting a risk level that hive may not change
 - turning conveyor on, changing `autonomy`, `needs_you` or `approve_plans`
 - pausing or resuming the whole project
+- accepting changed [settings](#pause-and-settings)
 - giving, changing or withdrawing access; moving a project
 
 Sessions may still answer a question or tick a manual item after you tell them in chat, as today, and it is recorded as the session's doing, never as yours.
@@ -116,16 +119,19 @@ The server also starts checking what hived takes on trust today:
 
 | Call with a machine key | Allowed when |
 |---|---|
-| `move_task`, `tick`, `release_task` | This machine and session hold the claim, or it is the project's [organiser](#who-is-the-organiser) |
+| `move_task`, `tick`, `release_task` | The claim is on this machine and branch (not one session: `/clear` or a new session in the same worktree carries on), or it is the project's [organiser](#who-is-the-organiser) |
+| `release_task` by the organiser | As above, and the claim's machine hasn't been heard from for an hour. Sooner takes a person |
 | `move_task` to `done` | It is the organiser, and the task has your approval if the project asks for one |
 | `decide` | It is the organiser, conveyor is on, and today's rules allow it |
-| Taking an action | The action is for a session of that machine, or for the organiser and it is that |
+| Taking an action | The action is for a session of that machine, for the organiser and it is that, or a start request for a [starter](#who-starts-a-task) on that machine |
 
-An event posted with a machine key can still never speak for a person: today's `unverified` rule (`store/deliveries.rs`) stays.
+A manual item you confirm in chat is ticked by the session you told, so that must be the task's own or the organiser.
+
+**Posted events are held to more than today.** `mark_unverified` (`store/deliveries.rs`) marks some kinds, but not `task.claim`, `task.release`, `task.stage` or `session.end`, and hived uses those to decide who gets an action. The shared hived accepts only the kinds hooks and skills really send (`session.*`, `agent.*`, `gate.run`, `review.finding`, `needs-you`, `tool.use`, a machine's own pause), only for that key's projects, and only for sessions first seen on that machine. The rest of the `unverified` rule stays.
 
 **What this doesn't stop.**
 - A session that can drive the browser you are signed in to can press your buttons. Signing in on a device that runs no sessions avoids it. Asking for a passkey on the few biggest actions could come later.
-- Two sessions on one machine share its key, so one could pose as the other.
+- Sessions on one machine share its key, so one could pose as another, or as working in the main checkout. The server knows the machine for sure, and takes the rest on trust as today.
 - **Anyone you give access can steer your sessions.** Task text, answers and rules reach sessions as things to act on, on your machine. The same goes for whoever controls the server. Give access only to people you would let push to the repo.
 
 ### On the wire
@@ -149,13 +155,13 @@ Alex's desktop (A) runs the organiser. Sam's laptop (B) builds too.
 | Step | Where | What happens |
 |---|---|---|
 | 1. Start | Dashboard | Alex drops T7 on Building, and picks a machine or leaves "any". The server records the request |
-| 2. Reserve | B | B's starter session takes it. The server **reserves** T7 for B for 15 minutes, in one step, so A can't start it as well |
+| 2. Reserve | B | B's starter session takes the request. The server **reserves** T7 for B for 15 minutes, in one step, so A can't start it as well |
 | 3. Child | B | It fetches, makes a worktree from `origin/main`, writes the brief there and starts the child |
 | 4. Claim | B | `claim_task`. The server checks dependencies, files and serial files against **every** machine's work, and turns the reservation into a claim |
 | 5. Build | B | Edits, commits and the stop gate run on B, in B's own test slots |
 | 6. Hand in | B | The child pushes its branch, then moves T7 on with the commit's id |
 | 7. Approve | Dashboard | Alex approves. The action goes to the organiser on A |
-| 8. Merge | A | Fetches the branch, checks it is the commit handed in, rebases a copy, merges, runs the checks on `main`, pushes `main` |
+| 8. Merge | A | Fetches the branch, checks it is the commit handed in, rebases a copy, merges, runs the checks on `main`. Then it tells the server the new commit, which also confirms A is still the organiser, and pushes `main` |
 | 9. Done | A | Moves T7 to `done`, only after the push. Tasks that depend on it are now ready on both machines, and both can fetch it |
 
 ### Who starts a task
@@ -167,9 +173,9 @@ Slots for children are per machine: at most `max_children` from `hive.toml`, or 
 Exactly one session per project holds the organiser role, given by the server:
 
 - Only a machine you allow may hold it. The first allowed session to run `/hive:organise` gets it. Others become starters.
-- It is renewed while that session's machine is in touch. After 15 minutes of silence another allowed machine may ask for it, and a person can move it at any time.
+- It belongs to that session, and that session renews it, not the machine. It ends when the session ends, or after 15 minutes of silence. Another session in the main checkout of the same machine can then take it, or one on another allowed machine. A person can move it at any time.
 - Each time it changes hands it gets a higher number, and the organiser's calls carry it. An old organiser that wakes up is refused.
-- A second organiser that merges anyway is stopped again by git: its push of `main` is rejected because `main` has moved.
+- git can't check that number, so `/hive:merge` asks the server just before it pushes `main`, and stops if it gets a no or no answer. That leaves a gap of seconds, in which the role could change between the answer and the push. If `main` has moved, git refuses the late push. If it hasn't, the push is one finished, checked merge, and the next organiser fetches it before its own.
 
 The panel must stop guessing the organiser from the folder (`isOrganiser` in `live.ts`), since every machine has a main checkout.
 
@@ -180,7 +186,7 @@ They travel through the git remote, which every machine already has.
 - Branch names must be unique across machines. The server refuses a claim on a branch another open claim uses.
 - The organiser never rewrites a child's branch on the remote. It rebases a local copy.
 - A conflict or failing checks send the task back to `building`. The child gets that as an action, rebases on `origin/main` and pushes again.
-- **`main` must be pushed after each merge**, or the other machine builds on old code. So a shared project needs `push_after_merge = "yes"`, or you push before a task counts as `done`.
+- **`main` must be pushed after each merge**, or the other machine builds on old code. Today `/hive:merge` never pushes, and `push_after_merge` does nothing without conveyor. For shared projects S4 changes both: with `"yes"`, `/hive:merge` pushes and then marks the task `done`; otherwise it waits for you to push.
 - With T51 (testing finished tasks together), the organiser stacks several fetched branches before running the checks. Nothing here changes for it: it needs branches on the remote and known commits, and has both.
 
 ### File overlaps
@@ -190,8 +196,8 @@ The rules stay the same and now cover every machine, because there is one board.
 Slots protect one computer from running too much at once, so each machine keeps its own queue, exactly as today. `max_parallel` means "on this machine". Two machines may test at the same moment, and should. Later, each local hived can report its queue so the dashboard shows "testing on `laptop`".
 
 ### Pause and settings
-- **Pause.** A person pauses the whole project on the dashboard. Each local hived writes that to a second marker file beside today's, so the gate still reads it without a network. `/hive:pause` pauses only its own machine, and `/hive:resume` there can't lift a project-wide pause. While a machine is cut off, it keeps the last state it knew.
-- **Settings.** `hive.toml` stays in the repo, since the hooks read it. The server keeps its own copy in the `config` column that `projects` already has, and uses it in place of the disk. The organiser's machine sends a new copy when `main` changes it. The keys that decide what runs without you (`conveyor`, `autonomy`, `needs_you`, `approve_plans`) and `serial_files` only take effect once a person accepts them on the dashboard. Otherwise a commit could give hive more freedom.
+- **Pause.** A person pauses the whole project on the dashboard. Each local hived writes that to a second marker file beside today's, so the gate still reads it without a network. `/hive:pause` pauses only its own machine, and `/hive:resume` there can't lift a project-wide pause. While a machine is cut off, it keeps the last state it knew. The server keeps the project's pause in its database, since it has no folder to look in, and `decide` and start requests go by that.
+- **Settings.** `hive.toml` stays in the repo, since the hooks read it. The server works from an **accepted copy**, kept in the `config` column that `projects` already has. When `hive.toml` changes on `main`, the organiser's machine sends the new text. The dashboard shows what changed, and nothing on the server changes until a person accepts it. Otherwise a commit could give hive more freedom, or drop a serial file. Skills on a shared project read the accepted values from the server for anything about merging, starting and conveyor. Each machine still takes its `[checks]` from its own checkout. The dashboard's Settings page is for reading and accepting there: you change the file in the repo.
 
 ## When the server can't be reached
 
@@ -204,32 +210,35 @@ Slots protect one computer from running too much at once, so each machine keeps 
 Refusing is on purpose: each of those needs to know what the other machines are doing. No machine ever falls back to a local board, because two boards would then have to be joined by hand.
 
 **Catching up**
-- **Nothing is lost.** An event is in the outbox, on disk, before the hook gets its answer, and stays until the server confirms it. With no local hived either, it goes to `.hive/events.jsonl` as today and is moved to the outbox later. Each machine's outbox is sent in order, so a session's end can't arrive before its start.
-- **Nothing is doubled.** Each item has its request key. The server stores the key in the same transaction as the change, and answers a repeat with the first answer. This covers the worst case: the change was made but the reply was lost. Keys of events are kept for good, those of board changes for 90 days.
+- **Nothing is lost.** An event is in the outbox, on disk, before the hook gets its answer, and stays until the server confirms it, then 7 more days in case of [a restore](#backup). With no local hived either, it goes to `.hive/events.jsonl` as today and is moved to the outbox later. Each machine's outbox is sent in order, and a live call waits for that session's queued ones, so nothing overtakes. A late event is matched to the task claimed on its branch when it happened, as the file import does today, not now.
+- **Nothing is doubled.** Each item has its request key. For an event that is the id the hook gave it, so one that reached the local hived too slowly and also went to the file still counts once. The server stores the key in the same transaction as the change, and answers a repeat with the first answer. This covers the worst case: the change was made but the reply was lost. Keys of events are kept for good, those of board changes for 90 days.
 - **Nothing stale is forced through.** A waiting board change names the claim and the stage it expects. If the task was released or moved meanwhile, the server refuses it, the session is told, and it shows on the dashboard. One that has waited over 7 days isn't sent; it is shown for a person to decide.
 - **Claims don't run out.** A quiet laptop may just be shut. The dashboard shows "not heard from since 14:05" and the organiser or a person decides. If the claim is released, the old session learns it on its next call. Its commits are safe on its machine.
-- **A merge cut off half way.** If `main` was pushed but `done` wasn't recorded, `/hive:merge` first looks whether the handed-in work is already in `origin/main`, and then only records it. If `main` wasn't pushed, the task isn't done.
+- **A merge cut off half way.** The organiser told the server the merged commit before pushing. Afterwards `/hive:merge` looks for that commit in `origin/main`. There: it only records `done`. Not there: the merge didn't happen, and starts over. (The commit handed in can't be used for this: the rebase gave the work a new one.)
 
 ## Local by default, there and back
 With no `remotes.toml`, hived makes no outside connection, asks for no sign-in and behaves as it does now. The existing tests must pass unchanged. A machine can have shared and local projects side by side.
 
 ### Sharing a project
-`hived share kiln --to https://hive.example`, run by an owner on the machine that has it:
+`hived share kiln --to https://hive.example`, run on the machine that has it. It asks for a **move code**, which an owner makes on the dashboard for this one project, this direction and one use. A machine key alone is refused, so no session can move a board by itself.
 
 1. **Checks first.** The project has no open claims and isn't already on the server under that name. If it has claims, it lists them and stops: finish or release those tasks.
 2. **Freezes the local copy.** Every write to it is refused from here on. This is done by triggers in the database, so a session still running an older hived is refused too.
 3. **Sends everything:** the project, tasks, claims past and present, agents, questions, rules, the highest task number, and every event.
-4. **The server adds it in one transaction**, or not at all. Task and question ids stay the same. Event ids are shared by all projects in a database, so events get new ones in the same order, and everything that points at an event id is rewritten: the `event` in `action.delivered` and `decision.returned`, and the `delivery_floor` marks, which become per project. Otherwise old approvals could be delivered a second time.
-5. **Compares.** Both sides make a fingerprint of the whole project, ignoring event ids, and count the rows. Only if they match does the local copy become "moved to hive.example" and `remotes.toml` get its line. If not, the server's copy is dropped and the local one unfrozen.
+4. **The server adds it in one transaction**, or not at all. It arrives frozen. Task and question ids stay the same. Event, agent and claim rows are numbered across all projects in a database, so they get new numbers in the same order, a claim keeps pointing at its agent, and everything that points at an event id is rewritten: the `event` in `action.delivered` and `decision.returned`, and the `delivery_floor` marks, which become per project. Otherwise old approvals could be delivered a second time.
+5. **Compares.** Both sides make a fingerprint of the whole project, ignoring those numbers, and count the rows. If they differ, the server drops its copy and the local one is unfrozen.
+6. **Switches over.** The local copy is marked "moved to hive.example" and `remotes.toml` gets its line. Only then is the server told to unfreeze its copy, a step that can be repeated safely. Cut off anywhere, the project may be frozen in both places until the command is run again, but it can never be written to in both.
 
 The frozen copy is never deleted by itself. Keys and sign-ins are never part of a move.
 
 ### Moving it back
-`hived unshare kiln` does the same in the other direction, to the machine you run it on. The server's copy is frozen first. It lists machines that still have something waiting or haven't been heard from, and asks before going on: whatever arrives later is refused and kept on that machine, not dropped. The others are told the project has moved. Attribution comes back too, so the history still says who did what.
+`hived unshare kiln` does the same in the other direction, to the machine you run it on, again with a move code. The server's copy is frozen first. A frozen copy left on this machine from sharing is saved to a file and replaced; a local project that isn't frozen stops the move. It lists machines that still have something waiting or haven't been heard from, and asks before going on: whatever arrives later is refused and kept on that machine, not dropped. The others are told the project has moved. Attribution comes back too, so the history still says who did what.
 
 If the server is gone for good, `hived unshare --from-backup <file>` takes the project out of a backup.
 
-**An older hived must not start an empty second board.** One that doesn't know `remotes.toml` would register the project locally and carry on. So `join` also puts a frozen "moved" row for the project in the local database, and the triggers refuse it.
+**An older hived must not start an empty second board.** One that doesn't know `remotes.toml` would register the project locally and carry on. So `join` also puts a frozen "moved" row for the project in the local database, and the triggers refuse it. If that machine already has a local board called `kiln` with tasks on it, `join` changes nothing and says so: rename one, or export it and give it up first.
+
+**The triggers have to survive upgrades.** Nearly every migration that adds an event kind rebuilds the `events` table, and SQLite drops a table's triggers with it. So each such migration must put them back, and a test checks that a frozen project is still frozen after all of them.
 
 ## Hosting on a small home server
 
@@ -267,14 +276,14 @@ services:
 - Event numbering jumps well ahead, so a stream that had already seen higher numbers doesn't miss new events.
 - The server gets a new *generation* id. When a local hived sees it change, it sends its last 7 days of events again. Their keys stop doubles.
 - Board changes since the backup are gone. The next call on a claim the server doesn't know is refused, and says so. `git log` shows what was merged.
-- Access withdrawn since the backup would work again, so restoring withdraws every key and sign-in made or changed after it, and lists the rest to check.
+- Access withdrawn since the backup would work again. So the server also writes each withdrawal to a small file outside the database and outside the backup, and a restore applies it. If that file is lost too (a dead disk), restoring withdraws **every** key and sign-in, and the machines join again.
 
 ### Upgrade
 1. Build the new image.
 2. `hived backup`.
 3. `hived upgrade --check`: runs the new migrations on a copy and stops there. This is today's `check_migrations_on_copy`, without taking the port.
 4. Start the new container. It migrates and serves. Machines are cut off for a few seconds, which their outbox covers.
-5. To go back after a migration, restore the backup with the old image. An older hived must refuse a newer database. Today only `hived upgrade` does.
+5. To go back after a migration, restore the backup with the old image. A hosted hived must refuse a database newer than itself. Locally that stays allowed, so that sessions open during an update can carry on.
 
 The shared hived never hands its port to another build. "The newest build takes over" stays a rule within one machine.
 
@@ -298,7 +307,7 @@ Claude Code can run sessions on Anthropic's machines. To hive, one is another ma
 | A way to the shared hived | Outbound traffic goes through Anthropic's HTTP/HTTPS proxy, to hosts the environment allows. Neither page describes a way into a private network, and secrets work only for services that accept connections from the internet | It can't reach a hived on a home network |
 | The hive plugin | Plugins from your computer aren't available, nor are marketplaces a repo declares. One added [to your claude.ai account](https://code.claude.com/docs/en/plugins/install.md) is | Add hive there. Whether all its hooks run needs a try |
 | `hived` for Linux | Ubuntu 24.04 on x86_64, with Rust. A setup script's result is kept if it takes under about five minutes | Build it in the setup script, or offer a ready-made one |
-| A key | Environment variables can be read by anyone who uses the environment. A *network secret* is added to requests outside the machine, so sessions never see it | Send the key as a `Bearer` header, and let the relay run without one. One key per environment, not per session |
+| A key | Environment variables can be read by anyone who uses the environment. A *network secret* is added to requests outside the machine, so sessions never see it | Send the key as a `Bearer` header, and let the relay run without one. One key per environment, not per session. The relay probably sees the cloud proxy's certificate instead of the server's (a guess, not in the docs), so the trial must check that it can be trusted |
 | Git | Pushing branches works. Which branches isn't limited by their proxy, and they point to branch protection for that | Branches travel the same way. Protect `main` on the remote |
 | Lasting | A paused machine can be reclaimed, and unpushed commits go with it | Push often, not only at hand-in |
 | Test slots | Its own 4 processors and 16 GB | Its own queue, as for any machine |
@@ -307,7 +316,7 @@ Claude Code can run sessions on Anthropic's machines. To hive, one is another ma
 **Is that compatible with "nothing exposed by default"? Only as an exception you choose.** The ways:
 1. **Not now.** Recommended until two machines of your own work well.
 2. **A narrow public door.** A second address, off unless you turn it on, reached through an outbound tunnel so no port is opened. It serves only the relay's requests: no dashboard, no sign-in, no way to act as a person. It accepts only keys marked "cloud", each for one project, never the organiser. The risk left: a stolen key, or a bug in that door, reaches one project's board.
-3. **Anthropic's [self-hosted environments](https://code.claude.com/docs/en/self-hosted-environments.md)** run cloud sessions on your own machines, inside your network, so nothing is exposed. The docs say public beta, Team and Enterprise plans only.
+3. **Anthropic's [self-hosted environments](https://code.claude.com/docs/en/self-hosted-environments.md)** run cloud sessions on your own machines, inside your network, so nothing is exposed. The docs say public beta, Team and Enterprise plans only, and they have no network secrets, so the key has to be given another way.
 
 **Claude Projects (T52).** The same docs say a project's cloud threads don't load a repo's `.mcp.json` or its hooks. This design doesn't settle T52, but leaves it open: the organiser is whoever the server gave the role to, not a folder or a desktop app, and everything it does is a relay request.
 
@@ -315,50 +324,57 @@ Claude Code can run sessions on Anthropic's machines. To hive, one is another ma
 In order. Each leaves local use as it is, and hive usable. New crates mean `hived/Cargo.toml` and `Cargo.lock`, which are serial files.
 
 ### S1. A shared board for two machines (risk: high, sign-in and network)
-The smallest version worth using: one owner, their own machines, **new projects only**. You start sessions and merge by hand. Conveyor stays off for shared projects.
-- **Files:** `hived/Cargo.toml`, `hived/Cargo.lock` (an HTTPS client, a hash), `hived/src/main.rs`, `hived/src/remote/**` (new: relay, join), `hived/src/access.rs` (new), `hived/src/http.rs`, `hived/src/event.rs`, `hived/src/db.rs`, `hived/src/store/**`, a migration, `hived/assets/**`, `hived/Dockerfile`, `docs/hosting.md` (new), `docs/hived-contract.md`, tests
+The smallest version worth using: one owner, their own machines, **new projects only**. You start sessions by hand. The owner names one machine as the project's **merging machine**, and `/hive:merge` in its main checkout may move any task; S4 replaces that with the organiser role. Hook events of a shared project wait in `.hive/events.jsonl` until S3, and `main` is pushed by you.
+- **Files:** `hived/Cargo.toml`, `hived/Cargo.lock` (an HTTPS client, a hash), `hived/src/lib.rs`, `hived/src/main.rs`, `hived/src/remote/**` (new: relay, join), `hived/src/access.rs` (new), `hived/src/http.rs`, `hived/src/event.rs`, `hived/src/db.rs`, `hived/src/tools.rs`, `hived/src/settings.rs`, `hived/src/mcp/**`, `hived/src/store/**`, a migration (access, who and which machine, request keys, accepted settings, frozen projects), `hived/assets/**`, `skills/merge/**`, `hived/Dockerfile` (new), `docs/hosting.md` (new), `docs/hived-contract.md`, tests
 - **Done when:**
   - Two machines on one shared project see each other's changes. Of two claims at once, exactly one wins
-  - Every route on the shared hived refuses a missing, wrong or withdrawn key. A test walks the full list of routes
-  - A machine key is refused every action under [What stays yours](#what-stays-yours), and `move_task` on another session's claim
+  - A task built on either machine goes from `planned` to `done` with today's skills, merged by `/hive:merge` on the merging machine
+  - Every route on the shared hived refuses a key that is missing, wrong, withdrawn or for another project. A test walks the full list of routes
+  - A machine key is refused every action under [What stays yours](#what-stays-yours), `decide` always, and `move_task` on a claim from another machine or branch, except from the merging machine
   - Events carry the server's `person` and `machine`, whatever was sent
+  - The local hived gives nothing of a shared project without the token
   - hived won't listen beyond `127.0.0.1` without a public `https://` address, and `join` won't use plain HTTP
   - The same request sent twice changes the board once
-  - `serial_files` and `overlap` come from the stored settings, ignoring case
+  - Settings come from the accepted copy, a new copy does nothing until accepted, and files are compared ignoring case
+  - `join` stops if the machine has its own board of that name, and an older hived can't start one afterwards, also after every later migration
   - A machine with the wrong relay version gets the message above
   - With no `remotes.toml`, all existing tests pass unchanged and no outside connection is made
   - Manual check: follow `docs/hosting.md` on a spare machine and claim a task from a second one
 
 ### S2. Backups, and moving a project there and back (risk: high, data loss)
 Needed before a board you care about goes on it.
-- **Files:** `hived/src/main.rs`, `hived/src/transfer.rs` (new), `hived/src/upgrade.rs`, `hived/src/db.rs`, `hived/src/store/**`, a migration (frozen projects, floors per project), `docs/hosting.md`, tests
+- **Files:** `hived/src/lib.rs`, `hived/src/main.rs`, `hived/src/transfer.rs` (new), `hived/src/access.rs`, `hived/src/http.rs`, `hived/src/upgrade.rs`, `hived/src/db.rs`, `hived/src/store/**`, a migration (delivery floors per project, generation), `hived/assets/**`, `docs/hosting.md`, tests
 - **Done when:**
   - A project with every kind of row goes there and back with the same fingerprint, and no old action is delivered again
-  - A move cut off at any step leaves exactly one copy that can be written to
+  - A move cut off at any step never leaves two copies that can be written to, and running it again finishes it
+  - A move with only a machine key is refused
   - An older hived already running can't write to a frozen project
   - Backup, restore and `upgrade --check` work while sessions are using the server
-  - After a restore, streams go on, events are sent again without doubles, and later-withdrawn keys stay withdrawn
+  - A hosted hived refuses a database newer than itself
+  - After a restore, streams go on and withdrawn keys stay withdrawn. With the list of withdrawals gone, every key is withdrawn
 
 ### S3. Events and the panel (risk: medium)
-- **Files:** `hived/src/remote/**`, `hived/src/http.rs`, `hived/src/store/**`, a migration (outbox), `mod/hive-panel/**`, `docs/events.md`, `docs/components/panel-mod.md`, tests
+- **Files:** `hived/src/main.rs`, `hived/src/event.rs`, `hived/src/remote/**`, `hived/src/http.rs`, `hived/src/db.rs`, `hived/src/store/**`, a migration (outbox, event ids), `scripts/events.sh`, `scripts/test-*.sh`, `mod/hive-panel/**`, `docs/events.md`, `docs/components/panel-mod.md`, tests
 - **Done when:**
-  - Hook events from both machines are on the shared timeline, with their machine
-  - Events made while the server is down arrive once each, in order, also after the local hived restarts
+  - Hook events from both machines are on the shared timeline, with their machine, including those that waited since S1
+  - Events made while the server is down arrive once each, in order, also after the local hived restarts, and also when one went both to it and to the file
+  - After a server restore, the last 7 days of events are sent again without doubles
+  - The server refuses event kinds that hooks don't send, and events for another machine's session
   - The panel shows a shared project live, takes actions for its own session, and opens the dashboard for the rest
   - The hooks take no longer than today when the server is slow
 
 ### S4. Two machines building (risk: high, changes who merges and what is pushed)
-- **Files:** `hived/src/store/**`, `hived/src/http.rs`, `hived/src/tools.rs`, `hived/src/mcp/**`, a migration (reservations, organiser role, handed-in commit), `skills/organise/**`, `skills/build/**`, `skills/merge/**`, `skills/handover/**`, `mod/hive-panel/**`, `scripts/lib.sh`, `scripts/pause.sh`, `docs/components/organiser.md`, `docs/config.md`, tests
+- **Files:** `hived/src/store/**`, `hived/src/http.rs`, `hived/src/event.rs`, `hived/src/db.rs`, `hived/src/tools.rs`, `hived/src/mcp/**`, `hived/src/remote/**`, `hived/src/pause.rs`, a migration (reservations, organiser role, commits handed in and merged, project pause), `hived/assets/**`, `skills/organise/**`, `skills/build/**`, `skills/merge/**`, `skills/handover/**`, `mod/hive-panel/**`, `scripts/lib.sh`, `scripts/pause.sh`, `docs/components/organiser.md`, `docs/config.md`, tests
 - **Done when:**
-  - A start request goes to one machine only, and neither machine passes its own limit
+  - A start request goes to a starter on one machine only, and neither machine passes its own limit
   - A branch built on one machine is merged on the other at the commit handed in; a changed branch is refused
-  - A task is `done` only once `main` is pushed
-  - Only one organiser at a time: an old one is refused after the role moved
+  - A task is `done` only once `main` is pushed, and a merge cut off before or after the push ends up right
+  - Only one organiser at a time: an old one is refused after the role moved, and a new session on the same machine can take over from one that ended
   - A project-wide pause reaches the gates of both machines, and `/hive:resume` on one doesn't lift it
   - Local projects still never push task branches
 
 ### S5. Working through an outage (risk: medium)
-- **Files:** `hived/src/remote/**`, `hived/src/mcp/**`, `hived/src/store/**`, `hived/assets/**`, `skills/build/**`, `docs/components/skills.md`, tests
+- **Files:** `hived/src/remote/**`, `hived/src/http.rs`, `hived/src/tools.rs`, `hived/src/mcp/**`, `hived/src/store/**`, `hived/assets/**`, `skills/build/**`, `docs/components/skills.md`, tests
 - **Done when:**
   - A session that holds a claim can tick, ask and move its task while the server is away, and it arrives once
   - A change the board has moved past is refused, and seen by the session and on the dashboard
@@ -366,16 +382,17 @@ Needed before a board you care about goes on it.
   - A test cuts the connection before, during and after the server's commit
 
 ### S6. More people, and conveyor on a shared project (risk: high, permissions)
-- **Files:** `hived/src/access.rs`, `hived/src/http.rs`, `hived/src/store/**`, `hived/assets/**`, a migration, `skills/organise/**`, `docs/components/organiser.md`, `docs/settings.md`, `docs/hosting.md`, tests
+- **Files:** `hived/src/access.rs`, `hived/src/http.rs`, `hived/src/event.rs`, `hived/src/db.rs`, `hived/src/store/**`, `hived/assets/**`, a migration, `skills/organise/**`, `docs/components/organiser.md`, `docs/settings.md`, `docs/hosting.md`, tests
 - **Done when:**
   - An owner invites a member to chosen projects. The member can't see the others or manage access
+  - Withdrawing a person withdraws their sign-ins and all their machines
   - "You" on the dashboard, in actions and in the log names the person
-  - A pushed `hive.toml` that gives hive more freedom has no effect until a person accepts it
+  - A pushed `hive.toml` that turns conveyor on or raises `autonomy` has no effect, on the server or in the skills, until a person accepts it
   - `decide` works for the organiser only
 
 ### S7. Cloud sessions (risk: high, reachable from the internet)
 Only with a yes to question 6. Starts with a trial that needs no server: do the plugin, its hooks and the `hived` build work in a cloud session?
-- **Files:** `hived/src/access.rs`, `hived/src/http.rs`, `hived/src/remote/**`, `hived/src/tools.rs`, `hived/src/mcp/**`, `docs/hosting.md`, `docs/cloud-sessions.md` (new), tests
+- **Files:** `hived/src/main.rs`, `hived/src/access.rs`, `hived/src/http.rs`, `hived/src/remote/**`, `hived/src/tools.rs`, `hived/src/mcp/**`, `hived/assets/**`, `docs/hosting.md`, `docs/cloud-sessions.md` (new), tests
 - **Done when:**
   - The trial's results are written down
   - The public door serves only relay requests, to cloud keys, for their one project. A test walks every route
