@@ -442,6 +442,10 @@ impl Store for SqliteStore {
         self.pending_deliveries(project)
     }
 
+    fn widened(&self, project: &str) -> anyhow::Result<crate::tools::Widenings> {
+        Ok(super::widen::load_widened(&self.lock(), project)?)
+    }
+
     fn risks(&self, project: &str) -> anyhow::Result<Risks> {
         Ok(load_risks(&self.lock(), project)?)
     }

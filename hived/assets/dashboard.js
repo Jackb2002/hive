@@ -558,6 +558,7 @@ function summary(e) {
     case "task.claim": return `claimed${e.agent ? ` by ${e.agent}` : ""}${e.branch ? ` on ${e.branch}` : ""}`;
     case "task.release": return "released";
     case "task.tick": return `${d.done === false ? "unticked" : "ticked"} ${d.text || `item ${d.item}`}${d.by === "organiser" && !d.unverified ? " (checked by organiser)" : ""}`;
+    case "task.files": return d.unverified ? "a posted file grant, not hived's own" : Array.isArray(d.removed) ? `files taken back: ${d.removed.join(", ")} · ${d.why}` : `files added: ${Array.isArray(d.added) ? d.added.join(", ") : "?"} · ${d.why}`;
     case "gate.run": {
       const gaveUp = d.result === "fail" && d.attempt > d.max;
       return `gate ${d.result}${gaveUp ? ", gave up" : ""} · attempt ${d.attempt} of ${d.max} · ${Math.round(d.seconds)}s`;
@@ -1228,6 +1229,16 @@ function overlapLines(t) {
   return t.overlaps.map((o) => `${o.task} (${o.files.join(", ")})`).join("; ");
 }
 
+/** "a.rs, b.rs: the test lives there": the files a task asked for and got (widen_files). */
+function widenedLines(t) {
+  return t.widened.map((w) => `${w.files.join(", ")}: ${w.why}`).join("; ");
+}
+
+function widenedBadge(t) {
+  const n = new Set(t.widened.flatMap((w) => w.files)).size;
+  return h("span", { class: "badge", title: `Added while being built. ${widenedLines(t)}` }, `+${plural(n, "file")}`);
+}
+
 function cardMeta(t) {
   const bits = [];
   const ag = agentOn(t.id);
@@ -1261,6 +1272,7 @@ function cardMeta(t) {
   const gate = gateOn(t.id);
   if (gate) extra.push(gateBadge(gate));
   if (t.overlaps?.length) extra.push(h("span", { class: "badge", title: `Changes the same files as running tasks; rebased at merge. ${overlapLines(t)}` }, `overlaps ${t.overlaps.map((o) => o.task).join(", ")}`));
+  if (t.widened?.length) extra.push(widenedBadge(t));
   if (t.stage === "verifying" || t.stage === "building") {
     const g = lastOf(t.id, "gate.run");
     if (g && g.data) {
@@ -1743,7 +1755,8 @@ function renderDrawer() {
     (t.claim?.branch || t.owner) && ["Branch", h("span", { class: "mono" }, t.claim?.branch || t.owner)],
     ["Spec", /^https?:\/\//.test(t.spec) ? h("a", { href: t.spec, target: "_blank", rel: "noopener" }, t.spec) : h("span", { class: "mono" }, t.spec || "—")],
     ["Depends", t.depends.length ? t.depends.map((d, i) => [i ? ", " : "", h("button", { class: "tasklink", type: "button", onclick: () => openTask(d) }, d)]) : "none"],
-    ["Files", t.files.length ? h("span", { class: "mono" }, t.files.join(", ")) : "none"],
+    ["Files", t.files.length ? h("span", { class: "mono" }, t.files.join(", ")) : "none",
+      t.widened?.length && h("div", null, `Added while being built: ${widenedLines(t)}`)],
     t.overlaps?.length && ["Overlaps", h("span", { class: "mono" }, overlapLines(t))],
     t.stage === "planned" && ["Ready", t.ready ? h("span", { class: "badge ok" }, "ready") : "not yet"],
   ].filter(Boolean);

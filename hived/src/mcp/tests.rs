@@ -314,7 +314,8 @@ async fn lists_every_tool_with_its_schema() {
             "remove_task",
             "roundup",
             "set_rules",
-            "tick"
+            "tick",
+            "widen_files"
         ]
     );
 

@@ -53,6 +53,43 @@ pub(super) fn own_rules(files: &[String]) -> bool {
     files.iter().any(up) || super::overlap::lists_overlap(files, &own)
 }
 
+/// What else hive's gates, checks and hooks live in, which `widen_files` never grants either. Kept out
+/// of [`OWN_RULES`], so tasks that already name these don't start to ask.
+const OWN_SCRIPTS: [&str; 9] = [
+    ".claude-plugin/**",
+    "hooks/**",
+    "scripts/gate*",
+    "scripts/pause*",
+    "scripts/lib*",
+    "scripts/run-checks*",
+    "scripts/event*",
+    "scripts/lifecycle*",
+    "scripts/post-edit*",
+];
+
+/// Whether `widen_files` must refuse `globs`: they could change [`OWN_RULES`] or
+/// [`OWN_SCRIPTS`].
+pub(super) fn never_widens(globs: &[String]) -> bool {
+    let scripts: Vec<String> = OWN_SCRIPTS.iter().map(|f| f.to_string()).collect();
+    own_rules(globs)
+        || super::overlap::lists_overlap(globs, &scripts)
+        || globs.iter().any(|g| folder_in_braces(g))
+}
+
+/// `{docs/a,scripts/gate.sh}`: the pattern check splits on `/` before it reads braces, so it
+/// can't tell where this leads. When unsure, it could be anywhere.
+pub(super) fn folder_in_braces(glob: &str) -> bool {
+    let mut depth = 0u32;
+    glob.chars().any(|c| {
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        depth > 0 && matches!(c, '/' | '\\')
+    })
+}
+
 /// Why a task whose files are hive's own rules is the person's.
 const OWN_RULES_ASK: &str = "its files could change hive's own rules or permissions (hive.toml or \
                              .claude settings)";
@@ -516,6 +553,15 @@ impl SqliteStore {
                 {
                     return refused(why);
                 }
+                if super::widen::asked(tx, project, id)
+                    .map_err(storage)?
+                    .is_some_and(|a| a.own_rules)
+                {
+                    return refused(format!(
+                        "{id} asks for hive's own rules, permissions or gate scripts: only the \
+                         person grants that (pass it on)"
+                    ));
+                }
                 task = q.task;
                 asked = Some(q.id);
             }
@@ -636,7 +682,22 @@ impl SqliteStore {
             }
         }
 
+        // A yes to a request for more files adds them, and the answer says what came of it.
+        let mut yes = None;
+        if let (Answer, Some(id), Some(t), Some(answer)) = (action, &asked, &task, &given)
+            && super::widen::is_yes(answer, t)
+        {
+            yes = super::widen::say_yes(tx, project, id, policy)?;
+            if let Some(y) = &yes {
+                text = Some(format!("{answer} ({})", y.note));
+            }
+        }
+
         let mut data = json!({"action": action, "reason": reason});
+        // What this yes added, for sending it back to take out again.
+        if let Some(y) = yes.as_ref().filter(|y| !y.added.is_empty()) {
+            data["added"] = json!(y.added);
+        }
         for (key, value) in [
             ("question", asked.as_ref().map(|q| json!(q))),
             ("item", item.map(|i| json!(i))),
@@ -662,7 +723,7 @@ impl SqliteStore {
         let ts = record.ts.clone();
         let event = insert_event(tx, &record).map_err(storage)?;
 
-        if let (Answer, Some(id), Some(answer)) = (action, &asked, &given) {
+        if let (Answer, Some(id), Some(answer)) = (action, &asked, &text) {
             tx.execute(
                 "UPDATE questions SET status = 'answered', answer = ?3, answered_at = ?4
                  WHERE project = ?1 AND id = ?2",
@@ -671,6 +732,11 @@ impl SqliteStore {
             .map_err(storage)?;
             let data = json!({"id": id, "text": answer});
             self.send(tx, by_organiser(EventKind::QuestionAnswered, data))?;
+        }
+        if let Some(y) = yes.filter(|y| !y.added.is_empty()) {
+            let data = json!({"added": y.added, "why": y.why});
+            self.send(tx, by_organiser(EventKind::TaskFiles, data))?;
+            self.settle_widenings(tx, project, &y.task, None)?;
         }
         if let (Some(items), Some(id), Some(n)) = (&ticked, &task, item) {
             tx.execute(
@@ -817,6 +883,46 @@ impl SqliteStore {
             )
             .map_err(fail)?;
         }
+        // The files a yes added go out with it: those, not all the question asked for.
+        if d.action == DecideAction::Answer
+            && let Some(t) = &d.task
+        {
+            // NULL on every decision but a yes that added files.
+            let added: Option<String> = tx
+                .query_row(
+                    "SELECT json_extract(data, '$.added') FROM events WHERE id = ?1",
+                    [event],
+                    |r| r.get(0),
+                )
+                .map_err(fail)?;
+            let added: Vec<String> = match added {
+                Some(list) => serde_json::from_str(&list).map_err(anyhow::Error::from)?,
+                None => vec![],
+            };
+            let rows = load_tasks(&tx, project).map_err(fail)?;
+            if let Some(row) = rows
+                .iter()
+                .find(|r| &r.task.id == t && r.task.stage != Stage::Done)
+            {
+                let (removed, kept): (Vec<String>, Vec<String>) = row
+                    .task
+                    .files
+                    .iter()
+                    .cloned()
+                    .partition(|f| added.contains(f));
+                if !removed.is_empty() {
+                    let list = serde_json::to_string(&kept).map_err(anyhow::Error::from)?;
+                    tx.execute(
+                        "UPDATE tasks SET files = ?3 WHERE project = ?1 AND id = ?2",
+                        params![project, t, list],
+                    )
+                    .map_err(fail)?;
+                    let data = json!({"added": [], "removed": removed,
+                        "why": "the yes that added them was sent back"});
+                    insert_event(&tx, &you(EventKind::TaskFiles, Some(YOU), data)).map_err(fail)?;
+                }
+            }
+        }
         if d.action == DecideAction::Tick
             && let (Some(t), Some(n), Some(text)) = (&d.task, d.item, &d.text)
         {
@@ -945,8 +1051,13 @@ pub(super) fn organiser_items(
             }
             (None, None) => false,
         };
+        let own = match &n.question {
+            Some(q) => super::widen::asked(conn, project, q)?.is_some_and(|a| a.own_rules),
+            None => false,
+        };
         let plan = n.question.is_none() && view.is_some_and(|v| v.task.stage == Stage::Spec);
         let mine = may
+            && !own
             && !plan
             && !view.is_some_and(|v| v.approved)
             && !(n.reason == NeedsYouReason::Merge && policy.merges_ask)

@@ -253,10 +253,18 @@ pub(crate) fn look_for_repo(here: &Path) -> Repo {
             _ => false,
         }
     });
+    if moved_by_env {
+        return Repo::AskGit;
+    }
+    look_at_files(here)
+}
+
+/// [`look_for_repo`] when nothing in the environment changes git's answer.
+fn look_at_files(here: &Path) -> Repo {
     let in_git_dir = here
         .components()
         .any(|c| c.as_os_str().eq_ignore_ascii_case(".git"));
-    if moved_by_env || in_git_dir {
+    if in_git_dir {
         return Repo::AskGit;
     }
     for top in here.ancestors() {
@@ -558,7 +566,9 @@ mod tests {
         )
         .unwrap();
 
-        let settled = |d: &Path| !matches!(look_for_repo(d), Repo::AskGit);
+        // The files alone: a session's environment may have git settings, as the desktop app's
+        // worktree sessions do (GIT_CEILING_DIRECTORIES), and then git is always asked.
+        let settled = |d: &Path| !matches!(look_at_files(d), Repo::AskGit);
         for (dir, by_files) in [
             ("none", true),
             ("none/deep", true),
@@ -587,7 +597,7 @@ mod tests {
         // Nothing is remembered: a folder that becomes a repository is one at the next look.
         let later = base.join("none/deep");
         run(&later, &["init", "-q"]);
-        assert!(matches!(look_for_repo(&later), Repo::Main(g) if g == later.join(".git")));
+        assert!(matches!(look_at_files(&later), Repo::Main(g) if g == later.join(".git")));
         std::fs::remove_dir_all(&base).unwrap();
     }
 }

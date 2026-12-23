@@ -6,7 +6,7 @@
 //! answers "overlap": a false overlap only delays a task, a missed one lets two agents edit
 //! the same file.
 
-use globset::{Glob, GlobMatcher};
+use globset::{GlobBuilder, GlobMatcher};
 use std::cell::OnceCell;
 
 /// Any pattern of `a` could match a path some pattern of `b` matches.
@@ -77,7 +77,7 @@ impl Segment {
     /// A bad glob counts as matching (see the module note).
     fn matches(&self, name: &str) -> bool {
         self.glob
-            .get_or_init(|| Glob::new(&self.text).ok().map(|g| g.compile_matcher()))
+            .get_or_init(|| compile(&self.text))
             .as_ref()
             .is_none_or(|m| m.is_match(name))
     }
@@ -206,9 +206,16 @@ fn segment_covers(x: &str, y: &str) -> bool {
 
 /// A bad glob counts as matching (see the module note).
 fn glob_matches(glob: &str, segment: &str) -> bool {
-    Glob::new(glob)
-        .map(|g| g.compile_matcher().is_match(segment))
-        .unwrap_or(true)
+    compile(glob).is_none_or(|m| m.is_match(segment))
+}
+
+/// `None` for a bad glob. An empty choice counts, as in a shell: `a{,b}` names `a`.
+pub(super) fn compile(glob: &str) -> Option<GlobMatcher> {
+    GlobBuilder::new(glob)
+        .empty_alternates(true)
+        .build()
+        .ok()
+        .map(|g| g.compile_matcher())
 }
 
 /// The literal text before the first wildcard and after the last one.

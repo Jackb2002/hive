@@ -33,6 +33,8 @@ export type TaskView = {
   risk_by?: 'you' | 'hive'
   /** Why it asks the person whatever the autonomy setting. */
   asks?: string
+  /** Files added while it was being built (`widen_files`), oldest first; absent when none. */
+  widened?: { files: string[]; why: string; ts: string }[]
 }
 
 export type HiveQuestion = {

@@ -6,7 +6,7 @@ use crate::model::{Question, QuestionAbout, QuestionStatus};
 use crate::tools::{
     AddTaskInput, AnswerInput, AskInput, BoardRules, ClaimTaskInput, DecideInput, Decision,
     EditTaskInput, HiveTools, ListTasksInput, Listed, MoveTaskInput, Risks, Roundup, SetRulesInput,
-    TaskIdInput, TickInput, ToolResult,
+    TaskIdInput, TickInput, ToolResult, WidenInput, Widened, Widenings,
 };
 use rusqlite::{Transaction, TransactionBehavior};
 use serde_json::{Value, json};
@@ -214,6 +214,53 @@ impl SqliteStore {
         Ok(())
     }
 
+    /// Stores a new open question and sends `question.open`; the task's stage is the caller's.
+    pub(super) fn insert_question(
+        &self,
+        tx: &Connection,
+        project: &str,
+        input: &AskInput,
+        claim: Option<&Claim>,
+    ) -> ToolResult<String> {
+        let n: i64 = tx
+            .query_row(
+                "SELECT COALESCE(MAX(CAST(SUBSTR(id, 2) AS INTEGER)), 0) FROM questions WHERE project = ?1",
+                [project],
+                |r| r.get(0),
+            )
+            .map_err(storage)?;
+        let id = format!("Q{}", n + 1);
+        let about = match input.about.unwrap_or(QuestionAbout::Project) {
+            QuestionAbout::Project => "project",
+            QuestionAbout::Hive => "hive",
+        };
+        tx.execute(
+            "INSERT INTO questions (project, id, text, task, about, context, raised_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                project,
+                id,
+                input.question,
+                input.task,
+                about,
+                input.context,
+                time::now()
+            ],
+        )
+        .map_err(storage)?;
+        self.send(
+            tx,
+            self.event(
+                project,
+                EventKind::QuestionOpen,
+                input.task.as_deref(),
+                claim,
+                self.mark_worktree(json!({"id": id, "text": input.question})),
+            ),
+        )?;
+        Ok(id)
+    }
+
     pub(super) fn view(
         &self,
         tx: &Connection,
@@ -227,7 +274,7 @@ impl SqliteStore {
     }
 }
 
-fn find<'a>(rows: &'a [TaskRow], id: &str) -> ToolResult<&'a TaskRow> {
+pub(super) fn find<'a>(rows: &'a [TaskRow], id: &str) -> ToolResult<&'a TaskRow> {
     rows.iter()
         .find(|r| r.task.id == id)
         .ok_or_else(|| ToolError::UnknownTask(id.to_string()))
@@ -385,7 +432,10 @@ impl HiveTools for SqliteStore {
             let mut overlaps =
                 super::overlaps(tx, project, policy, Some(&input.id)).map_err(storage)?;
             let risks = load_risks(tx, project).map_err(storage)?;
-            Ok(Listed::new(view, &mut overlaps).with_risk(&risks))
+            let mut widened = super::widen::load_widened(tx, project).map_err(storage)?;
+            Ok(Listed::new(view, &mut overlaps)
+                .with_widened(&mut widened)
+                .with_risk(&risks))
         })
     }
 
@@ -512,36 +562,9 @@ impl HiveTools for SqliteStore {
         self.write(|tx, project, _| {
             let rows = load_tasks(tx, project).map_err(storage)?;
             let row = input.task.as_deref().map(|t| find(&rows, t)).transpose()?;
-            let n: i64 = tx
-                .query_row(
-                    "SELECT COALESCE(MAX(CAST(SUBSTR(id, 2) AS INTEGER)), 0) FROM questions WHERE project = ?1",
-                    [project],
-                    |r| r.get(0),
-                )
-                .map_err(storage)?;
-            let id = format!("Q{}", n + 1);
-            let about = match input.about.unwrap_or(QuestionAbout::Project) {
-                QuestionAbout::Project => "project",
-                QuestionAbout::Hive => "hive",
-            };
-            tx.execute(
-                "INSERT INTO questions (project, id, text, task, about, context, raised_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![project, id, input.question, input.task, about, input.context, time::now()],
-            )
-            .map_err(storage)?;
             let claims = open_claims(tx, project).map_err(storage)?;
             let claim = input.task.as_deref().and_then(|t| claims.get(t));
-            self.send(
-                tx,
-                self.event(
-                    project,
-                    EventKind::QuestionOpen,
-                    input.task.as_deref(),
-                    claim,
-                    self.mark_worktree(json!({"id": id, "text": input.question})),
-                ),
-            )?;
+            let id = self.insert_question(tx, project, &input, claim)?;
             if let Some(row) = row
                 && !matches!(row.task.stage, Stage::Spec | Stage::NeedsYou | Stage::Done)
             {
@@ -561,19 +584,37 @@ impl HiveTools for SqliteStore {
     }
 
     fn answer(&self, input: AnswerInput) -> ToolResult<Question> {
-        self.write(|tx, project, _| {
+        self.write(|tx, project, policy| {
             let q = question(tx, project, &input.id)?;
             if q.status == QuestionStatus::Answered {
                 return Err(ToolError::AlreadyAnswered(input.id.clone()));
             }
+            let claims = open_claims(tx, project).map_err(storage)?;
+            let claim = q.task.as_deref().and_then(|t| claims.get(t));
+            let mut text = input.text.clone();
+            // The person's yes to a request for more files adds them; a session's answer never
+            // does, since a child could answer its own question.
+            if self.actor.is_some()
+                && let Some(t) = &q.task
+                && super::widen::is_yes(&input.text, t)
+                && let Some(yes) = super::widen::say_yes(tx, project, &input.id, policy)?
+            {
+                if !yes.added.is_empty() {
+                    let data = json!({"added": yes.added, "why": yes.why});
+                    self.send(
+                        tx,
+                        self.event(project, EventKind::TaskFiles, Some(&yes.task), claim, data),
+                    )?;
+                    self.settle_widenings(tx, project, &yes.task, Some(&input.id))?;
+                }
+                text = format!("{} ({})", text.trim(), yes.note);
+            }
             tx.execute(
                 "UPDATE questions SET status = 'answered', answer = ?3, answered_at = ?4
                  WHERE project = ?1 AND id = ?2",
-                params![project, input.id, input.text, time::now()],
+                params![project, input.id, text, time::now()],
             )
             .map_err(storage)?;
-            let claims = open_claims(tx, project).map_err(storage)?;
-            let claim = q.task.as_deref().and_then(|t| claims.get(t));
             self.send(
                 tx,
                 self.event(
@@ -581,7 +622,7 @@ impl HiveTools for SqliteStore {
                     EventKind::QuestionAnswered,
                     q.task.as_deref(),
                     claim,
-                    json!({"id": input.id, "text": input.text}),
+                    json!({"id": input.id, "text": text}),
                 ),
             )?;
             question(tx, project, &input.id)
@@ -594,6 +635,14 @@ impl HiveTools for SqliteStore {
 
     fn risks(&self) -> ToolResult<Risks> {
         self.read(|tx, project, _| load_risks(tx, project))
+    }
+
+    fn widened(&self) -> ToolResult<Widenings> {
+        self.read(|tx, project, _| super::widen::load_widened(tx, project))
+    }
+
+    fn widen_files(&self, input: WidenInput) -> ToolResult<Widened> {
+        self.write(|tx, project, policy| self.widen_files_in(tx, project, input, policy))
     }
 
     fn decide(&self, input: DecideInput) -> ToolResult<Decision> {

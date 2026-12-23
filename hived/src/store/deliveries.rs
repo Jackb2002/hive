@@ -48,6 +48,7 @@ pub fn mark_unverified(e: &mut Event) {
             | EventKind::MergeApproved
             | EventKind::TaskTick
             | EventKind::NeedsYou
+            | EventKind::TaskFiles
     ) || e.agent.as_deref() == Some(YOU)
     {
         if !e.data.is_object() {

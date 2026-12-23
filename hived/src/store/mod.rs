@@ -20,6 +20,7 @@ pub mod overlap;
 mod state;
 pub mod time;
 mod tools_impl;
+mod widen;
 
 pub use board_edit::BoardImport;
 pub use deliveries::mark_unverified;
