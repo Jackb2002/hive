@@ -538,6 +538,11 @@ fn dollar_and_bracket_names_are_ordinary_and_dot_wildcards_are_not() {
         "[.]/[.]/hive.toml",
         "[.]/hooks/a",
         "docs/??/x",
+        "{,x}/hive.toml",
+        ".claude/{,x}/settings.json",
+        "scripts/{,x}/gate.sh",
+        "docs/{,sub}/a.ts",
+        "docs/{a,}/{,b}/c.ts",
     ] {
         let e = t1.widen_files(input("T1", &[glob], "why")).unwrap_err();
         assert!(matches!(e, ToolError::BadTask(_)), "{glob}: {e}");
@@ -661,8 +666,20 @@ fn a_yes_sent_back_takes_out_what_it_added_and_no_more() {
     assert_eq!(status, "open");
     // A grant of something else leaves it so.
     assert!(widen(&t1, "T1", &["docs/x.md"]).granted);
-    let again = widen(&t1, "T1", &["ui/a.ts", "ui/b.ts"]);
-    assert!(again.granted, "{:?}", again.refused);
+    // Nor does asking again get round the person, in the same words or others.
+    for globs in [
+        &["ui/a.ts", "ui/b.ts"][..],
+        &["ui/a.ts"],
+        &["ui/*.ts", "docs/y.md"],
+    ] {
+        let again = widen(&t1, "T1", globs);
+        assert!(!again.granted, "{globs:?}");
+        assert_eq!(again.question.unwrap().id, q);
+    }
+    assert_eq!(p.files("T1"), strings(&["core/**", "ui/b.ts", "docs/x.md"]));
+    p.org
+        .act_answer("kiln", &q, "Yes: add to T1's files".into())
+        .unwrap();
     // A later grant of the same glob shows again.
     let widened = HiveTools::widened(&*p.org).unwrap();
     assert_eq!(widened["T1"].last().unwrap().files, strings(&["ui/a.ts"]));

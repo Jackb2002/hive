@@ -103,6 +103,11 @@ fn from_root(glob: &str) -> ToolResult<String> {
         // `*` and `**` take no dot entry.
         if !cut && !["*", "**"].contains(part) && part.contains(['*', '?', '[', '{']) {
             match overlap::compile(part) {
+                // `.claude/{,x}/settings.json` is also `.claude/settings.json`, one folder
+                // fewer than the pattern check counts.
+                Some(g) if g.is_match("") => {
+                    return bad("a name in it can be empty: give each path on its own");
+                }
                 Some(g) if !g.is_match("..") => {
                     if g.is_match(".") {
                         dots.push(i);
@@ -194,6 +199,35 @@ pub(super) fn asked(conn: &Connection, project: &str, id: &str) -> rusqlite::Res
         },
     )
     .optional()
+}
+
+/// The open question of `task` whose yes the person sent back and whose globs meet `globs`.
+fn sent_back(
+    conn: &Connection,
+    project: &str,
+    task: &str,
+    globs: &[String],
+) -> rusqlite::Result<Option<String>> {
+    let open: Vec<(String, Vec<String>)> = conn
+        .prepare(&format!(
+            "SELECT q.id, q.globs FROM questions q
+             WHERE q.project = ?1 AND q.task = ?2 AND q.status = 'open' AND q.globs IS NOT NULL
+               AND EXISTS (
+                 SELECT 1 FROM events r
+                 JOIN events d ON d.project = r.project AND d.id = json_extract(r.data, '$.event')
+                 WHERE r.project = q.project AND r.kind = 'decision.returned'
+                   AND json_extract(r.data, '$.{UNVERIFIED}') IS NULL
+                   AND json_extract(d.data, '$.question') = q.id)
+             ORDER BY q.raised_at, q.id"
+        ))?
+        .query_map(params![project, task], |r| {
+            Ok((r.get(0)?, json_list(r.get(1)?)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(open
+        .into_iter()
+        .find(|(_, asked)| overlap::lists_overlap(asked, globs))
+        .map(|(id, _)| id))
 }
 
 /// What a yes did: the globs it added to `task` (for a `task.files` event, which is the
@@ -361,6 +395,17 @@ impl SqliteStore {
         if added.is_empty() {
             self.settle_widenings(tx, project, &input.id, None)?;
             return self.widened_answer(tx, project, &input.id, policy, added, vec![]);
+        }
+
+        // The person took these back: they answer first, though nothing else is in the way now.
+        if let Some(id) = sent_back(tx, project, &input.id, &added).map_err(storage)? {
+            let mut answer = self.widened_answer(tx, project, &input.id, policy, vec![], vec![])?;
+            answer.granted = false;
+            answer.refused = Some(format!(
+                "the person sent back the yes to {id}, so they answer it first"
+            ));
+            answer.question = Some(question(tx, project, &id)?);
+            return Ok(answer);
         }
 
         let clashes = Running::new(&rows, policy).clashes(&only(row, &added));
