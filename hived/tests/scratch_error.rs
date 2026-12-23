@@ -9,7 +9,6 @@ use hived::mcp::Unavailable;
 use hived::tools::{HiveTools, ListTasksInput, ToolError};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 
@@ -36,14 +35,6 @@ impl Drop for TempDir {
     }
 }
 
-fn spare_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 /// Starts `hived --mcp` in `dir` with `HOME=home` and `HIVE_DB=db`, calls each tool in `calls`,
 /// then kills it. Returns each call's (isError, text).
 fn call_tools(dir: &Path, home: &Path, db: &Path, calls: &[(&str, Value)]) -> Vec<(bool, String)> {
@@ -52,7 +43,7 @@ fn call_tools(dir: &Path, home: &Path, db: &Path, calls: &[(&str, Value)]) -> Ve
         .current_dir(dir)
         .env("HOME", home)
         .env("HIVE_DB", db)
-        .env("HIVE_PORT", spare_port().to_string())
+        .env("HIVE_PORT", support::spare_port().to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

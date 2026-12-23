@@ -8,7 +8,6 @@ mod support;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 
@@ -49,14 +48,6 @@ fn make_project(root: &Path) -> PathBuf {
     project
 }
 
-fn spare_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 /// What one `hived --mcp` run did: the answer to a `list_tasks` call, and its stderr.
 struct Run {
     answer: String,
@@ -80,7 +71,7 @@ fn run_with(
     support::clear_env(&mut cmd);
     cmd.arg("--mcp")
         .current_dir(project)
-        .env("HIVE_PORT", spare_port().to_string())
+        .env("HIVE_PORT", support::spare_port().to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

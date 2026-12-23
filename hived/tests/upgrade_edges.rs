@@ -30,14 +30,6 @@ fn nanos() -> u128 {
         .as_nanos()
 }
 
-fn spare_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 struct Scratch {
     dir: PathBuf,
     port: u16,
@@ -59,7 +51,7 @@ impl Scratch {
         .unwrap();
         Scratch {
             dir,
-            port: spare_port(),
+            port: support::spare_port(),
         }
     }
 

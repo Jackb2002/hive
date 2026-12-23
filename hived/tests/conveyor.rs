@@ -16,7 +16,7 @@ use hived::tools::{
 };
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::net::{SocketAddr, TcpListener};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -953,11 +953,7 @@ async fn the_routes_carry_risk_and_conveyor_and_take_send_backs() {
 
 /// Runs `hived --mcp` in `dir` against the project's database and makes `calls`.
 fn mcp(p: &Project, dir: &Path, calls: &[(&str, Value)]) -> Vec<Value> {
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = support::spare_port();
     let mut child = support::hived()
         .arg("--mcp")
         .current_dir(dir)

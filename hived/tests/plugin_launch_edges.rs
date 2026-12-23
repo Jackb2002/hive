@@ -7,7 +7,6 @@ mod support;
 
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -81,11 +80,7 @@ fn launch(cwd: &Path, dirs: &[PathBuf], tmp: &Path) -> Command {
         .map(|d| d.join(&exe))
         .find(|p| p.is_file())
         .unwrap_or_else(|| panic!("no {exe} on PATH"));
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = support::spare_port();
     let mut cmd = Command::new(found);
     cmd.args(args)
         .current_dir(cwd)

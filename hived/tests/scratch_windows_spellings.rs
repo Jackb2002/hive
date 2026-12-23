@@ -9,7 +9,6 @@ mod support;
 
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -43,14 +42,6 @@ impl Drop for TempDir {
     }
 }
 
-fn spare_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 fn project_at(dir: &Path, name: &str) {
     std::fs::create_dir_all(dir).unwrap();
     std::fs::write(
@@ -74,7 +65,7 @@ fn list_tasks(cwd: &Path, home: &Path, hive_db: Option<&Path>) -> (bool, String)
     cmd.arg("--mcp")
         .current_dir(cwd)
         .env("HOME", home)
-        .env("HIVE_PORT", spare_port().to_string())
+        .env("HIVE_PORT", support::spare_port().to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(std::fs::File::create(&err).unwrap());

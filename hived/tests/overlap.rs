@@ -13,7 +13,7 @@ use hived::tools::{
 };
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::net::{SocketAddr, TcpListener};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -482,11 +482,7 @@ fn the_mcp_tools_answer_with_the_warning() {
         s.import_board("kiln", &board::parse(BOARD).unwrap())
             .unwrap();
     }
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = support::spare_port();
     let mut child = support::hived()
         .arg("--mcp")
         .current_dir(&p.root)

@@ -527,14 +527,6 @@ fn the_import_runs_once_and_the_database_wins() {
 
 // --- hived --mcp and hived export, end to end -------------------------------------------
 
-fn spare_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 /// Starts `hived --mcp` in `project`, makes the calls, hangs up; returns the answers' JSON
 /// and stderr.
 fn mcp_session(project: &Path, db: &Path, calls: &[(&str, Value)]) -> (Vec<Value>, String) {
@@ -542,7 +534,7 @@ fn mcp_session(project: &Path, db: &Path, calls: &[(&str, Value)]) -> (Vec<Value
         .arg("--mcp")
         .current_dir(project)
         .env("HIVE_DB", db)
-        .env("HIVE_PORT", spare_port().to_string())
+        .env("HIVE_PORT", support::spare_port().to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
