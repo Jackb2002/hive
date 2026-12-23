@@ -350,7 +350,7 @@ async fn presets_route() {
         .iter()
         .map(|p| p["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["prototype", "careful", "ui-heavy"]);
+    assert_eq!(names, ["prototype", "careful", "ui-heavy", "autonomous"]);
     for p in ps.as_array().unwrap() {
         assert!(!p["title"].as_str().unwrap().is_empty(), "{p}");
         assert!(!p["summary"].as_str().unwrap().is_empty(), "{p}");
@@ -361,6 +361,7 @@ async fn presets_route() {
     }
     assert_eq!(ps[0]["title"], "Quick prototype");
     assert_eq!(ps[2]["title"], "UI-heavy");
+    assert_eq!(ps[3]["title"], "Autonomous");
 }
 
 /// A preset applied through the editor: each of its values set on top of a project's file.

@@ -2018,8 +2018,10 @@ const SETTING_DEFAULTS = {
 const NUMBER_KEYS = { "checks.max_stop_retries": [0, 20], "organiser.max_children": [1, 32] };
 // Sections a preset sets; checks, files and the project's name stay yours.
 const PRESET_SECTIONS = ["roles", "workflow", "organiser"];
-// A preset leaves these as they are: it must never turn conveyor on.
-const PRESET_KEEPS = new Set(["organiser.conveyor", "organiser.autonomy", "organiser.push_after_merge"]);
+// That includes conveyor, autonomy and push. Presets used to leave those alone so that none could turn
+// conveyor on; Autonomous does turn it on, because the person picks it and presses Save (filling the
+// form writes nothing), and so the others have to turn it off again.
+const ALWAYS_ASKS = "possible data loss, money, publishing, security and its own rules, checks it can't fix and unclear specs";
 const AUTONOMY = [
   ["careful", "Careful", "Only low-risk tasks"],
   ["balanced", "Balanced", "Low and medium risk"],
@@ -2061,6 +2063,12 @@ function formFrom(values) {
 function changedKeys(st) {
   return Object.keys(st.form).filter((k) => st.form[k] !== st.orig[k]);
 }
+const presetKeys = () => Object.keys(SETTING_DEFAULTS).filter((k) => PRESET_SECTIONS.includes(k.split(".")[0]));
+/** What to keep when a changed hive.toml is loaded: after a fill, all the preset set, or a file that
+    has since turned conveyor on would keep it on under a form filled from Careful. */
+function editsToKeep(st) {
+  return { keys: [...new Set([...changedKeys(st), ...(st.filled ? presetKeys() : [])])], form: { ...st.form } };
+}
 
 /** Whether the project's hive.toml has `[workflow] approve_plans = "yes"`; unreadable reads as no. */
 async function approvePlans(name) {
@@ -2077,13 +2085,15 @@ async function loadSettings(keepEdits) {
   const prev = S.settings && S.settings.name === name ? S.settings : null;
   const st = {
     name, loading: true, error: null, toml: "", etag: null, orig: {}, form: {},
-    presets: prev ? prev.presets : null, presetErr: prev ? prev.presetErr : null, preset: prev ? prev.preset : "",
+    presets: prev ? prev.presets : null, presetErr: prev ? prev.presetErr : null,
+    // Picked in the list, and the one the form was last filled from: picking alone changes nothing.
+    preset: keepEdits && prev ? prev.preset : "", filled: keepEdits && prev ? prev.filled : "",
     saving: false, msg: null, conflict: false,
   };
   S.settings = st;
   renderSettings();
   if (!st.presets) {
-    getJSON("/api/presets").then((p) => { st.presets = p; if (!st.preset && p.length) st.preset = p[0].name; },
+    getJSON("/api/presets").then((p) => { st.presets = p; },
       (e) => { st.presetErr = e.message; }).then(() => { if (S.settings === st) keepFocus(renderSettings); });
   }
   try {
@@ -2095,7 +2105,9 @@ async function loadSettings(keepEdits) {
     st.form = { ...st.orig };
     if (keepEdits) {
       for (const k of keepEdits.keys) st.form[k] = keepEdits.form[k];
-      st.msg = { ok: true, text: `Loaded the new hive.toml and kept your ${plural(keepEdits.keys.length, "change")}. Check, then Save.` };
+      const n = changedKeys(st).length;
+      st.msg = { ok: true, text: n ? `Loaded the new hive.toml and kept your ${plural(n, "change")}. Check, then Save.`
+        : "Loaded the new hive.toml. It already has your changes." };
     }
   } catch (e) {
     if (S.settings !== st) return;
@@ -2128,7 +2140,7 @@ async function saveSettings() {
     await send("PUT", `/api/projects/${enc(st.name)}/settings`, { values, etag: st.etag });
     if (S.settings !== st) return;
     await loadSettings();
-    S.settings.msg = { ok: true, text: `Saved ${plural(keys.length, "setting")} to hive.toml.` };
+    S.settings.msg = { ok: true, text: `Saved ${plural(keys.length, "setting")} to hive.toml. Commit that file: merges wait while it has uncommitted changes, and new sessions start from the commit.` };
     keepFocus(renderSettings);
     return;
   } catch (e) {
@@ -2142,17 +2154,58 @@ async function saveSettings() {
   keepFocus(renderSettings);
 }
 
+// What hived calls `merges_ask`, the other way round: with these a clean review is merged unasked.
+const mergesUnasked = (f) => f["workflow.needs_you"] === "failures" || f["workflow.needs_you"] === "manual-checks";
+
+/** With conveyor on and hands-off: what the form's values would run without asking, and what still asks. */
+function unaskedText(f) {
+  if (f["organiser.conveyor"] !== "on" || f["organiser.autonomy"] !== "hands-off") return "";
+  const merges = mergesUnasked(f);
+  const runs = ["starts"];
+  if (merges) {
+    runs.push("is merged");
+    if (f["organiser.push_after_merge"] === "yes") runs.push("is pushed");
+    if (f["organiser.archive_after_merge"] === "yes") runs.push("is archived");
+  }
+  const last = runs.pop();
+  const list = runs.length ? `${runs.join(", ")} and ${last}` : last;
+  return [
+    `With these settings, every task ${list} without asking you.`,
+    merges ? "" : "You still approve each merge.",
+    f["workflow.approve_plans"] === "yes" ? "You still approve each plan." : "",
+    `It still asks about ${ALWAYS_ASKS}, and checks only you can do.`,
+  ].filter(Boolean).join(" ");
+}
+
+/** A warning while the form's values would merge with no check to catch a bad change. Never blocks Save. */
+function noCheckText(f) {
+  if (!mergesUnasked(f) || String(f["checks.on_stop"]).trim()) return "";
+  return "Warning: no check is set, so nothing would catch a bad change before it is merged. Add one under Checks, “Before an agent stops”.";
+}
+
+/** What filling the form from a preset switched off, so leaving Autonomous is seen to work. */
+function turnedOffText(before, after) {
+  const off = [];
+  if (before["organiser.conveyor"] === "on" && after["organiser.conveyor"] !== "on") off.push("Conveyor");
+  if (before["organiser.push_after_merge"] === "yes" && after["organiser.push_after_merge"] !== "yes") off.push("Push after merge");
+  const said = off.length ? [`Turned off in the form: ${off.join(" and ")}.`] : [];
+  if (before["organiser.autonomy"] !== "careful" && after["organiser.autonomy"] === "careful") {
+    said.push("How much runs unasked is back to Careful (only low-risk tasks).");
+  }
+  return said.join(" ");
+}
+
 function applyPreset() {
   const st = S.settings;
   const p = (st.presets || []).find((x) => x.name === st.preset);
   if (!p) return;
   const vals = parseToml(p.toml);
-  for (const k of Object.keys(SETTING_DEFAULTS)) {
-    if (!PRESET_SECTIONS.includes(k.split(".")[0]) || PRESET_KEEPS.has(k)) continue;
-    st.form[k] = k in vals ? String(vals[k]) : SETTING_DEFAULTS[k];
-  }
+  const before = { ...st.form };
+  for (const k of presetKeys()) st.form[k] = k in vals ? String(vals[k]) : SETTING_DEFAULTS[k];
+  st.filled = p.name;
   st.form["roles.enabled"] = normRoles(st.form["roles.enabled"]);
-  st.msg = { ok: true, text: `Filled roles, involvement and parallel work from “${p.title}”. Your checks and files are unchanged. Review, then Save.` };
+  const off = turnedOffText(before, st.form);
+  st.msg = { ok: true, text: `Filled roles, involvement and parallel work from “${p.title}”. ${off ? `${off} ` : ""}Your checks and files are unchanged. Review, then Save.` };
   st.conflict = false;
   keepFocus(renderSettings);
 }
@@ -2193,14 +2246,19 @@ function renderSaveBar() {
   if (!bar) return;
   const st = S.settings;
   const n = st.loading || st.error ? 0 : changedKeys(st).length;
+  // Said twice, in the Checks panel and beside Save; here so it follows the form as it is typed.
+  const warn = st.loading || st.error ? "" : noCheckText(st.form);
+  const inForm = $("nocheck");
+  if (inForm) { inForm.textContent = warn; inForm.hidden = !warn; }
   put(bar,
+    warn ? h("div", { class: "act-msg bad savebar-warn" }, warn) : null,
     h("div", { class: "savebar-msg" },
       st.msg ? h("span", { class: `act-msg ${st.msg.ok ? "ok" : "bad"}`, role: st.msg.ok ? "status" : "alert" }, st.msg.ok ? `✓ ${st.msg.text}` : st.msg.text) : null,
-      st.conflict ? h("button", { class: "btn", type: "button", onclick: () => loadSettings({ keys: changedKeys(st), form: { ...st.form } }) }, "Load the new file, keep my changes") : null,
+      st.conflict ? h("button", { class: "btn", type: "button", onclick: () => loadSettings(editsToKeep(st)) }, "Load the new file, keep my changes") : null,
       n ? h("span", { class: "muted" }, `${plural(n, "unsaved change")}`) : null,
       !st.msg && !n && !st.loading && !st.error ? h("span", { class: "faint" }, "No changes") : null),
     h("div", { class: "act-row" },
-      h("button", { class: "btn quiet", type: "button", disabled: !n || st.saving, onclick: () => { st.form = { ...st.orig }; st.msg = null; st.conflict = false; keepFocus(renderSettings); } }, "Discard"),
+      h("button", { class: "btn quiet", type: "button", disabled: !n || st.saving, onclick: () => { st.form = { ...st.orig }; st.filled = ""; st.msg = null; st.conflict = false; keepFocus(renderSettings); } }, "Discard"),
       h("button", { class: "btn primary", type: "button", disabled: !n || st.saving || st.conflict, onclick: saveSettings }, st.saving ? "Saving…" : "Save")));
 }
 
@@ -2222,6 +2280,7 @@ function renderSettings() {
   const enabled = new Set(roleList(f["roles.enabled"]));
   const unknownRoles = [...enabled].filter((r) => !ROLE_LABEL[r]);
   const preset = (st.presets || []).find((p) => p.name === st.preset);
+  const unasked = unaskedText(f);
   const needsOpts = NEEDS_YOU.some(([v]) => v === f["workflow.needs_you"]) ? NEEDS_YOU
     : [...NEEDS_YOU, [f["workflow.needs_you"], `“${f["workflow.needs_you"]}”`, "Set by hand; hive doesn't know this value."]];
 
@@ -2236,9 +2295,12 @@ function renderSettings() {
         : !st.presets ? h("p", { class: "muted small" }, "Loading presets…")
           : h("div", { class: "preset-row" },
             h("select", { "aria-label": "Preset", "data-fk": "set:preset", onchange: (e) => { st.preset = e.target.value; keepFocus(renderSettings); } },
+              h("option", { value: "", selected: !preset }, "Choose a preset…"),
               st.presets.map((p) => h("option", { value: p.name, selected: p.name === st.preset }, p.title))),
             h("button", { class: "btn", type: "button", disabled: !preset, onclick: applyPreset }, "Fill the form"),
-            preset ? h("p", { class: "hint" }, preset.summary) : null)),
+            preset ? h("p", { class: "hint" }, preset.summary) : null,
+            preset && st.filled !== preset.name ? h("p", { id: "notfilled", class: "hint" }, "Not applied yet: press “Fill the form”, then Save.") : null),
+      unasked ? h("p", { id: "unasked", class: "unasked" }, unasked) : null),
 
     h("section", { class: "panel", "aria-label": "Roles" },
       h("h2", null, "Roles"),
@@ -2315,13 +2377,14 @@ function renderSettings() {
           h("label", { class: `choice${f["organiser.autonomy"] === v ? " on" : ""}` },
             h("input", { type: "radio", name: "autonomy", value: v, checked: f["organiser.autonomy"] === v, "data-fk": `set:autonomy:${v}`, onchange: () => setForm("organiser.autonomy", v, true) }),
             h("span", null, h("span", { class: "lbl" }, label), h("span", { class: "hint" }, hint))))),
-        h("span", { class: "hint" }, "Whatever you pick, hive always asks about possible data loss, money, publishing, security and its own rules, checks it can't fix and unclear specs.")),
+        h("span", { class: "hint" }, `Whatever you pick, hive always asks about ${ALWAYS_ASKS}.`)),
       yesNo("organiser.push_after_merge", "Push after merge", "Only used by conveyor.")),
 
     h("section", { class: "panel", "aria-label": "Checks" },
       h("h2", null, "Checks"),
       textField("checks.on_edit", "After each edit", "Fast: formatting. Runs after every file edit.", { class: "mono", placeholder: "cargo fmt --all" }),
       textField("checks.on_stop", "Before an agent stops", "Lint and tests. Must pass before an agent can finish.", { class: "mono", placeholder: "cargo clippy … && cargo test" }),
+      h("div", { id: "nocheck", class: "act-msg bad", hidden: true }),
       h("label", { class: `field narrow${f["checks.max_stop_retries"] !== st.orig["checks.max_stop_retries"] ? " changed" : ""}` },
         h("span", { class: "lbl" }, "Retries"),
         h("input", {

@@ -378,6 +378,8 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--focus); }
 .lbl { font-weight: 600; display: block; }
 .preset-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .preset-row .hint { flex-basis: 100%; margin: 0; font-size: 12.5px; color: var(--muted); }
+.unasked { margin: 0; font-size: 12.5px; }
+.savebar-warn { flex-basis: 100%; }
 .settings select, .settings input[type="text"], .settings input[type="number"] {
   font: inherit; font-size: 13px; color: var(--text); background: var(--panel-2);
   border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px;

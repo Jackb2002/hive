@@ -81,7 +81,7 @@ Two separate things decide what runs unasked:
 | `balanced` | Low and medium | High |
 | `hands-off` | Every level | Only what [always asks](#what-always-asks) |
 
-"Runs" means hive starts the task when it's ready and a slot is free, settles its questions, checks and decisions first ([below](#answer-first)), and merges it. hived holds the organiser to the setting: it refuses the calls the setting doesn't allow. No session may change `autonomy` or turn conveyor on.
+"Runs" means hive starts the task when it's ready and a slot is free, settles its questions, checks and decisions first ([below](#answer-first)), and merges it. hived holds the organiser to the setting: it refuses the calls the setting doesn't allow. No session may change `autonomy` or turn conveyor on. The person can set all of it at once with the [Autonomous preset](../settings.md#autonomous-and-its-safeguards).
 
 Settings that ask still ask, whatever the autonomy: `[workflow] needs_you = "every-merge"` (the default) keeps every merge yours, `approve_plans = "yes"` every plan, `archive_after_merge = "no"` the archiving.
 

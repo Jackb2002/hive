@@ -50,13 +50,17 @@ archive_after_merge = "yes"
     },
   };
 
+  // What the three attended presets set so that leaving Autonomous turns it off.
+  const ASKS_AS_BEFORE = { "organiser.overlap": "refuse", "organiser.conveyor": "off", "organiser.autonomy": "careful", "organiser.push_after_merge": "no" };
   const PRESETS = [
     ["prototype", "Quick prototype", "Trying an idea fast: Developer and Tester only; you're involved for failures only; up to 4 in parallel.",
-      { "roles.enabled": "developer, tester", "workflow.needs_you": "failures", "workflow.approve_plans": "no", "organiser.max_children": 4, "organiser.archive_after_merge": "yes" }],
+      { "roles.enabled": "developer, tester", "workflow.needs_you": "failures", "workflow.approve_plans": "no", "organiser.max_children": 4, "organiser.archive_after_merge": "yes", ...ASKS_AS_BEFORE }],
     ["careful", "Careful", "Shared or long-lived code: every role except Designer; you approve plans and every merge; 2 in parallel.",
-      { "roles.enabled": "product, architect, developer, tester, reviewer, analyst, writer", "workflow.needs_you": "every-merge", "workflow.approve_plans": "yes", "organiser.max_children": 2, "organiser.archive_after_merge": "yes" }],
+      { "roles.enabled": "product, architect, developer, tester, reviewer, analyst, writer", "workflow.needs_you": "every-merge", "workflow.approve_plans": "yes", "organiser.max_children": 2, "organiser.archive_after_merge": "yes", ...ASKS_AS_BEFORE }],
     ["ui-heavy", "UI-heavy", "Apps like kiln: Designer on, design review on UI tasks, manual checks on; 3 in parallel.",
-      { "roles.enabled": "product, architect, designer, developer, tester, reviewer, analyst", "roles.designer": "senior", "workflow.needs_you": "manual-checks", "workflow.approve_plans": "yes", "workflow.design_review": "ui-tasks", "organiser.max_children": 3, "organiser.archive_after_merge": "yes" }],
+      { "roles.enabled": "product, architect, designer, developer, tester, reviewer, analyst", "roles.designer": "senior", "workflow.needs_you": "manual-checks", "workflow.approve_plans": "yes", "workflow.design_review": "ui-tasks", "organiser.max_children": 3, "organiser.archive_after_merge": "yes", ...ASKS_AS_BEFORE }],
+    ["autonomous", "Autonomous", "Running unattended: every role; every task starts, merges, is pushed and archived without asking, apart from what always asks; up to 4 in parallel.",
+      { "roles.enabled": "product, architect, designer, developer, tester, reviewer, analyst, writer", "workflow.needs_you": "failures", "workflow.approve_plans": "no", "organiser.max_children": 4, "organiser.archive_after_merge": "yes", "organiser.overlap": "rebase", "organiser.conveyor": "on", "organiser.autonomy": "hands-off", "organiser.push_after_merge": "yes" }],
   ].map(([name, title, summary, v]) => {
     const base = { "project.name": "my-project", "project.spec": "PLAN.md", "project.serial_files": "", "checks.on_edit": "", "checks.on_stop": "", "checks.max_stop_retries": 3, ...v };
     return { name, title, summary, toml: `# hive preset: ${title}. Settings: docs/settings.md\n` + Object.entries(base).reduce((t, [k, val]) => setKey(t, k, val), "") };

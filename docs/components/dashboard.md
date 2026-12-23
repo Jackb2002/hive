@@ -60,7 +60,7 @@ Everything else should flow without you. Time spent in this lane is the main mea
 Plain HTML and a small script served by hived; live updates from `/api/projects/{p}/stream`. No build step, so agents can change it easily.
 
 ## Actions (v2)
-On needs-you items, cards and the task panel: tick a manual check, answer a question, approve a merge (with a note), send a task back to building, release a claim. On `spec` cards, approve a plan (when `approve_plans` is `yes`). Each sends the token from the page ([v2 contract](../v2-plan.md#safety-for-write-routes)); errors show hived's own text. A settings screen (`#/p/<project>/settings`) edits `hive.toml` with presets. `?demo` fakes the write routes in the page for trying the UI without a real project.
+On needs-you items, cards and the task panel: tick a manual check, answer a question, approve a merge (with a note), send a task back to building, release a claim. On `spec` cards, approve a plan (when `approve_plans` is `yes`). Each sends the token from the page ([v2 contract](../v2-plan.md#safety-for-write-routes)); errors show hived's own text. A settings screen (`#/p/<project>/settings`) edits `hive.toml` with presets ([Autonomous](../settings.md#autonomous-and-its-safeguards) says what will run unasked and warns when no check is set). `?demo` fakes the write routes in the page for trying the UI without a real project.
 
 ## Editing the board (T24)
 The board lives only in hived, so the dashboard is where a person changes it by hand (a session can too, through the [tools](skills.md#hive-needs-hived)). Each form sends the token, shows hived's own error text, and leaves stages, claims and ticks alone.
