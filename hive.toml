@@ -6,7 +6,7 @@ serial_files = "hived/Cargo.toml, hived/Cargo.lock"
 
 [checks]
 on_edit = "cd hived && cargo fmt"
-on_stop = "for f in scripts/*.sh; do bash -n $f || exit 1; done && cd hived && cargo clippy --all-targets -- -D warnings && cargo test"
+on_stop = "bash scripts/run-checks.sh"
 max_stop_retries = 3
 
 [organiser]
