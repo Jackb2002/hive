@@ -1,24 +1,24 @@
-//! `widen_files`: a claimed task asks for files outside its `files`
-//! (docs/hived-contract.md#asking-for-more-files).
+//! `widen_files`: a claimed task asks for files outside its `files`, and what a yes to the
+//! question a refusal leaves does (docs/hived-contract.md#asking-for-more-files).
 
 use super::board_edit::{files, one_line};
 use super::deliveries::UNVERIFIED;
 use super::tools_impl::{find, question};
 use super::*;
 use crate::event::EventKind;
-use crate::model::{Question, QuestionStatus};
+use crate::model::Question;
 use crate::tools::{AskInput, Listed, ToolResult, WidenInput, Widened, Widening, Widenings};
 use serde_json::json;
 
 /// The grants of every task that has any, oldest first: each `task.files` hived wrote itself,
-/// less the globs since taken out of `files`.
+/// less the globs since taken out of `files`. A glob granted twice is under its latest grant.
 pub(crate) fn load_widened(conn: &Connection, project: &str) -> rusqlite::Result<Widenings> {
     let mut stmt = conn.prepare(&format!(
         "SELECT e.task, e.ts, e.data, t.files FROM events e
          JOIN tasks t ON t.project = e.project AND t.id = e.task
          WHERE e.project = ?1 AND e.kind = 'task.files'
            AND json_extract(e.data, '$.{UNVERIFIED}') IS NULL
-         ORDER BY e.id"
+         ORDER BY e.id DESC"
     ))?;
     let rows = stmt.query_map([project], |r| {
         Ok((
@@ -29,12 +29,17 @@ pub(crate) fn load_widened(conn: &Connection, project: &str) -> rusqlite::Result
         ))
     })?;
     let mut out = Widenings::new();
+    let mut seen: HashSet<(String, String)> = HashSet::new();
     for row in rows {
         let (task, ts, data, now) = row?;
         let Ok(data) = serde_json::from_str::<crate::event::FilesData>(&data) else {
             continue;
         };
-        let files: Vec<String> = data.added.into_iter().filter(|f| now.contains(f)).collect();
+        let files: Vec<String> = data
+            .added
+            .into_iter()
+            .filter(|f| now.contains(f) && seen.insert((task.clone(), f.clone())))
+            .collect();
         if !files.is_empty() {
             out.entry(task).or_default().push(Widening {
                 files,
@@ -43,20 +48,221 @@ pub(crate) fn load_widened(conn: &Connection, project: &str) -> rusqlite::Result
             });
         }
     }
+    out.values_mut().for_each(|grants| grants.reverse());
     Ok(out)
 }
 
-/// The globs of `asked` that `has` doesn't cover yet, without repeats. A `..` is never taken
-/// as covered: it may lead out of what covers it on paper.
-fn not_covered(has: &[String], asked: Vec<String>) -> Vec<String> {
+/// `glob` as a path from the project root, `./` and doubled slashes dropped (on Windows `\\`
+/// is a slash). `BadTask` for one that could name a file some other way, which the check of
+/// hive's own rules wouldn't see through.
+fn from_root(glob: &str) -> ToolResult<String> {
+    let bad = |why: &str| {
+        Err(ToolError::BadTask(format!(
+            "`{glob}` isn't a plain path from the project root: {why}"
+        )))
+    };
+    if !cfg!(windows) && glob.contains('\\') {
+        return bad("it has a `\\`");
+    }
+    let path = glob.replace('\\', "/");
+    if path.starts_with(['/', '~']) {
+        return bad("it starts outside the project");
+    }
+    if path.contains([':', '$']) {
+        return bad("it has a `:` or `$`");
+    }
+    let parts: Vec<&str> = path
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+    if parts.is_empty() {
+        return bad("it names no file");
+    }
+    // A folder inside braces cuts them apart here; such a glob is refused as hive's own.
+    let cut = super::conveyor::folder_in_braces(&path);
+    for part in &parts {
+        // `..` itself is left to the check of hive's own rules, which refuses it.
+        if *part != ".." && part.ends_with(['.', ' ']) {
+            return bad("a name in it ends with a dot or a space");
+        }
+        let short = part
+            .split('~')
+            .skip(1)
+            .any(|rest| rest.starts_with(|c: char| c.is_ascii_digit() || "*?[{".contains(c)));
+        if short {
+            return bad("it has a Windows short name");
+        }
+        // A leading `*` takes no dot entry.
+        if !cut && !part.starts_with('*') && part.contains(['*', '?', '[', '{']) {
+            let dots = globset::Glob::new(part).map_or(true, |g| {
+                let g = g.compile_matcher();
+                g.is_match(".") || g.is_match("..")
+            });
+            if dots {
+                return bad("a wildcard or brace in it can stand for `.` or `..`");
+            }
+        }
+    }
+    Ok(parts.join("/"))
+}
+
+/// Whether only the person, the organiser or a yes may add `glob` to a claimed task: it could
+/// change hive's own rules, or is written so that hive can't tell.
+pub(super) fn never_for_a_builder(glob: &str) -> bool {
+    from_root(glob).map_or(true, |g| super::conveyor::never_widens(&[g]))
+}
+
+/// The globs of `asked` that `has` doesn't list or cover yet, without repeats. A `..` is never
+/// taken as covered: it may lead out of what covers it on paper.
+pub(super) fn not_covered(has: &[String], asked: Vec<String>) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     for g in asked {
-        let covered = !g.contains("..") && has.iter().any(|f| overlap::covers(f, &g));
+        let covered =
+            has.contains(&g) || (!g.contains("..") && has.iter().any(|f| overlap::covers(f, &g)));
         if !covered && !out.contains(&g) {
             out.push(g);
         }
     }
     out
+}
+
+/// Whether an answer to a widening question is a yes: the Yes option, or just `yes`.
+pub(super) fn is_yes(answer: &str, task: &str) -> bool {
+    let said = answer.trim().trim_end_matches(['.', '!']);
+    said.eq_ignore_ascii_case("yes") || said.eq_ignore_ascii_case(&yes_option(task))
+}
+
+fn yes_option(task: &str) -> String {
+    format!("Yes: add to {task}'s files")
+}
+
+/// What a question from a refused `widen_files` asked for.
+pub(super) struct Asked {
+    pub task: String,
+    globs: Vec<String>,
+    why: String,
+    /// Refused as hive's own rules: the person's alone to grant.
+    pub own_rules: bool,
+}
+
+/// The request behind question `id`, when it came from `widen_files`.
+pub(super) fn asked(conn: &Connection, project: &str, id: &str) -> rusqlite::Result<Option<Asked>> {
+    conn.query_row(
+        "SELECT task, globs, globs_why, own_rules FROM questions
+         WHERE project = ?1 AND id = ?2 AND globs IS NOT NULL AND task IS NOT NULL",
+        params![project, id],
+        |r| {
+            Ok(Asked {
+                task: r.get(0)?,
+                globs: json_list(r.get(1)?)?,
+                why: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                own_rules: r.get::<_, Option<bool>>(3)?.unwrap_or(false),
+            })
+        },
+    )
+    .optional()
+}
+
+/// What a yes did: the globs it added to `task` (for a `task.files` event, which is the
+/// caller's to send) and the line that tells the session.
+pub(super) struct Yes {
+    pub task: String,
+    pub added: Vec<String>,
+    pub why: String,
+    pub note: String,
+}
+
+fn add_files(conn: &Connection, project: &str, row: &TaskRow, added: &[String]) -> ToolResult<()> {
+    let mut now = row.task.files.clone();
+    now.extend(added.iter().cloned());
+    conn.execute(
+        "UPDATE tasks SET files = ?3, updated_at = ?4 WHERE project = ?1 AND id = ?2",
+        params![
+            project,
+            row.task.id,
+            serde_json::to_string(&now).map_err(storage)?,
+            time::now()
+        ],
+    )
+    .map_err(storage)?;
+    Ok(())
+}
+
+/// `row` with only `globs` as its files: what the other tasks are compared with.
+fn only(row: &TaskRow, globs: &[String]) -> TaskRow {
+    let mut candidate = row.clone();
+    candidate.task.files = globs.to_vec();
+    candidate
+}
+
+/// Under `rebase`, the tasks at work that `clashes` says to rebase against.
+fn warnings(clashes: Vec<Clash>) -> Vec<Overlap> {
+    clashes
+        .into_iter()
+        .filter(|c| !c.files.is_empty())
+        .map(|c| Overlap {
+            task: c.task,
+            files: c.files,
+        })
+        .collect()
+}
+
+/// Carries out a yes to question `id`, if `widen_files` opened it. Rule 2 is checked again
+/// first: while another task still has the files, nothing is added.
+pub(super) fn say_yes(
+    conn: &Connection,
+    project: &str,
+    id: &str,
+    policy: &Policy,
+) -> ToolResult<Option<Yes>> {
+    let Some(a) = asked(conn, project, id).map_err(storage)? else {
+        return Ok(None);
+    };
+    let rows = load_tasks(conn, project).map_err(storage)?;
+    let task = a.task;
+    let mut yes = Yes {
+        added: vec![],
+        why: a.why,
+        note: String::new(),
+        task: task.clone(),
+    };
+    let Some(row) = rows
+        .iter()
+        .find(|r| r.task.id == task && r.task.stage != Stage::Done)
+    else {
+        yes.note = format!("nothing was added: {task} is done or gone");
+        return Ok(Some(yes));
+    };
+    let added = not_covered(&row.task.files, a.globs);
+    if added.is_empty() {
+        yes.note = format!("they are in {task}'s files already");
+        return Ok(Some(yes));
+    }
+    let clashes = Running::new(&rows, policy).clashes(&only(row, &added));
+    if let Some(blocked) = decide(&clashes, policy) {
+        yes.note = format!(
+            "nothing was added yet: {}. Ask again with widen_files once that task is out of \
+             the way",
+            blocked.error(&task)
+        );
+        return Ok(Some(yes));
+    }
+    add_files(conn, project, row, &added)?;
+    let warned: Vec<String> = warnings(clashes).into_iter().map(|o| o.task).collect();
+    let rebase = if warned.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "; {} may change them too, so rebase at merge",
+            warned.join(", ")
+        )
+    };
+    yes.note = format!(
+        "hive added {} to {task}'s files{rebase}",
+        quoted_list(&added)
+    );
+    yes.added = added;
+    Ok(Some(yes))
 }
 
 /// `a`, `b`.
@@ -114,15 +320,19 @@ impl SqliteStore {
             return Err(ToolError::BadTask("`globs` is empty".into()));
         }
         let why = one_line(&input.why, "`why`")?;
+        let asked = asked
+            .iter()
+            .map(|g| from_root(g))
+            .collect::<ToolResult<Vec<String>>>()?;
         let added = not_covered(&row.task.files, asked);
         if added.is_empty() {
+            self.settle_widenings(tx, project, &input.id, None)?;
             return self.widened_answer(tx, project, &input.id, policy, added, vec![]);
         }
 
-        let mut candidate = row.clone();
-        candidate.task.files = added.clone();
-        let clashes = Running::new(&rows, policy).clashes(&candidate);
-        let (refused, overlaps) = if super::conveyor::never_widens(&added) {
+        let clashes = Running::new(&rows, policy).clashes(&only(row, &added));
+        let own_rules = super::conveyor::never_widens(&added);
+        let (refused, overlaps) = if own_rules {
             let why = format!(
                 "{} could change hive's own rules, permissions or gate scripts, which hive \
                  never grants itself",
@@ -135,20 +345,19 @@ impl SqliteStore {
                 in_the_way(&clashes, policy),
             )
         } else {
-            // Under `rebase`, what to rebase against.
-            let warned = clashes
-                .into_iter()
-                .filter(|c| !c.files.is_empty())
-                .map(|c| Overlap {
-                    task: c.task,
-                    files: c.files,
-                })
-                .collect();
-            (None, warned)
+            (None, warnings(clashes))
         };
 
         if let Some(refused) = refused {
-            let q = self.widen_question(tx, project, &input.id, &added, &why, &refused, claim)?;
+            let mut globs = added;
+            globs.sort();
+            let asked = Asked {
+                task: input.id.clone(),
+                globs,
+                why,
+                own_rules,
+            };
+            let q = self.widen_question(tx, project, &asked, &refused, claim)?;
             let mut answer =
                 self.widened_answer(tx, project, &input.id, policy, vec![], overlaps)?;
             answer.granted = false;
@@ -157,18 +366,7 @@ impl SqliteStore {
             return Ok(answer);
         }
 
-        let mut now = row.task.files.clone();
-        now.extend(added.iter().cloned());
-        tx.execute(
-            "UPDATE tasks SET files = ?3, updated_at = ?4 WHERE project = ?1 AND id = ?2",
-            params![
-                project,
-                input.id,
-                serde_json::to_string(&now).map_err(storage)?,
-                time::now()
-            ],
-        )
-        .map_err(storage)?;
+        add_files(tx, project, row, &added)?;
         self.send(
             tx,
             self.event(
@@ -179,7 +377,52 @@ impl SqliteStore {
                 json!({"added": added, "why": why}),
             ),
         )?;
+        self.settle_widenings(tx, project, &input.id, None)?;
         self.widened_answer(tx, project, &input.id, policy, added, overlaps)
+    }
+
+    /// Answers each open widening question of `task` whose globs are all in its `files` now,
+    /// but `except`, so it doesn't hold up the merge.
+    pub(super) fn settle_widenings(
+        &self,
+        tx: &Connection,
+        project: &str,
+        task: &str,
+        except: Option<&str>,
+    ) -> ToolResult<()> {
+        let rows = load_tasks(tx, project).map_err(storage)?;
+        let row = find(&rows, task)?;
+        let open = super::tools_impl::load_questions(tx, project, true).map_err(storage)?;
+        for q in open {
+            if q.task.as_deref() != Some(task) || Some(q.id.as_str()) == except {
+                continue;
+            }
+            let Some(a) = asked(tx, project, &q.id).map_err(storage)? else {
+                continue;
+            };
+            if !not_covered(&row.task.files, a.globs.clone()).is_empty() {
+                continue;
+            }
+            let text = format!("hive: {} now in {task}'s files", quoted_list(&a.globs));
+            tx.execute(
+                "UPDATE questions SET status = 'answered', answer = ?3, answered_at = ?4
+                 WHERE project = ?1 AND id = ?2",
+                params![project, q.id, text, time::now()],
+            )
+            .map_err(storage)?;
+            let claims = open_claims(tx, project).map_err(storage)?;
+            self.send(
+                tx,
+                self.event(
+                    project,
+                    EventKind::QuestionAnswered,
+                    Some(task),
+                    claims.get(task),
+                    json!({"id": q.id, "text": text}),
+                ),
+            )?;
+        }
+        Ok(())
     }
 
     /// A granted answer, with the task as it now is.
@@ -210,42 +453,46 @@ impl SqliteStore {
 
     /// The question a refusal leaves for the organiser; the one already open when the task has
     /// asked for these globs before. The task's stage stays, so its session goes on.
-    #[allow(clippy::too_many_arguments)]
     fn widen_question(
         &self,
         tx: &Connection,
         project: &str,
-        task: &str,
-        globs: &[String],
-        why: &str,
+        a: &Asked,
         refused: &str,
         claim: &Claim,
     ) -> ToolResult<Question> {
-        let mut sorted = globs.to_vec();
-        sorted.sort();
-        let asks = format!("Add {} to {task}'s files? ", quoted_list(&sorted));
-        let open = super::tools_impl::load_questions(tx, project, true)
-            .map_err(storage)?
-            .into_iter()
-            .find(|q| {
-                q.status == QuestionStatus::Open
-                    && q.task.as_deref() == Some(task)
-                    && q.text.starts_with(&asks)
-            });
-        if let Some(q) = open {
-            return Ok(q);
+        let globs = serde_json::to_string(&a.globs).map_err(storage)?;
+        let open: Option<String> = tx
+            .query_row(
+                "SELECT id FROM questions
+                 WHERE project = ?1 AND task = ?2 AND globs = ?3 AND status = 'open'",
+                params![project, a.task, globs],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(storage)?;
+        if let Some(id) = open {
+            return question(tx, project, &id);
         }
-        let why = why.trim_end_matches('.');
+        let task = &a.task;
         let input = AskInput {
-            question: format!("{asks}Why: {why}. hive refused: {refused}."),
-            task: Some(task.to_string()),
+            question: format!(
+                "Add {} to {task}'s files? Why: {}. hive refused: {refused}.",
+                quoted_list(&a.globs),
+                a.why.trim_end_matches('.')
+            ),
+            task: Some(task.clone()),
             about: None,
             // The buttons on the dashboard and panel: each line is an answer.
-            context: Some(format!(
-                "- Yes: add to {task}'s files\n- No: {task} goes without"
-            )),
+            context: Some(format!("- {}\n- No: {task} goes without", yes_option(task))),
         };
         let id = self.insert_question(tx, project, &input, Some(claim))?;
+        tx.execute(
+            "UPDATE questions SET globs = ?3, globs_why = ?4, own_rules = ?5
+             WHERE project = ?1 AND id = ?2",
+            params![project, id, globs, a.why, a.own_rules],
+        )
+        .map_err(storage)?;
         question(tx, project, &id)
     }
 }

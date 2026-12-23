@@ -217,10 +217,19 @@ fn spec(text: &str) -> ToolResult<String> {
     one_line(t, "the spec")
 }
 
+/// The longest `files` pattern taken; longer ones already stored still load.
+const FILES_PATTERN_MAX: usize = 4096;
+
 /// `files` patterns: trimmed, blank ones dropped, each one line with no comma outside `{…}`
 /// (the export writes them as a comma list: docs/board-format.md).
 pub(super) fn files(items: &[String]) -> ToolResult<Vec<String>> {
     let out = lines(items, "a files pattern")?;
+    // The overlap check recurses over a pattern's folders, so its length is bounded.
+    if out.iter().any(|f| f.chars().count() > FILES_PATTERN_MAX) {
+        return Err(ToolError::BadTask(format!(
+            "a files pattern is at most {FILES_PATTERN_MAX} characters"
+        )));
+    }
     if let Some(f) = out.iter().find(|f| !braces_balance(f)) {
         return Err(ToolError::BadTask(format!(
             "a files pattern has a `{{` without its `}}`: `{f}`"
@@ -444,6 +453,23 @@ impl SqliteStore {
                 input.id
             )));
         }
+        // Nor may it take what `widen_files` would refuse it by editing instead.
+        if new.files != old.files
+            && self.actor.is_none()
+            && let Some(glob) = super::widen::not_covered(&old.files, new.files.clone())
+                .into_iter()
+                .find(|g| super::widen::never_for_a_builder(g))
+            && let Some(claim) = open_claims(tx, project).map_err(storage)?.get(&input.id)
+            && (self.worktree
+                || claim.session == self.session
+                || self.ever_claimed(tx, project, &input.id).map_err(storage)?)
+        {
+            return Err(ToolError::BadTask(format!(
+                "`{glob}` could change hive's own rules, permissions or gate scripts: a session \
+                 that builds {} can't add it with edit_task. Ask with widen_files",
+                input.id
+            )));
+        }
         if let Some(d) = &input.depends {
             new.depends = check_depends(&rows, Some(&input.id), d)?;
         }
@@ -536,6 +562,9 @@ impl SqliteStore {
                 json!({"fields": fields}),
             ),
         )?;
+        if new.files != old.files {
+            self.settle_widenings(tx, project, &input.id, None)?;
+        }
         self.view(tx, project, &input.id, policy)
     }
 

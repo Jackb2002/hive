@@ -584,19 +584,37 @@ impl HiveTools for SqliteStore {
     }
 
     fn answer(&self, input: AnswerInput) -> ToolResult<Question> {
-        self.write(|tx, project, _| {
+        self.write(|tx, project, policy| {
             let q = question(tx, project, &input.id)?;
             if q.status == QuestionStatus::Answered {
                 return Err(ToolError::AlreadyAnswered(input.id.clone()));
             }
+            let claims = open_claims(tx, project).map_err(storage)?;
+            let claim = q.task.as_deref().and_then(|t| claims.get(t));
+            let mut text = input.text.clone();
+            // The person's yes to a request for more files adds them; a session's answer never
+            // does, since a child could answer its own question.
+            if self.actor.is_some()
+                && let Some(t) = &q.task
+                && super::widen::is_yes(&input.text, t)
+                && let Some(yes) = super::widen::say_yes(tx, project, &input.id, policy)?
+            {
+                if !yes.added.is_empty() {
+                    let data = json!({"added": yes.added, "why": yes.why});
+                    self.send(
+                        tx,
+                        self.event(project, EventKind::TaskFiles, Some(&yes.task), claim, data),
+                    )?;
+                    self.settle_widenings(tx, project, &yes.task, Some(&input.id))?;
+                }
+                text = format!("{} ({})", text.trim(), yes.note);
+            }
             tx.execute(
                 "UPDATE questions SET status = 'answered', answer = ?3, answered_at = ?4
                  WHERE project = ?1 AND id = ?2",
-                params![project, input.id, input.text, time::now()],
+                params![project, input.id, text, time::now()],
             )
             .map_err(storage)?;
-            let claims = open_claims(tx, project).map_err(storage)?;
-            let claim = q.task.as_deref().and_then(|t| claims.get(t));
             self.send(
                 tx,
                 self.event(
@@ -604,7 +622,7 @@ impl HiveTools for SqliteStore {
                     EventKind::QuestionAnswered,
                     q.task.as_deref(),
                     claim,
-                    json!({"id": input.id, "text": input.text}),
+                    json!({"id": input.id, "text": text}),
                 ),
             )?;
             question(tx, project, &input.id)

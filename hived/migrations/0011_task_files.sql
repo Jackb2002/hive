@@ -28,3 +28,9 @@ DROP TABLE events;
 ALTER TABLE events_new RENAME TO events;
 CREATE INDEX events_by_project ON events(project, id);
 CREATE INDEX events_by_task ON events(project, task, id);
+
+-- A question `widen_files` opened keeps what it asked for, so a yes can add it: the globs (a
+-- JSON list), why, and whether they were refused as hive's own rules (the person's alone).
+ALTER TABLE questions ADD COLUMN globs TEXT;
+ALTER TABLE questions ADD COLUMN globs_why TEXT;
+ALTER TABLE questions ADD COLUMN own_rules INTEGER;
