@@ -299,21 +299,20 @@ function gateLine(ui: UI, s: ProjectState, id: string) {
 }
 
 /** A requested start (T26): its Start button in the organiser session, and how the last try went. */
-function startRow(ui: UI, t: TaskView, organiser: boolean, pending: Pending, hs: Handlers) {
+function startRow(ui: UI, t: TaskView, canStart: boolean, pending: Pending, hs: Handlers) {
   const { Box, Text, Button } = ui
   if (t.stage !== 'planned') return null
-  const key = startKey(t)
-  const r = pending.result[key]
+  const r = pending.result[startKey(t)]
   // With no request, only a refusal is worth a line.
   if (!t.start_requested && (!r || r.ok)) return null
 
   return (
     <Box flexDirection="column">
-      {organiser && t.start_requested && (
+      {canStart && t.start_requested && (
         <Button
           key={`start:${t.id}`}
           variant={r?.ok ? undefined : 'primary'}
-          label={buttonLabel(r ? `Start ${t.id} again` : `Start ${t.id}`, key, pending)}
+          label={r ? `Start ${t.id} again` : `Start ${t.id}`}
           onPress={() => hs.start([t.id])}
         />
       )}
@@ -352,12 +351,12 @@ function columns(ui: UI, s: ProjectState, wide: boolean, now: number, organiser:
                     {roleLevel(t)}
                   </Text>
                   {gateLine(ui, s, t.id)}
-                  {waitingFor(s, t.id).map(d => (
+                  {waitingFor(s, t.id).filter(d => !organiser || d.kind !== 'start.requested').map(d => (
                     <Text color="warning" wrap="wrap">
                       {waitingLine(d)}
                     </Text>
                   ))}
-                  {startRow(ui, t, organiser, pending, hs)}
+                  {startRow(ui, t, organiser && !s.paused, pending, hs)}
                   <Text dimColor wrap="truncate-end">
                     {[
                       t.ready ? 'ready' : '',
@@ -418,7 +417,7 @@ function organiserRow(ui: UI, s: ProjectState, pending: Pending, hs: Handlers) {
   const merges = s.needs_you.filter(n => n.reason === 'merge' && n.task)
   const firstMerge =
     merges.find(n => s.tasks.find(t => t.id === n.task)?.approved)?.task ?? merges[0]?.task ?? undefined
-  const ready = s.tasks.filter(t => t.ready).map(t => t.id)
+  const ready = s.paused ? [] : s.tasks.filter(t => t.ready).map(t => t.id)
 
   return (
     <Box flexDirection="column">
@@ -431,7 +430,7 @@ function organiserRow(ui: UI, s: ProjectState, pending: Pending, hs: Handlers) {
         />
         <Button
           key="org:start"
-          label={ready.length ? `Start ready (${ready.length})` : 'Nothing ready'}
+          label={ready.length ? `Start ready (${ready.length})` : s.paused ? 'Paused' : 'Nothing ready'}
           dimColor={ready.length === 0}
           onPress={() => (ready.length ? hs.start(ready) : undefined)}
         />

@@ -33,6 +33,7 @@ function world(on: On, o: Opts = {}) {
   const w = {
     prompts: [] as string[],
     takes: [] as string[],
+    returned: [] as string[],
     /** Each call the panel itself made to an app tool. */
     mcp: [] as string[],
     tasks: o.tasks ?? [task('T3', { start_requested: ASKED }), task('T5')],
@@ -68,6 +69,12 @@ function world(on: On, o: Opts = {}) {
     const m = /\/deliveries\/(\d+)$/.exec(url)
     if (m) {
       w.takes.push(m[1])
+      return reply(200, {})
+    }
+    const back = /\/deliveries\/(\d+)\/return$/.exec(url)
+    if (back) {
+      w.returned.push(back[1])
+      w.takes = w.takes.filter(t => t !== back[1])
       return reply(200, {})
     }
     if (url === '/api/projects') return reply(200, [{ name: 'kiln', root: `${ROOT}/`, needs_you: 0 }])
@@ -116,7 +123,7 @@ test('one press on the card asks the organiser to start it, once, and the reques
   await ui.press({ key: 'start:T3' })
   expect(w.prompts).toEqual(['The person pressed Start for T3 in the hive panel: run `/hive:organise start T3` now.'])
   expect(w.takes).toEqual(['10'])
-  expect((await ui.find({ type: 'Text', text: /^Asked/ }))?.text).toBe('Asked this session to start T3')
+  expect((await ui.find({ type: 'Text', text: /^Asked/ }))?.text).toBe("Asked this session to start T3: it does when it's free")
   expect((await ui.find({ key: 'start:T3' }))?.text).toBe('Start T3 again')
   await ui.unmount()
 })
@@ -158,7 +165,7 @@ test('a start the app refuses shows its reason on the card, and can be pressed a
 })
 
 test("an opened session says so, and the child's claim clears the row", async ($, on) => {
-  const w = world(on, { app: () => ({ result: 'x', text: 'Started session local_ab12-cd34.' }) })
+  const w = world(on, { app: () => ({ result: 'x', text: 'Started session "Kiln : T3 Hotkeys" (session_id: local_ab12-cd34, name: t3). It runs on its own.' }) })
   await start($, w)
   await modelStarts($, w)
   const ui = await $.ui.mount(PANE)
@@ -171,14 +178,16 @@ test("an opened session says so, and the child's claim clears the row", async ($
   await ui.unmount()
 })
 
-test('while paused the press sends nothing and says so', async ($, on) => {
+test('while paused there is no Start to press, and no line left behind', async ($, on) => {
   const w = world(on, { paused: { since: ASKED, by: 'you' } })
   await start($, w)
   const ui = await $.ui.mount(PANE)
-  await ui.press({ key: 'start:T3' })
+  expect(await ui.find({ key: 'start:T3' })).toBeUndefined()
+  expect((await ui.find({ key: 'org:start' }))?.text).toBe('Paused')
+  await ui.press({ key: 'org:start' })
   expect(w.prompts).toEqual([])
   expect(w.takes).toEqual([])
-  expect(await ui.find({ type: 'Text', text: /^hive is paused/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^Paused since/ })).toBeTruthy()
   await ui.unmount()
 })
 
@@ -187,6 +196,8 @@ test('a prompt that did not go in leaves the request waiting', async ($, on) => 
   await start($, w)
   const ui = await $.ui.mount(PANE)
   await ui.press({ key: 'start:T3' })
+  // Taken, then given back.
+  expect(w.returned).toEqual(['10'])
   expect(w.takes).toEqual([])
   expect((await ui.find({ type: 'Text', text: /a hook said no/ }))?.text).toBe("/hive:organise start T3 didn't run: a hook said no")
   await ui.unmount()
@@ -212,8 +223,8 @@ test("a child's session shows where to press, with no button", async ($, on) => 
 })
 
 test('pure: only an answer naming a new session counts as opened', () => {
-  expect(refusal({ text: 'Started local_1f92-ab.' })).toBe(null)
-  expect(refusal({ text: 'The app will not start one now.\nMore.' })).toBe('The app will not start one now.')
+  expect(refusal({ text: 'Started session "Kiln : T3 Hotkeys" (session_id: local_1f92-ab, name: t3).' })).toBe(null)
+  expect(refusal({ text: 'The app will not start one now.\nMore.' })).toBe('The app will not start one now. More.')
   expect(refusal({ text: 'local_1f92 is busy', isError: true })).toBe('local_1f92 is busy')
   expect(refusal({ deny: 'blocked' })).toBe('blocked')
   expect(refusal({})).toBe('the app gave no reason')

@@ -4,16 +4,30 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
 
-import type { TaskView } from '../types'
-import { deliver } from './api'
+import type { Delivery, TaskView } from '../types'
+import { deliver, giveBack } from './api'
 import { EMPTY_LIVE, NO_PENDING } from './values'
 
 const pending = atom({ plugin: 'hive-panel', key: 'pending' } as const, NO_PENDING, { shape: 'pending-1' })
 const live = atom({ plugin: 'hive-panel', key: 'live' } as const, EMPTY_LIVE, { shape: 'live-1' })
 
-/** Where a task's start line is kept: per request, so a new ask starts with none. */
+/**
+ * Where a task's start line is kept: per request and per stay in its stage, so a new ask, or a task
+ * that comes back to planned, starts with none.
+ */
 export function startKey(t: TaskView): string {
-  return `start:${t.id}:${t.start_requested ?? ''}`
+  return `start:${t.id}:${t.stage_since}:${t.start_requested ?? ''}`
+}
+
+/**
+ * Tasks a press is being sent for. Marked before the first await, so two presses at once send one
+ * prompt; not in `$.state`, where a reload while the session is busy would leave them marked.
+ */
+const sending = new Set<string>()
+
+/** Sets the start line of each task, by `startKey`; `org` is the line under the organiser buttons. */
+async function say($: EngineInterface, keys: string[], ok: boolean, text: string): Promise<void> {
+  await update($, pending, p => ({ ...p, result: { ...p.result, ...Object.fromEntries(keys.map(k => [k, { ok, text }])) } }))
 }
 
 /**
@@ -21,65 +35,105 @@ export function startKey(t: TaskView): string {
  * press and return its promise there: `consent` holds only until the press's handler returns.
  */
 export async function startTasks($: EngineInterface, ids: string[]): Promise<void> {
+  const mine = ids.filter(id => !sending.has(id))
+  mine.forEach(id => sending.add(id))
+  try {
+    if (mine.length > 0) await sendStart($, mine)
+  } finally {
+    mine.forEach(id => sending.delete(id))
+  }
+}
+
+const ELSEWHERE = 'another organiser session has this start: press again to start it from here'
+
+/** Takes a task's start request: its event, undefined when there is none left to take, or why not. */
+async function take(
+  $: EngineInterface,
+  project: string,
+  waiting: Delivery[] | undefined,
+  t: TaskView,
+  me: string,
+): Promise<number | undefined | string> {
+  const d = waiting?.find(x => x.kind === 'start.requested' && x.task === t.id)
+  if (!d) {
+    // Taken already: by this session if the card has a line from it, or the person has now read so.
+    return (await read($, pending)).result[startKey(t)] ? undefined : ELSEWHERE
+  }
+  if (!me) return 'Not sent: this session has no id yet, press again'
+  const r = await deliver($, project, d.event, me)
+  if (r.ok) return d.event
+
+  return r.status === 409 ? ELSEWHERE : `Not sent: ${r.error}`
+}
+
+async function sendStart($: EngineInterface, ids: string[]): Promise<void> {
   const { state, project } = await read($, live)
+  // A pause row at the top of the pane says why nothing starts.
+  if (!state || state.paused) return
   // Drawn before the last change (a claim since then), a button may name a task that can't start.
-  const tasks = (state?.tasks ?? []).filter(t => ids.includes(t.id) && t.stage === 'planned')
-  if (!state || tasks.length === 0) return
-  const keys = tasks.map(startKey)
-  if ((await read($, pending)).busy.some(k => keys.includes(k))) return
-  // A requested task's card says how it went; the line under the organiser buttons is for the others.
-  const lines = tasks.every(t => t.start_requested) ? keys : ['org', ...keys]
-  const say = (ok: boolean, text: string) =>
-    update($, pending, p => ({
-      busy: p.busy.filter(k => !keys.includes(k)),
-      result: { ...p.result, ...Object.fromEntries(lines.map(k => [k, { ok, text }])) },
-    }))
-  if (state.paused) return void (await say(false, 'hive is paused: press Resume first'))
-  await update($, pending, p => ({ ...p, busy: [...p.busy, ...keys] }))
+  let tasks = state.tasks.filter(t => ids.includes(t.id) && t.stage === 'planned')
+  if (!(await $.command.list()).some(c => c.name === 'hive:organise')) {
+    return say($, ['org', ...tasks.map(startKey)], false, "/hive:organise isn't available in this session: turn on the hive plugin here.")
+  }
+  // Take each request first: hived gives it to one session, so two organiser windows start it once.
+  const me = await $.session.id().catch(() => '')
+  const taken = new Map<string, number>()
+  for (const t of tasks.filter(x => x.start_requested)) {
+    const r = await take($, project, state.deliveries, t, me)
+    if (typeof r === 'number') taken.set(t.id, r)
+    if (typeof r !== 'string') continue
+    await say($, [startKey(t)], false, r)
+    tasks = tasks.filter(x => x !== t)
+  }
+  // Claimed while this was asking hived: nothing left to start.
+  const now = (await read($, live)).state?.tasks
+  if (now) tasks = tasks.filter(t => now.some(x => x.id === t.id && x.stage === 'planned'))
+  if (tasks.length === 0) return
   const names = tasks.map(t => t.id).join(' ')
   const command = `/hive:organise start ${names}`
+  // A requested task's card says how it went; the line under the organiser buttons is for the others.
+  const keys = [...(tasks.every(t => t.start_requested) ? [] : ['org']), ...tasks.map(startKey)]
+  // Before the submit: that waits for the running turn to end.
+  await say($, keys, true, `Asked this session to start ${names}: it does when it's free`)
+  let why = ''
   try {
-    if (!(await $.command.list()).some(c => c.name === 'hive:organise')) {
-      return void (await say(false, `${command} isn't available in this session: turn on the hive plugin here.`))
-    }
     const r = await $.prompt.submit({
       text: `The person pressed Start for ${names} in the hive panel: run \`${command}\` now.`,
       consent: `Pressed Start for ${names} in the hive panel`,
     })
-    if (r.drop !== undefined) return void (await say(false, `${command} didn't run: ${String(r.drop).slice(0, 160)}`))
+    if (r.drop === undefined) return
+    why = String(r.drop)
   } catch (err) {
-    return void (await say(false, `${command} didn't run: ${String(err).slice(0, 160)}`))
+    why = String(err)
   }
-  await say(true, `Asked this session to start ${names}`)
-  // The requests are in hand: nothing else needs to pick them up.
-  const me = await $.session.id()
-  for (const d of state.deliveries ?? []) {
-    if (d.kind === 'start.requested' && tasks.some(t => t.id === d.task)) await deliver($, project, d.event, me)
+  await say($, keys, false, `${command} didn't run: ${why.slice(0, 160)}`)
+  for (const t of tasks) {
+    const event = taken.get(t.id)
+    if (event !== undefined) await giveBack($, project, event, me)
   }
 }
 
 /** What the app answered when the model asked it to open a session, as far as the panel needs it. */
 export type StartAnswer = { deny?: string; isError?: boolean; text?: string }
 
-/** Null when the app opened the session (its answer names the new `local_…` id), else its words. */
+/** Null when the app opened the session (it answers `Started session "…"`), else its words. */
 export function refusal(r: StartAnswer): string | null {
   const text = (r.deny ?? r.text ?? '').trim()
-  if (r.deny === undefined && !r.isError && /\blocal_[\w-]+/.test(text)) return null
+  if (r.deny === undefined && !r.isError && /^Started session\b/.test(text)) return null
 
-  return text.split(/\r?\n/)[0]?.slice(0, 300) || 'the app gave no reason'
+  return [...text.replace(/\s+/g, ' ')].slice(0, 300).join('') || 'the app gave no reason'
 }
 
-/** Puts the app's answer to a child's start (title `Kiln : T3 Hotkeys`) on that task's card. */
-export async function noteStart($: EngineInterface, title: string, r: StartAnswer): Promise<void> {
+/** The start line a child's session title (`Kiln : T3 Hotkeys`) belongs to, if it's a task here. */
+export async function startLine($: EngineInterface, title: string): Promise<string | undefined> {
   const id = /:\s*(T\d+)\b/.exec(title)?.[1]
   const t = (await read($, live)).state?.tasks.find(x => x.id === id)
-  if (!t) return
+
+  return t && startKey(t)
+}
+
+/** Puts the app's answer to a child's start on that task's card. */
+export async function noteStart($: EngineInterface, key: string, r: StartAnswer): Promise<void> {
   const why = refusal(r)
-  await update($, pending, p => ({
-    ...p,
-    result: {
-      ...p.result,
-      [startKey(t)]: why === null ? { ok: true, text: 'Session opened' } : { ok: false, text: `Not started: ${why}` },
-    },
-  }))
+  await say($, [key], why === null, why === null ? 'Session opened' : `Not started: ${why}`)
 }

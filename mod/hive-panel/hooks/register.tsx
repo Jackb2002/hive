@@ -7,7 +7,7 @@ import { back, openTask, parseCommand, run, runSkill, setDraft } from './actions
 import type { Action } from './actions'
 import { baseUrl, browserCommand, forgetToken } from './api'
 import { kickLive, startLive, splitNeeds } from './live'
-import { noteStart, startKey, startTasks } from './starts'
+import { noteStart, startKey, startLine, startTasks } from './starts'
 import type { StartAnswer } from './starts'
 import { BOARD_VIEW, EMPTY_LIVE, NO_CONNECT, NO_DRAFTS, NO_PENDING } from './values'
 import { bandText, boardView, offlineView, startRequested, taskView } from './views'
@@ -164,11 +164,12 @@ export const register: Register = on => {
   // The app's answer to a child's start goes on its card. Only watches: the result is untouched. A
   // session card to click (`own_initiative`) is no answer, so a refusal before it stays up.
   on('tool.call', { tool: 'mcp__ccd_session__start_session' }, async ($, e, next) => {
-    const r = await next(e)
     const { title, initiation } = e as { title?: unknown; initiation?: unknown }
-    if (typeof title === 'string' && initiation === 'user_asked') {
-      void noteStart($, title, r as StartAnswer).catch(() => undefined)
-    }
+    // Found before the call: an ask made while it runs is a new one, with no answer yet.
+    const key =
+      typeof title === 'string' && initiation === 'user_asked' ? await startLine($, title).catch(() => undefined) : undefined
+    const r = await next(e)
+    if (key) void noteStart($, key, r as StartAnswer).catch(() => undefined)
 
     return r
   })
@@ -197,7 +198,7 @@ export const register: Register = on => {
           {approve && !approved && (
             <Button key="band:approve" label={`Approve ${merge?.task}`} onPress={() => void run($, approve).catch(() => undefined)} />
           )}
-          {unsent.length > 0 && (
+          {unsent.length > 0 && !s.paused && (
             <Button
               key="band:start"
               label={unsent.length === 1 ? `Start ${unsent[0]}` : `Start ${unsent.length} tasks`}
