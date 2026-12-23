@@ -380,8 +380,9 @@ fn parallel_claimers_never_claim_a_task_twice() {
         "task.claim events from the stream"
     );
 
-    // Exactly one process served the web server.
-    let logs: Vec<String> = claimers.into_iter().map(Mcp::finish).collect();
+    // Exactly one process served the web server. The first, which serves it, hangs up last:
+    // once it's gone, another one still running takes the port, as it should.
+    let logs: Vec<String> = claimers.into_iter().rev().map(Mcp::finish).collect();
     let serving = logs.iter().filter(|l| l.contains("dashboard on")).count();
     assert_eq!(serving, 1, "{logs:#?}");
 }
