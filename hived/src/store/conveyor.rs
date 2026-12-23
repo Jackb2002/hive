@@ -689,6 +689,10 @@ impl SqliteStore {
         }
 
         let mut data = json!({"action": action, "reason": reason});
+        // What this yes added, for sending it back to take out again.
+        if let Some(y) = yes.as_ref().filter(|y| !y.added.is_empty()) {
+            data["added"] = json!(y.added);
+        }
         for (key, value) in [
             ("question", asked.as_ref().map(|q| json!(q))),
             ("item", item.map(|i| json!(i))),
@@ -873,6 +877,46 @@ impl SqliteStore {
                 params![project, q],
             )
             .map_err(fail)?;
+        }
+        // The files a yes added go out with it: those, not all the question asked for.
+        if d.action == DecideAction::Answer
+            && let Some(t) = &d.task
+        {
+            // NULL on every decision but a yes that added files.
+            let added: Option<String> = tx
+                .query_row(
+                    "SELECT json_extract(data, '$.added') FROM events WHERE id = ?1",
+                    [event],
+                    |r| r.get(0),
+                )
+                .map_err(fail)?;
+            let added: Vec<String> = match added {
+                Some(list) => serde_json::from_str(&list).map_err(anyhow::Error::from)?,
+                None => vec![],
+            };
+            let rows = load_tasks(&tx, project).map_err(fail)?;
+            if let Some(row) = rows
+                .iter()
+                .find(|r| &r.task.id == t && r.task.stage != Stage::Done)
+            {
+                let (removed, kept): (Vec<String>, Vec<String>) = row
+                    .task
+                    .files
+                    .iter()
+                    .cloned()
+                    .partition(|f| added.contains(f));
+                if !removed.is_empty() {
+                    let list = serde_json::to_string(&kept).map_err(anyhow::Error::from)?;
+                    tx.execute(
+                        "UPDATE tasks SET files = ?3 WHERE project = ?1 AND id = ?2",
+                        params![project, t, list],
+                    )
+                    .map_err(fail)?;
+                    let data = json!({"added": [], "removed": removed,
+                        "why": "the yes that added them was sent back"});
+                    insert_event(&tx, &you(EventKind::TaskFiles, Some(YOU), data)).map_err(fail)?;
+                }
+            }
         }
         if d.action == DecideAction::Tick
             && let (Some(t), Some(n), Some(text)) = (&d.task, d.item, &d.text)

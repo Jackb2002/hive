@@ -384,7 +384,7 @@ fn asked_and_answered(glob: &str, who: Who, text: &str) -> (Project, SqliteStore
 }
 
 #[test]
-fn a_yes_from_the_person_or_the_organiser_adds_the_globs() {
+fn a_yes_adds_nothing_while_another_task_has_the_files() {
     for (who, text) in [
         (Who::Person, "yes"),
         (Who::Person, "Yes: add to T1's files"),
@@ -492,6 +492,183 @@ fn an_overlap_yes_adds_once_free_and_a_session_or_a_no_adds_nothing() {
 }
 
 #[test]
+fn an_empty_choice_in_braces_is_seen_through() {
+    let p = project("empty-choice", &rebase());
+    let t1 = p.claim("T1");
+    for glob in [
+        "hive.toml{,.bak}",
+        "{,x}hive.toml",
+        "scripts/gate{,x}.sh",
+        ".claude/settings{,.local}.json",
+    ] {
+        let w = widen(&t1, "T1", &[glob]);
+        assert!(!w.granted, "{glob} was granted");
+        assert!(w.refused.unwrap().contains("hive's own rules"), "{glob}");
+    }
+
+    let p = project("empty-overlap", REFUSE);
+    let t1 = p.claim("T1");
+    let t2 = p.claim("T2");
+    assert!(widen(&t2, "T2", &["docs/a.ts"]).granted);
+    for glob in ["docs/a{,_test}.ts", "docs/{,x}a.ts", "{,x}docs/a.ts"] {
+        let w = widen(&t1, "T1", &[glob]);
+        assert!(!w.granted, "{glob} was granted");
+    }
+}
+
+#[test]
+fn dollar_and_bracket_names_are_ordinary_and_dot_wildcards_are_not() {
+    let p = project("names", &rebase());
+    let t1 = p.claim("T1");
+    for glob in [
+        "app/[...slug]/page.tsx",
+        "app/routes/$id.tsx",
+        "[...slug]/page.tsx",
+        "docs/[.]/a.md",
+    ] {
+        let w = widen(&t1, "T1", &[glob]);
+        assert!(w.granted, "{glob}: {:?}", w.refused);
+    }
+    for glob in [
+        "$HOME/x",
+        "./$HOME/x",
+        "*[.]/hive.toml",
+        "[.]/hive.toml",
+        ".claude/[.]/settings.json",
+        "[.]/[.]/hive.toml",
+        "[.]/hooks/a",
+        "docs/??/x",
+    ] {
+        let e = t1.widen_files(input("T1", &[glob], "why")).unwrap_err();
+        assert!(matches!(e, ToolError::BadTask(_)), "{glob}: {e}");
+    }
+    // Neither does the edit_task guard take them for hive's own.
+    let mut files = p.files("T1");
+    files.extend(strings(&["web/[...all]/page.tsx", "web/$x.ts"]));
+    t1.edit_task(EditTaskInput {
+        id: "T1".into(),
+        files: Some(files),
+        ..Default::default()
+    })
+    .unwrap();
+}
+
+#[test]
+fn releasing_the_claim_is_no_way_round_edit_task() {
+    let p = project("release", REFUSE);
+    let t1 = p.claim("T1");
+    t1.release_task(hived::tools::TaskIdInput { id: "T1".into() })
+        .unwrap();
+    let e = t1
+        .edit_task(EditTaskInput {
+            id: "T1".into(),
+            files: Some(strings(&["core/**", "hive.toml"])),
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert!(matches!(e, ToolError::BadTask(_)), "{e}");
+    assert_eq!(p.files("T1"), strings(&["core/**"]));
+}
+
+#[test]
+fn a_building_session_cannot_add_a_dependency_to_get_past_an_overlap() {
+    let p = project("depend-round", REFUSE);
+    let t1 = p.claim("T1");
+    p.claim("T2");
+    let depend = |s: &SqliteStore, id: &str, on: &str| {
+        s.edit_task(EditTaskInput {
+            id: id.into(),
+            depends: Some(strings(&[on])),
+            ..Default::default()
+        })
+    };
+    let tree = p.session("s-tree").with_worktree(true);
+    for s in [&t1, &tree] {
+        for (id, on) in [("T2", "T1"), ("T1", "T2")] {
+            let e = depend(s, id, on).unwrap_err();
+            assert!(matches!(e, ToolError::BadTask(_)), "{id} on {on}: {e}");
+        }
+    }
+    assert!(!widen(&t1, "T1", &["ui/a.ts"]).granted);
+    // Nor after letting go of its own claim.
+    t1.release_task(hived::tools::TaskIdInput { id: "T1".into() })
+        .unwrap();
+    depend(&t1, "T2", "T1").unwrap_err();
+    // Tasks nobody holds are free, and the organiser still can.
+    depend(&tree, "T5", "T4").unwrap();
+    depend(&p.org, "T2", "T1").unwrap();
+}
+
+#[test]
+fn a_yes_settles_another_open_question_it_covers() {
+    let p = project("second", &rebase());
+    let t1 = p.claim("T1");
+    let first = widen(&t1, "T1", &["hooks/a"]).question.unwrap().id;
+    let second = widen(&t1, "T1", &["hooks/a", "hooks/b"])
+        .question
+        .unwrap()
+        .id;
+    assert_ne!(first, second);
+    p.org.act_answer("kiln", &second, "yes".into()).unwrap();
+    assert!(open(&p).is_empty());
+    let events = p.events(EventKind::QuestionAnswered);
+    let settled = events.iter().find(|e| e.data["id"] == first.as_str());
+    let text = settled.unwrap().data["text"].as_str().unwrap().to_string();
+    assert!(text.contains("now in T1's files"), "{text}");
+}
+
+#[test]
+fn a_yes_sent_back_takes_out_what_it_added_and_no_more() {
+    let p = project("sent-back", CONVEYOR);
+    let t1 = p.claim("T1");
+    p.claim("T2");
+    let q = widen(&t1, "T1", &["ui/a.ts", "ui/b.ts"])
+        .question
+        .unwrap()
+        .id;
+    // T2 lets go of `ui/`, and one of the two gets covered before the yes.
+    let edit = |id: &str, files: &[&str]| {
+        p.org
+            .edit_task(EditTaskInput {
+                id: id.into(),
+                files: Some(strings(files)),
+                ..Default::default()
+            })
+            .unwrap();
+    };
+    edit("T2", &["elsewhere/**"]);
+    edit("T1", &["core/**", "ui/b.ts"]);
+    let d = decide_yes(&p, &q).unwrap();
+    assert_eq!(p.files("T1"), strings(&["core/**", "ui/b.ts", "ui/a.ts"]));
+    assert_eq!(HiveTools::widened(&*p.org).unwrap()["T1"].len(), 1);
+
+    p.org
+        .act_return_decision("kiln", d.event, Some("not yet".into()))
+        .unwrap();
+    assert_eq!(p.files("T1"), strings(&["core/**", "ui/b.ts"]));
+    assert!(HiveTools::widened(&*p.org).unwrap().is_empty());
+    let events = p.events(EventKind::TaskFiles);
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[1].data["added"], json!([]));
+    assert_eq!(events[1].data["removed"], json!(["ui/a.ts"]));
+    assert_eq!(events[1].agent.as_deref(), Some("you"));
+    let status: String = rusqlite::Connection::open(p.dir.join("hive.db"))
+        .unwrap()
+        .query_row("SELECT status FROM questions WHERE id = ?1", [&q], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(status, "open");
+    // A grant of something else leaves it so.
+    assert!(widen(&t1, "T1", &["docs/x.md"]).granted);
+    let again = widen(&t1, "T1", &["ui/a.ts", "ui/b.ts"]);
+    assert!(again.granted, "{:?}", again.refused);
+    // A later grant of the same glob shows again.
+    let widened = HiveTools::widened(&*p.org).unwrap();
+    assert_eq!(widened["T1"].last().unwrap().files, strings(&["ui/a.ts"]));
+}
+
+#[test]
 fn an_edit_that_adds_the_globs_settles_the_question() {
     let p = project("settle", &rebase());
     let t1 = p.claim("T1");
@@ -532,9 +709,11 @@ fn a_building_session_cannot_edit_its_way_to_hives_own_rules() {
     }
     assert_eq!(p.files("T1"), strings(&["core/**"]));
     edit(&t1, "T1", "docs/a.md").unwrap();
-    // The organiser and the person still can, and so can anyone on a task nobody holds.
+    // The organiser and the person still can.
     edit(&p.org, "T1", "hive.toml").unwrap();
-    edit(&p.session("s-tree").with_worktree(true), "T5", "hive.toml").unwrap();
+    let e = edit(&p.session("s-tree").with_worktree(true), "T5", "hive.toml").unwrap_err();
+    assert!(matches!(e, ToolError::BadTask(_)), "{e}");
+    edit(&p.org, "T5", "hive.toml").unwrap();
     p.org
         .act_edit_task_risk(
             "kiln",

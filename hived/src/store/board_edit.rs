@@ -436,15 +436,21 @@ impl SqliteStore {
         if let Some(f) = &input.files {
             new.files = files(f)?;
         }
+        if let Some(d) = &input.depends {
+            new.depends = check_depends(&rows, Some(&input.id), d)?;
+        }
+        // A session that builds tasks: in a linked worktree, holding a claim, or one that
+        // claimed this task before.
+        let builds = self.actor.is_none()
+            && (self.worktree
+                || self.holds_a_claim(tx, project).map_err(storage)?
+                || self.ever_claimed(tx, project, &input.id).map_err(storage)?);
         // What a task may change decides whether it always asks, so its builder can't take
         // hive's own rules out of the list.
         if new.files != old.files
             && super::conveyor::own_rules(&old.files)
             && !super::conveyor::own_rules(&new.files)
-            && self.actor.is_none()
-            && (self.worktree
-                || self.holds_a_claim(tx, project).map_err(storage)?
-                || self.ever_claimed(tx, project, &input.id).map_err(storage)?)
+            && builds
             && super::deliveries::conveyor_on(tx, project).map_err(storage)?
         {
             return Err(ToolError::BadTask(format!(
@@ -455,23 +461,36 @@ impl SqliteStore {
         }
         // Nor may it take what `widen_files` would refuse it by editing instead.
         if new.files != old.files
-            && self.actor.is_none()
+            && builds
             && let Some(glob) = super::widen::not_covered(&old.files, new.files.clone())
                 .into_iter()
                 .find(|g| super::widen::never_for_a_builder(g))
-            && let Some(claim) = open_claims(tx, project).map_err(storage)?.get(&input.id)
-            && (self.worktree
-                || claim.session == self.session
-                || self.ever_claimed(tx, project, &input.id).map_err(storage)?)
         {
             return Err(ToolError::BadTask(format!(
                 "`{glob}` could change hive's own rules, permissions or gate scripts: a session \
-                 that builds {} can't add it with edit_task. Ask with widen_files",
-                input.id
+                 that builds tasks can't add it with edit_task. Ask with widen_files"
             )));
         }
-        if let Some(d) = &input.depends {
-            new.depends = check_depends(&rows, Some(&input.id), d)?;
+        // Nor, by a dependency, make the overlap rule skip a task someone is building. One
+        // that released its claim on the other end is still its builder; one that holds both
+        // ends has nobody to get past.
+        let claims = open_claims(tx, project).map_err(storage)?;
+        let own = |id: &str| {
+            self.session.is_some() && claims.get(id).is_some_and(|c| c.session == self.session)
+        };
+        for d in new.depends.iter().filter(|d| !old.depends.contains(d)) {
+            if (claims.contains_key(&input.id) || claims.contains_key(d))
+                && !(own(&input.id) && own(d))
+                && (builds
+                    || (self.actor.is_none()
+                        && self.ever_claimed(tx, project, d).map_err(storage)?))
+            {
+                return Err(ToolError::BadTask(format!(
+                    "a session that builds tasks can't make {} depend on {d} while one of them \
+                     is claimed: the overlap rule would skip them",
+                    input.id
+                )));
+            }
         }
         if let Some(r) = input.role {
             new.role = r;

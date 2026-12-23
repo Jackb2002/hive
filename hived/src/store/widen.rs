@@ -11,7 +11,7 @@ use crate::tools::{AskInput, Listed, ToolResult, WidenInput, Widened, Widening, 
 use serde_json::json;
 
 /// The grants of every task that has any, oldest first: each `task.files` hived wrote itself,
-/// less the globs since taken out of `files`. A glob granted twice is under its latest grant.
+/// less the globs since taken out of `files` or taken back. A glob granted twice is under its latest grant.
 pub(crate) fn load_widened(conn: &Connection, project: &str) -> rusqlite::Result<Widenings> {
     let mut stmt = conn.prepare(&format!(
         "SELECT e.task, e.ts, e.data, t.files FROM events e
@@ -35,6 +35,9 @@ pub(crate) fn load_widened(conn: &Connection, project: &str) -> rusqlite::Result
         let Ok(data) = serde_json::from_str::<crate::event::FilesData>(&data) else {
             continue;
         };
+        for f in data.removed {
+            seen.insert((task.clone(), f));
+        }
         let files: Vec<String> = data
             .added
             .into_iter()
@@ -68,19 +71,24 @@ fn from_root(glob: &str) -> ToolResult<String> {
     if path.starts_with(['/', '~']) {
         return bad("it starts outside the project");
     }
-    if path.contains([':', '$']) {
-        return bad("it has a `:` or `$`");
+    if path.contains(':') {
+        return bad("it has a `:`");
     }
     let parts: Vec<&str> = path
         .split('/')
         .filter(|s| !s.is_empty() && *s != ".")
         .collect();
-    if parts.is_empty() {
+    let Some(first) = parts.first() else {
         return bad("it names no file");
+    };
+    // Further along `$` is part of a name, as in `routes/$id.tsx`.
+    if first.starts_with('$') {
+        return bad("it starts with a variable");
     }
     // A folder inside braces cuts them apart here; such a glob is refused as hive's own.
     let cut = super::conveyor::folder_in_braces(&path);
-    for part in &parts {
+    let mut dots = vec![];
+    for (i, part) in parts.iter().enumerate() {
         // `..` itself is left to the check of hive's own rules, which refuses it.
         if *part != ".." && part.ends_with(['.', ' ']) {
             return bad("a name in it ends with a dot or a space");
@@ -92,15 +100,39 @@ fn from_root(glob: &str) -> ToolResult<String> {
         if short {
             return bad("it has a Windows short name");
         }
-        // A leading `*` takes no dot entry.
-        if !cut && !part.starts_with('*') && part.contains(['*', '?', '[', '{']) {
-            let dots = globset::Glob::new(part).map_or(true, |g| {
-                let g = g.compile_matcher();
-                g.is_match(".") || g.is_match("..")
-            });
-            if dots {
-                return bad("a wildcard or brace in it can stand for `.` or `..`");
+        // `*` and `**` take no dot entry.
+        if !cut && !["*", "**"].contains(part) && part.contains(['*', '?', '[', '{']) {
+            match overlap::compile(part) {
+                Some(g) if !g.is_match("..") => {
+                    if g.is_match(".") {
+                        dots.push(i);
+                    }
+                }
+                _ => return bad("a wildcard or brace in it can stand for `..`"),
             }
+        }
+    }
+    // A segment that can stand for `.` may be no folder at all: what is left must not reach
+    // hive's own files, whichever of them are taken that way.
+    if dots.len() > 4 {
+        return bad("too many of its names can stand for `.`");
+    }
+    for taken in 1..1usize << dots.len() {
+        let rest: Vec<&str> = parts
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| {
+                !dots
+                    .iter()
+                    .enumerate()
+                    .any(|(n, d)| d == i && taken >> n & 1 == 1)
+            })
+            .map(|(_, p)| *p)
+            .collect();
+        if rest.is_empty() || super::conveyor::never_widens(&[rest.join("/")]) {
+            return bad(
+                "with `.` for a wildcard or brace in it, it could be one of hive's own files",
+            );
         }
     }
     Ok(parts.join("/"))
@@ -117,8 +149,9 @@ pub(super) fn never_for_a_builder(glob: &str) -> bool {
 pub(super) fn not_covered(has: &[String], asked: Vec<String>) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     for g in asked {
-        let covered =
-            has.contains(&g) || (!g.contains("..") && has.iter().any(|f| overlap::covers(f, &g)));
+        // `[...slug]` is a name, not a way up.
+        let up = g.split(['/', '\\', '{', '}', ',']).any(|p| p == "..");
+        let covered = has.contains(&g) || (!up && has.iter().any(|f| overlap::covers(f, &g)));
         if !covered && !out.contains(&g) {
             out.push(g);
         }

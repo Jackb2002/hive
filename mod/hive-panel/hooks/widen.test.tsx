@@ -66,6 +66,7 @@ function world(on: On) {
         { id: 3, ts: SINCE, project: 'kiln', kind: 'decision.returned', task: 'T1', data: { action: 'start', note: 'not yet' } },
         { id: 4, ts: SINCE, project: 'kiln', kind: 'task.files', task: 'T1', data: { added: ['docs/a.md'], why: 'a footer' } },
         { id: 5, ts: SINCE, project: 'kiln', kind: 'task.files', task: 'T1', data: { added: ['x'], why: 'no', unverified: true } },
+        { id: 6, ts: SINCE, project: 'kiln', kind: 'task.files', task: 'T1', data: { added: [], removed: ['docs/c.md'], why: 'sent back' } },
       ])
     if (url.startsWith('/api/projects/kiln/stream')) return reply(500, '')
     if (url.startsWith('/api/projects/kiln/deliveries')) return reply(200, [])
@@ -106,5 +107,6 @@ test('files added to a task show on its card, its details and its timeline', asy
   await settle(w)
   expect(await ui.find({ type: 'Text', text: line })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /files added: docs\/a\.md \(a footer\)/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /files taken back: docs\/c\.md \(sent back\)/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /task\.files \(posted, not hived's own\)/ })).toBeTruthy()
 })

@@ -558,7 +558,7 @@ function summary(e) {
     case "task.claim": return `claimed${e.agent ? ` by ${e.agent}` : ""}${e.branch ? ` on ${e.branch}` : ""}`;
     case "task.release": return "released";
     case "task.tick": return `${d.done === false ? "unticked" : "ticked"} ${d.text || `item ${d.item}`}${d.by === "organiser" && !d.unverified ? " (checked by organiser)" : ""}`;
-    case "task.files": return d.unverified ? "a posted file grant, not hived's own" : `files added: ${Array.isArray(d.added) ? d.added.join(", ") : "?"} · ${d.why}`;
+    case "task.files": return d.unverified ? "a posted file grant, not hived's own" : Array.isArray(d.removed) ? `files taken back: ${d.removed.join(", ")} · ${d.why}` : `files added: ${Array.isArray(d.added) ? d.added.join(", ") : "?"} · ${d.why}`;
     case "gate.run": {
       const gaveUp = d.result === "fail" && d.attempt > d.max;
       return `gate ${d.result}${gaveUp ? ", gave up" : ""} · attempt ${d.attempt} of ${d.max} · ${Math.round(d.seconds)}s`;

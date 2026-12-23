@@ -492,7 +492,7 @@ function eventLine(e: HiveEvent): string {
   else if (e.kind === 'task.claim') what = `claimed${d.branch ? ` on ${d.branch}` : ''}`
   else if (e.kind === 'task.tick') what = `ticked item ${d.item ?? ''}`
   else if (e.kind === 'task.files')
-    what = d.unverified ? `${e.kind} (posted, not hived's own)` : `files added: ${Array.isArray(d.added) ? d.added.join(', ') : '?'}${d.why ? ` (${d.why})` : ''}`
+    what = d.unverified ? `${e.kind} (posted, not hived's own)` : Array.isArray(d.removed) ? `files taken back: ${d.removed.join(', ')}${d.why ? ` (${d.why})` : ''}` : `files added: ${Array.isArray(d.added) ? d.added.join(', ') : '?'}${d.why ? ` (${d.why})` : ''}`
   else if (e.kind === 'gate.run') what = `gate ${d.passed === false || d.ok === false ? 'failed' : 'ran'}`
   else if (e.kind === 'merge.approved') what = `merge approved${d.note ? `: ${d.note}` : ''}`
   else if ((e.kind === 'organiser.decided' || e.kind === 'decision.returned') && d.unverified) what = `${e.kind} (posted, not hived's own)`

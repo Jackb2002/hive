@@ -299,10 +299,13 @@ pub struct EditedData {
     pub fields: Vec<String>,
 }
 
-/// `task.files`: `widen_files` granted `added` to the task's `files`, and why.
+/// `task.files`: `added` joined the task's `files` (or `removed` left it), and why.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FilesData {
     pub added: Vec<String>,
+    /// Taken out again: a yes that added them was sent back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<String>,
     pub why: String,
 }
 
