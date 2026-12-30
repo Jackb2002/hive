@@ -277,6 +277,18 @@ fn any_text_is_safe_and_quick() {
         ">",
         "|",
         "\\n",
+        "(",
+        ")",
+        "\"\"\"",
+        "\\\\\\\"",
+        "name",
+        "value: ",
+        "Some(",
+        "@tcp(",
+        "pass",
+        "PWD=/",
+        "&str = ",
+        "- ",
     ] {
         odd.push_str(piece);
     }
@@ -309,4 +321,243 @@ fn any_text_is_safe_and_quick() {
         redact(&piece.repeat(1_000_000 / piece.len()));
     }
     assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+}
+
+// ---------- the shapes found by the first review ----------
+
+/// Each (text, secret): every one that leaks is reported, not only the first.
+fn all_gone(cases: &[(String, &str)]) {
+    let bad: Vec<String> = cases
+        .iter()
+        .filter_map(|(text, secret)| {
+            let (out, n) = redact(text);
+            let settled = redact(&out) == (out.clone(), 0);
+            (out.contains(secret) || n == 0 || !settled)
+                .then(|| format!("  {text:?} -> {out:?} (settled: {settled})"))
+        })
+        .collect();
+    assert!(bad.is_empty(), "{} failed:\n{}", bad.len(), bad.join("\n"));
+}
+
+fn all_kept(texts: &[&str]) {
+    let bad: Vec<String> = texts
+        .iter()
+        .filter_map(|t| {
+            let (out, n) = redact(t);
+            (out != *t || n != 0).then(|| format!("  {t:?} -> {out:?}"))
+        })
+        .collect();
+    assert!(bad.is_empty(), "{} changed:\n{}", bad.len(), bad.join("\n"));
+}
+
+const PW: &str = concat!("zq", "Vx81mK");
+const WORDY: &str = concat!("zq Vx81", "mK wq");
+
+#[test]
+fn short_names_of_a_password() {
+    all_gone(&[
+        (format!("DB_PASS={PW}"), PW),
+        (format!("--pass {PW}"), PW),
+        (format!("auth: {{ user: 'a', pass: '{PW}' }}"), PW),
+        (format!("DB_PW={PW}"), PW),
+        (format!("passcode: {PW}"), PW),
+        (format!("JWT={PW}"), PW),
+        (format!("SENTRY_DSN={PW}"), PW),
+        (format!("otp = {PW}"), PW),
+        (format!("  pass: {PW}"), PW),
+        ("otp: 493817".to_string(), "493817"),
+        ("DB_PASS=4938".to_string(), "4938"),
+    ]);
+    all_kept(&[
+        "pass: 12",
+        "{\"pass\": 12, \"fail\": 0}",
+        "12 passed; 0 failed",
+        "PASS: a failing gate still blocks",
+        "PASS: the report is kept",
+        "bypass: enabled-for-everyone",
+        "passes: Several99",
+        "Tests: 12 passed, 12 total",
+        "tests/test_auth.py::test_login PASSED",
+        "pass=0; fail=0; skipped=0",
+        "ok()  { pass=$((pass+1)); echo done; }",
+        "result: ok ? \"pass\" : \"fail\"",
+        "**A pass:** run one at the end of every turn",
+    ]);
+}
+
+#[test]
+fn a_value_after_a_type() {
+    all_gone(&[
+        (format!("const API_KEY: &str = \"{PW}\";"), PW),
+        (format!("let password: &str = \"{PW}\""), PW),
+        (format!("password: string = \"{PW}\""), PW),
+        (format!("private apiKey: string = '{PW}'"), PW),
+        (format!("token: Option<&str> = Some(\"{PW}\")"), PW),
+        (format!("const TOKEN: &'static str = \"{PW}\";"), PW),
+        (format!("password?: string | null = \"{PW}\""), PW),
+    ]);
+    all_kept(&[
+        "    token: Option<String>,",
+        "fn check(token: &str) -> bool {",
+        "let token: Option<String> = None;",
+        "token: &'static str,",
+    ]);
+}
+
+#[test]
+fn a_value_in_brackets_after_a_strong_name() {
+    all_gone(&[
+        (format!("token = Some(\n    \"{PW}\",\n)"), PW),
+        (format!("password: Some(\"{WORDY}\")"), "Vx81"),
+        (format!("secret = String::from(\"{WORDY}\");"), "Vx81"),
+        (format!("password = (\n  \"{PW}\"\n)"), PW),
+        (format!("token = make(\")\", \"{PW}\")"), PW),
+    ]);
+    // An unclosed bracket takes no more than its cap: what is far below stays.
+    for open in ["{", "[", "Some("] {
+        let text = format!(
+            "token: {open}\n\"a\"\n{}the end of the log",
+            "a line\n".repeat(5000)
+        );
+        let (out, _) = redact(&text);
+        assert!(out.ends_with("the end of the log"), "{open}");
+    }
+}
+
+#[test]
+fn pairs_headers_escapes_and_quotes() {
+    all_gone(&[
+        (
+            format!("{{\"name\": \"DB_PASSWORD\", \"value\": \"{PW}\"}}"),
+            PW,
+        ),
+        (
+            format!("{{\"value\": \"{PW}\", \"name\": \"DB_PASSWORD\"}}"),
+            PW,
+        ),
+        (
+            format!("{{\n  \"name\": \"DB_PASSWORD\",\n  \"value\": \"{PW}\"\n}}"),
+            PW,
+        ),
+        (
+            format!("{{\n  \"value\": \"{PW}\",\n  \"name\": \"API_TOKEN\"\n}}"),
+            PW,
+        ),
+        (
+            format!("env:\n  - name: DB_PASSWORD\n    value: {PW}\n"),
+            PW,
+        ),
+        (format!("  - value: {PW}\n    name: DB_PASSWORD\n"), PW),
+        (format!("(b'X-Api-Key', b'{PW}')"), PW),
+        (format!("[\n  'X-Api-Key',\n  '{PW}'\n]"), PW),
+        (format!("[\n  \"Authorization\",\n  \"{PW}\"\n]"), PW),
+        (
+            format!("{{\\\\\\\"password\\\\\\\":\\\\\\\"{PW}\\\\\\\"}}"),
+            PW,
+        ),
+        (
+            format!(
+                "{{\\\\\\\\\\\\\\\"password\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\"{PW}\\\\\\\\\\\\\\\"}}"
+            ),
+            PW,
+        ),
+        (format!("token = \"\"\"{PW}\"\"\""), PW),
+        (format!("password = '''{PW}'''"), PW),
+        (format!("password = \"\"\"\n{PW}\n\"\"\""), PW),
+        (format!("password: |+\n  {PW}\n"), PW),
+        (format!("password: >+\n  {PW}\n"), PW),
+        (format!("password: |2-\n  {PW}\n"), PW),
+        (format!("passwords:\n  - {PW}\n  - other\nnext: 1"), PW),
+        (format!("api_keys:\n- {PW}\n"), PW),
+        (format!("DB_PASSWORD      {PW}"), PW),
+    ]);
+    all_kept(&[
+        "{\"name\": \"HOME\", \"value\": \"/home/dev\"}",
+        "- name: LOG_LEVEL\n  value: debug",
+        "TOKEN_HEADER  is read once",
+    ]);
+}
+
+#[test]
+fn command_lines_and_addresses() {
+    let token = concat!("abcDEF123ghi", "456JKL");
+    all_gone(&[
+        (format!("app:{PW}@tcp(db:3306)/app"), PW),
+        (format!("curl -uadmin:{PW} http://x"), PW),
+        (format!("curl --user=admin:{PW} http://x"), PW),
+        (format!("mysql -uroot -p{PW} app"), PW),
+        (format!("mariadb-dump -p{PW} app"), PW),
+        (format!("machine h\n  login me\n  password {PW}\n"), PW),
+        (format!("got ya29.a0{token}"), token),
+        (
+            format!("https://discord.com/api/webhooks/123456789/{token}"),
+            token,
+        ),
+        (
+            format!("https://discordapp.com/api/webhooks/123456789/{token}"),
+            token,
+        ),
+        ("https://u:1234/5@host.example/x".to_string(), "1234"),
+    ]);
+    all_kept(&[
+        "mkdir -p /tmp/x",
+        "ssh -p2222 dev@host",
+        "see http://localhost:7473/a/@scope/pkg",
+        "http://registry.example.test:4873/@scope/pkg",
+    ]);
+}
+
+#[test]
+fn invisible_characters_split_nothing() {
+    let cases: Vec<(String, &str)> = [
+        '\u{ad}',
+        '\u{180e}',
+        '\u{200b}',
+        '\u{200e}',
+        '\u{202a}',
+        '\u{202e}',
+        '\u{2060}',
+        '\u{2064}',
+        '\u{2066}',
+        '\u{2069}',
+        '\u{feff}',
+        '\u{fe00}',
+        '\u{fe0f}',
+        '\u{e0001}',
+    ]
+    .into_iter()
+    .map(|c| (format!("pass{c}word={PW}"), PW))
+    .collect();
+    all_gone(&cases);
+}
+
+#[test]
+fn a_file_name_with_a_line_number_stays_whole() {
+    all_kept(&[
+        "  --> src/token.rs:12:5",
+        "    at Object.<anonymous> (/x/token.test.js:12:5)",
+        "test_token.py:45: AssertionError: expected 1",
+        "C:\\x\\token.rs:12:5",
+        "src/password.ts:7",
+    ]);
+    all_gone(&[
+        (format!("token.rs: {PW}"), PW),
+        (format!("api.token:{PW}"), PW),
+    ]);
+}
+
+#[test]
+fn a_working_folder_is_no_password() {
+    all_kept(&[
+        "PWD=/home/dev/hive",
+        "OLDPWD=/tmp",
+        "PWD=C:\\Users\\dev\\hive",
+        "PWD=C:/Users/dev/hive",
+        "SSH_AUTH_SOCK=/tmp/ssh-Abc123/agent.42",
+    ]);
+    all_gone(&[
+        (format!("PWD={PW}"), PW),
+        (format!("Pwd={PW};"), PW),
+        (format!("DB_PASSWORD=/{PW}"), PW),
+    ]);
 }
