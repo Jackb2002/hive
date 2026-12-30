@@ -230,7 +230,7 @@ The proposal: events carry the item. It changes how it's built and keeps every d
 | The app refuses a start, or there's no app | As for any start; in a terminal the messages to children are printed for you to paste |
 | You answer the `Design:` question before the organiser has settled it | No keeps the design, and nothing more is asked. Yes has it looked into, and you're asked about the change itself only if the organiser may not settle it |
 | Two tasks report the same design | One note; the second task's question is closed and it waits in `blocked` for the same decision |
-| Two designs hold one task | It stays `blocked` until both notes are settled |
+| Two designs hold one task | It stays `blocked` until both designs are settled, and any task it waits for is merged |
 | T6 already waiting to merge | It waits while the note is open. If it has to change, it goes to `building`, then `blocked` until T5 is merged |
 | No organiser | The building session gets the proposal, asks you once, holds the tasks that rely on it, and carries on with its own; `/hive:organise` updates and frees the others |
 
