@@ -280,8 +280,41 @@ fn build_json(built: u64, schema: u64) -> Vec<u8> {
         .into_bytes()
 }
 
-/// Fake whatever holds the port. `answer(method, path)` gives `(status, body)`, or `None` to
-/// hold the connection open without a word.
+/// Reads one request off `s`, body included; its method and path.
+fn read_request(s: &mut TcpStream) -> Option<(String, String)> {
+    let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        match s.read(&mut byte) {
+            Ok(1) => head.push(byte[0]),
+            _ => return None,
+        }
+    }
+    let head = String::from_utf8_lossy(&head).into_owned();
+    let mut parts = head.split_whitespace();
+    let method = parts.next().unwrap_or("").to_string();
+    let path = parts.next().unwrap_or("").to_string();
+    let len: usize = head
+        .lines()
+        .find_map(|l| l.strip_prefix("Content-Length: "))
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(0);
+    let mut body = vec![0u8; len];
+    let _ = s.read_exact(&mut body);
+    Some((method, path))
+}
+
+fn reply(s: &mut TcpStream, status: u16, text: &str) {
+    let resp = format!(
+        "HTTP/1.1 {status} Fake\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+        text.len()
+    );
+    let _ = s.write_all(resp.as_bytes());
+}
+
+/// Fake whatever holds the port. `answer(method, path)` gives `(status, body)`, status 0 to
+/// close the connection without a word, or `None` to hold it open without one.
 fn fake_holder(
     answer: impl Fn(&str, &str) -> Option<(u16, String)> + Send + Sync + 'static,
 ) -> u16 {
@@ -293,35 +326,13 @@ fn fake_holder(
             let Ok(mut s) = conn else { continue };
             let answer = answer.clone();
             std::thread::spawn(move || {
-                let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
-                let mut head = Vec::new();
-                let mut byte = [0u8; 1];
-                while !head.ends_with(b"\r\n\r\n") {
-                    match s.read(&mut byte) {
-                        Ok(1) => head.push(byte[0]),
-                        _ => return,
-                    }
-                }
-                let head = String::from_utf8_lossy(&head).into_owned();
-                let mut parts = head.split_whitespace();
-                let method = parts.next().unwrap_or("").to_string();
-                let path = parts.next().unwrap_or("").to_string();
-                let len: usize = head
-                    .lines()
-                    .find_map(|l| l.strip_prefix("Content-Length: "))
-                    .and_then(|v| v.trim().parse().ok())
-                    .unwrap_or(0);
-                let mut body = vec![0u8; len];
-                let _ = s.read_exact(&mut body);
+                let Some((method, path)) = read_request(&mut s) else {
+                    return;
+                };
                 match answer(&method, &path) {
                     None => std::thread::sleep(Duration::from_secs(60)),
-                    Some((status, text)) => {
-                        let resp = format!(
-                            "HTTP/1.1 {status} Fake\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
-                            text.len()
-                        );
-                        let _ = s.write_all(resp.as_bytes());
-                    }
+                    Some((0, _)) => {}
+                    Some((status, text)) => reply(&mut s, status, &text),
                 }
             });
         }
@@ -739,6 +750,69 @@ fn a_holder_that_agrees_but_never_lets_go_is_given_up_on() {
         "took {:?}",
         started.elapsed()
     );
+}
+
+#[test]
+fn a_holder_that_always_drops_the_ask_is_given_up_on_with_the_reason() {
+    let mut s = Scratch::new("drops");
+    s.port = fake_holder(|method, path| match (method, path) {
+        ("GET", "/api/build") => Some((200, old_build_json())),
+        ("POST", "/api/handover") => Some((0, String::new())),
+        _ => Some((404, String::new())),
+    });
+    let started = Instant::now();
+    let out = s.run(NEW, &[]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{err}");
+    assert!(err.contains("dropped the request to hand over"), "{err}");
+    assert!(!err.contains("agreed"), "{err}");
+    assert!(
+        started.elapsed() < Duration::from_secs(25),
+        "took {:?}",
+        started.elapsed()
+    );
+}
+
+/// The holder is already handing over to a middle build when the newest asks it: the ask is
+/// closed unanswered. The newest must look again and take the port from the middle one.
+#[test]
+fn a_dropped_ask_is_followed_by_asking_whoever_holds_the_port_next() {
+    let s = Scratch::new("dropped-then-mid");
+    drop(db::open(&s.db()).unwrap());
+    let holder = TcpListener::bind(("127.0.0.1", s.port)).unwrap();
+    let mut new = Killed(s.spawn(NEW, &[], "new.log"));
+
+    // Requests until the newest asks for the port; that connection is left open for now.
+    let next = |what: &str| {
+        let mut conn = holder.accept().unwrap().0;
+        let (method, path) = read_request(&mut conn).expect(what);
+        (conn, format!("{method} {path}"))
+    };
+    let asking = loop {
+        let (mut conn, request) = next("the newest one's request");
+        if request == "POST /api/handover" {
+            break conn;
+        }
+        assert_eq!(request, "GET /api/build");
+        reply(&mut conn, 200, &old_build_json());
+    };
+    let asked_at = Instant::now();
+
+    // The middle one sees an old holder too; the port is free by the time it binds.
+    let _mid = Killed(s.spawn(MID, &[], "mid.log"));
+    let (mut conn, request) = next("the middle one's request");
+    assert_eq!(request, "GET /api/build");
+    reply(&mut conn, 200, &old_build_json());
+    drop(conn);
+    drop(holder);
+    // Close the ask once the middle one serves, but before the newest's 3 s wait runs out.
+    while s.served_built() != Some(MID) && asked_at.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(asking);
+
+    s.wait_serving(NEW, Duration::from_secs(20), "the newest ends up serving");
+    assert!(is_running(&mut new.0), "{}", s.logs());
 }
 
 // ---------------------------------------------------------------------------------------------
