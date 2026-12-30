@@ -202,7 +202,7 @@ fn tokens_known_by_their_shape() {
 #[test]
 fn colour_codes_and_control_characters_hide_nothing() {
     gone(
-        concat!("ghp\u{1b}[31m_0123456789\u{1b}[0mabcdefgh"),
+        concat!("ghp\u{1b}[31m", "_0123456789\u{1b}[0mabcdefgh"),
         "abcdefgh",
     );
     gone("pass\u{0}word=hun\u{200b}ter2", "hunter2");
