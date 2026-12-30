@@ -8,6 +8,9 @@
 //! Every process opens the same database: `~/.hive/hive.db`, or `$HIVE_DB` (a skipped scratch
 //! session opens none).
 //! `hived export <project>`: prints the project's board as Markdown (docs/board-format.md).
+//! Task records are not part of it, and it says so on stderr.
+//! `hived import-briefs [<folder>]`: in a project's folder, imports its finished briefs as task
+//! records, once each (docs/components/handover.md#task-records).
 //! `hived upgrade`: runs the pending migrations on a copy of the database first and refuses if
 //! one fails; then migrates the database and takes the web server over from an older hived.
 //! The newest build always serves the dashboard (T19): a newer hived that finds the port held by
@@ -41,12 +44,15 @@ async fn main() -> Result<()> {
         None => serve_web(false).await,
         Some("upgrade") if args.len() == 1 => serve_web(true).await,
         Some("--mcp") => serve_mcp().await,
+        Some("import-briefs") if args.len() <= 2 => import_briefs(args.get(1)),
         Some("export") => match args.get(1) {
             Some(project) if args.len() == 2 => export(project),
             _ => bail!("usage: hived export <project>"),
         },
         Some(other) => {
-            bail!("unknown argument `{other}`. Usage: hived [--mcp | upgrade | export <project>]")
+            bail!(
+                "unknown argument `{other}`. Usage: hived [--mcp | upgrade | export <project> | import-briefs [<folder>]]"
+            )
         }
     }
 }
@@ -69,6 +75,41 @@ fn export(project: &str) -> Result<()> {
     }
     let store = SqliteStore::open(&path)?;
     print!("{}", store.export_markdown(project)?);
+    let (records, tasks) = store.count_records(project)?;
+    eprintln!(
+        "task records are not included: {records} records of {tasks} tasks stay in hived's database"
+    );
+    Ok(())
+}
+
+/// Imports `<folder>/T<n>.md` (default `<main checkout>/.hive/briefs/done`) as briefs of the
+/// project here. Prints file names and counts, never their text.
+fn import_briefs(folder: Option<&String>) -> Result<()> {
+    let cwd = std::env::current_dir()?;
+    let project = mcp::project::find(&cwd)?;
+    if mcp::project::uses_live_db()
+        && (mcp::project::is_scratch(&project.dir) || mcp::project::is_scratch(&project.root))
+    {
+        bail!("this is a scratch project, so hive is off; set HIVE_DB to use a test database");
+    }
+    let dir = match folder {
+        Some(f) => std::path::PathBuf::from(f),
+        None => project.root.join(".hive").join("briefs").join("done"),
+    };
+    let store = SqliteStore::open(&db::default_path()?)?;
+    let report = store.import_done_briefs(&project.name, &dir)?;
+    println!(
+        "{}: {} briefs imported, {} imported before, {} skipped",
+        project.name,
+        report.imported.len(),
+        report.already.len(),
+        report.skipped.len()
+    );
+    for (what, files) in [("imported", &report.imported), ("skipped", &report.skipped)] {
+        if !files.is_empty() {
+            println!("{what}: {}", files.join(", "));
+        }
+    }
     Ok(())
 }
 

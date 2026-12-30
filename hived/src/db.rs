@@ -31,6 +31,8 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0010_autonomy.sql"),
     // T22: the `task.files` event kind.
     include_str!("../migrations/0011_task_files.sql"),
+    // T49: the `records` tables.
+    include_str!("../migrations/0012_task_records.sql"),
 ];
 
 /// The home folder: `$HOME`, or on Windows `%USERPROFILE%` when `HOME` isn't set (it usually isn't).

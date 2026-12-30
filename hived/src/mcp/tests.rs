@@ -313,6 +313,7 @@ async fn lists_every_tool_with_its_schema() {
             "release_task",
             "remove_task",
             "roundup",
+            "search_records",
             "set_rules",
             "tick",
             "widen_files"
