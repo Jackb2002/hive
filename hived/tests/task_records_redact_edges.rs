@@ -292,9 +292,9 @@ fn hostile(pieces: &[(&str, usize)]) -> String {
     text
 }
 
-#[test]
-fn four_megabytes_of_hostile_input_is_quick() {
-    let cases: Vec<(&str, Vec<(&str, usize)>)> = vec![
+/// The awkward inputs, each a list of a piece and how often it comes.
+fn awkward() -> Vec<(&'static str, Vec<(&'static str, usize)>)> {
+    vec![
         ("named values", vec![("password=", 400_000)]),
         ("named values with braces", vec![("token: {", 500_000)]),
         ("headers", vec![("Authorization: ", 280_000)]),
@@ -337,11 +337,43 @@ fn four_megabytes_of_hostile_input_is_quick() {
             vec![("token:", 300_000), (";", 2_000_000)],
         ),
         ("typed generics", vec![("token: Vec<", 360_000)]),
+        ("quoted cookies", vec![("cookie=\"a\",", 360_000)]),
+        ("shell sums", vec![("pass=$((", 500_000)]),
+        ("unclosed calls", vec![("token=f(\"x\" ", 380_000)]),
+        ("odd spaces", vec![("token:None,\u{a0}", 300_000)]),
+        ("chained values", vec![("token=a||", 420_000), ("\"", 1)]),
+        ("weak names in a row", vec![("key=", 1_000_000)]),
+        ("weak names, dotted", vec![("a.secretid=", 360_000)]),
+        ("names over blank lines", vec![("password:\n\n", 400_000)]),
+        ("names over open quotes", vec![("password=(\n", 360_000)]),
+        (
+            "value fields",
+            vec![("value:\n", 600_000), ("name: password\n", 1)],
+        ),
+        (
+            "pairs over blocks",
+            vec![("name: password\nvalue:\n  ", 200_000)],
+        ),
         (
             "ordinary log lines",
             vec![("Compiling serde v1.0.140 (registry)\n", 110_000)],
         ),
-    ];
+    ]
+}
+
+/// Times `redact` on each awkward input, made a `part`th of its size, and checks that the
+/// secret at its end is gone.
+fn timed(part: usize, at_least: usize, limit: Duration) {
+    // One timed test at a time, so that neither slows the other.
+    static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let cases: Vec<(&str, Vec<(&str, usize)>)> = awkward()
+        .into_iter()
+        .map(|(name, pieces)| {
+            let pieces = pieces.iter().map(|&(p, n)| (p, n.div_ceil(part))).collect();
+            (name, pieces)
+        })
+        .collect();
     // A thread per input, but no more at once than a small machine has cores: a debug build
     // takes a second or more for each 4 MB, and each input is timed on its own.
     let at_once = std::thread::available_parallelism().map_or(2, |n| n.get().div_ceil(2));
@@ -353,7 +385,7 @@ fn four_megabytes_of_hostile_input_is_quick() {
                 .map(|(name, pieces)| {
                     scope.spawn(move || {
                         let text = hostile(pieces);
-                        assert!(text.len() >= 3_500_000, "{name}: {} bytes", text.len());
+                        assert!(text.len() >= at_least, "{name}: {} bytes", text.len());
                         let started = Instant::now();
                         let (out, _) = redact(&text);
                         (*name, started.elapsed(), out.contains(HOSTILE_END))
@@ -373,7 +405,7 @@ fn four_megabytes_of_hostile_input_is_quick() {
     }
     let slow: Vec<String> = results
         .iter()
-        .filter(|(_, took, _)| *took > Duration::from_secs(8))
+        .filter(|(_, took, _)| *took > limit)
         .map(|(name, took, _)| format!("  {name}: {took:?}"))
         .collect();
     let kept: Vec<String> = results
@@ -383,6 +415,16 @@ fn four_megabytes_of_hostile_input_is_quick() {
         .collect();
     assert!(slow.is_empty(), "slow:\n{}", slow.join("\n"));
     assert!(kept.is_empty(), "{}", kept.join("\n"));
+}
+
+#[test]
+fn four_megabytes_of_hostile_input_is_quick() {
+    timed(1, 3_500_000, Duration::from_secs(8));
+}
+
+#[test]
+fn a_megabyte_of_each_awkward_input_is_quick() {
+    timed(4, 850_000, Duration::from_secs(3));
 }
 
 /// Names that say `pass` or `pw` rather than `password`: common in env files and CLI flags.

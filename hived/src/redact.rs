@@ -1,16 +1,17 @@
 //! Removes passwords, keys and tokens from text before hived keeps it
 //! (docs/components/handover.md#task-records). Hand-written, linear in the text's length.
-//! It errs towards removing: a record with a gap is better than one with a secret.
+//! It errs towards removing: a record with a gap is better than one with a secret. So it does
+//! not work out where a secret ends: after a name that says "secret", the rest of the line goes.
 //!
 //! Each detector marks byte ranges to remove; they are merged and replaced by [`REMOVED`].
-//! A scan that can find nothing is bounded, so that none reads the same bytes over and over.
 
 /// What stands where something was removed.
 pub const REMOVED: &str = "[removed]";
 
-/// How far a bracket or a triple quote is followed; what is left open is removed to here.
-const CAP_LINES: usize = 200;
-const CAP_BYTES: usize = 16 * 1024;
+/// The most lines a value that goes on is followed for: under an open quote or bracket, and in
+/// an indented block.
+const OPEN_LINES: usize = 20;
+const BLOCK_LINES: usize = 200;
 /// Longer than this and a value is never plainly harmless.
 const HARMLESS_MAX: usize = 256;
 
@@ -86,7 +87,6 @@ fn find(s: &str) -> Spans {
     let mut spans = Spans::new();
     private_keys(s, &mut spans);
     base64_lines(s, &mut spans);
-    headers(s, &low, &mut spans);
     schemes(s, &low, &mut spans);
     named_values(s, &mut spans);
     name_value_pairs(s, &low, &mut spans);
@@ -185,22 +185,8 @@ fn quote_at(b: &[u8], i: usize) -> Option<(usize, u8)> {
 
 /// The inside of a quoted value opened at `i`: up to the matching quote, else to `eol` or the
 /// line's end.
-/// A triple quote runs to its match over lines, up to the cap.
 fn quoted(b: &[u8], i: usize, eol: usize) -> Option<(usize, usize)> {
     let (len, q) = quote_at(b, i)?;
-    if len == 1 && q != b'`' && b.get(i + 1) == Some(&q) && b.get(i + 2) == Some(&q) {
-        let start = i + 3;
-        let mut lines = 0;
-        let mut j = start;
-        while j < b.len() && j - start < CAP_BYTES && lines <= CAP_LINES {
-            if b[j..].starts_with(&[q, q, q]) {
-                break;
-            }
-            lines += usize::from(b[j] == b'\n');
-            j += 1;
-        }
-        return Some((start, boundary(b, j)));
-    }
     let start = i + len;
     let escapes = len - 1;
     let mut run = 0;
@@ -240,7 +226,7 @@ fn next_item(b: &[u8], comma: usize) -> Option<usize> {
         j += 1;
     }
     let len = quote_at(b, j)?.0;
-    let (_, end) = quoted(b, j, b.len().min(j + CAP_BYTES))?;
+    let (_, end) = quoted(b, j, b.len().min(j + 4096))?;
     let after = skip_blanks(b, (end + len).min(b.len()));
     (!matches!(b.get(after), Some(b':' | b'='))).then_some(j)
 }
@@ -397,7 +383,7 @@ fn base64_lines(s: &str, spans: &mut Spans) {
     }
 }
 
-// ---------- headers ----------
+// ---------- what is plainly no secret ----------
 
 /// Values that are plainly not a secret: nothing, a type name, a variable to be filled in.
 fn harmless(v: &str) -> bool {
@@ -447,103 +433,6 @@ fn is_variable(v: &str) -> bool {
         && (braced.is_some()
             || !name.bytes().any(|c| c.is_ascii_lowercase())
             || !name.bytes().any(|c| c.is_ascii_uppercase()))
-}
-
-/// The whole value of a header that carries a secret.
-fn headers(s: &str, low: &str, spans: &mut Spans) {
-    const NAMES: [&str; 5] = [
-        "authorization",
-        "cookie",
-        "x-hive-token",
-        "x-api-key",
-        "x-auth-token",
-    ];
-    let b = s.as_bytes();
-    for name in NAMES {
-        let mut eol = Eol::new(s);
-        let mut covered = 0;
-        for (i, _) in low.match_indices(name) {
-            let mut j = i + name.len();
-            if i < covered
-                || b.get(j)
-                    .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
-            {
-                continue;
-            }
-            let mut head = i;
-            while head > 0
-                && i - head < 24
-                && (b[head - 1].is_ascii_alphanumeric() || b[head - 1] == b'-')
-            {
-                head -= 1;
-            }
-            let around = head
-                .checked_sub(1)
-                .map(|k| b[k])
-                .filter(|c| matches!(c, b'"' | b'\''));
-            let closed = quote_at(b, j);
-            j += closed.map_or(0, |q| q.0);
-            j = skip_blanks(b, j);
-            let comma = match &b[j.min(b.len())..] {
-                [b':', b':', ..] => continue,
-                [b'=', b'>', ..] => {
-                    j += 2;
-                    false
-                }
-                [b':' | b'=', ..] => {
-                    j += 1;
-                    false
-                }
-                [b',', ..] if closed.is_some() => {
-                    let Some(item) = next_item(b, j) else {
-                        continue;
-                    };
-                    j = item;
-                    true
-                }
-                _ => continue,
-            };
-            j = skip_blanks(b, j);
-            let line = eol.at(j);
-            // A type or a variable in code: told from the first word, without reading the line.
-            let mut w = j;
-            while w < line && !b[w].is_ascii_whitespace() && Some(b[w]) != around {
-                w += 1;
-            }
-            let first = &s[j..w];
-            let ends = {
-                let next = skip_blanks(b, w);
-                next >= line || b[next] == b'\r' || Some(b[next]) == around
-            };
-            if quote_at(b, j).is_none()
-                && !first.is_empty()
-                && (ends || first.ends_with([',', ';', ')', '{']))
-                && harmless(first)
-            {
-                continue;
-            }
-            let (a, z) = if let Some(inside) = quoted(b, j, line) {
-                inside
-            } else {
-                let mut z = j;
-                while z < line
-                    && Some(b[z]) != around
-                    && !(b[z] == b'\\' && matches!(b.get(z + 1), Some(b'n' | b'r')))
-                {
-                    z += 1;
-                }
-                (j, z)
-            };
-            // A list's next item is always quoted.
-            debug_assert!(!comma || quote_at(b, j).is_some());
-            let value = s[a..z].trim_end();
-            if value.is_empty() || harmless(value) && !value.contains(char::is_whitespace) {
-                continue;
-            }
-            spans.push((a, a + value.len()));
-            covered = a + value.len();
-        }
-    }
 }
 
 /// `Bearer <x>` and `Basic <x>` wherever they are.
@@ -663,99 +552,249 @@ fn counted(words: &[String], value: &str) -> bool {
         })
 }
 
-/// What follows the word `pass` on its own when it is about a test or a step, not a password:
-/// an outcome, a shell sum, or a mark or a letter of prose.
-fn is_outcome(value: &str) -> bool {
-    let v = value.trim_end_matches([',', ';', ')', '}', ']', '.']);
-    v.len() < 3 || matches!(v, "pass" | "fail" | "skip") || v.starts_with("$((")
+/// The rest of a line after the word `pass` on its own, when it is about a test or a step, not a
+/// password: an outcome, a number of tests, a shell sum, or the end of bold prose.
+fn is_outcome(rest: &str) -> bool {
+    if rest.starts_with("$((") || rest.starts_with("**") {
+        return true;
+    }
+    let quoted = rest.starts_with(['"', '\'']);
+    let body = rest.trim_start_matches(['"', '\'']);
+    let word = body
+        .bytes()
+        .take(8)
+        .take_while(u8::is_ascii_alphanumeric)
+        .count();
+    let (word, after) = body.split_at(word);
+    let number =
+        !quoted && !word.is_empty() && word.len() <= 6 && word.bytes().all(|c| c.is_ascii_digit());
+    if !(number || matches!(word, "pass" | "fail" | "skip")) {
+        return false;
+    }
+    let after = after.trim_start_matches(['"', '\'']);
+    let closers = |v: &str| v.len() <= 8 && v.bytes().all(|c| b",;)]}. ".contains(&c));
+    // Or the next count: `12, "fail": 0}` and `0; fail=0`.
+    let next = || {
+        let v = after.strip_prefix([',', ';'])?.trim_start();
+        let v = v.strip_prefix('"').unwrap_or(v);
+        let name = v
+            .bytes()
+            .take(20)
+            .take_while(|c| c.is_ascii_alphabetic() || *c == b'_')
+            .count();
+        let v = v[name..].strip_prefix('"').unwrap_or(&v[name..]);
+        (name > 0 && v.starts_with([':', '='])).then_some(())
+    };
+    // `"pass" : "fail"`, as a choice between the two.
+    let other = after.trim_start().strip_prefix(':').is_some_and(|v| {
+        let v = v.trim_start().trim_start_matches(['"', '\'']);
+        v.starts_with("fail") && closers(v[4..].trim_start_matches(['"', '\'']))
+    });
+    closers(after) || next().is_some() || other
+}
+
+/// A type, or the word for no value: all that may follow a secret's name and stay.
+fn is_type(v: &str) -> bool {
+    const WORDS: [&str; 24] = [
+        "None",
+        "null",
+        "nil",
+        "undefined",
+        "true",
+        "false",
+        "String",
+        "str",
+        "&str",
+        "&String",
+        "&'static str",
+        "string",
+        "bool",
+        "boolean",
+        "number",
+        "u32",
+        "u64",
+        "usize",
+        "Option<String>",
+        "Option<&str>",
+        "Option<&'static str>",
+        "Vec<String>",
+        "Vec<u8>",
+        "[removed",
+    ];
+    WORDS.contains(&v) || is_variable(v)
+}
+
+/// Whether the whole rest of a line after a name says nothing secret: nothing but closing
+/// marks, a type (also in a signature), `$NAME`, a count, or for `PWD` a folder.
+fn plain(rest: &str, words: &[String], folder: bool) -> bool {
+    if rest.len() > HARMLESS_MAX {
+        return false;
+    }
+    let mut v = rest.trim_end();
+    // A lone quote, or three, opens a string that goes on.
+    if matches!(v, "\"" | "'" | "`") || v.starts_with("\"\"\"") || v.starts_with("'''") {
+        return false;
+    }
+    // `&str) -> bool {`; a bracket on its own opens a value.
+    if let Some(head) = v.strip_suffix('{').map(str::trim_end)
+        && (head.ends_with(')') || head.contains("->"))
+    {
+        v = head;
+    }
+    if let Some((before, returns)) = v.rsplit_once("->")
+        && is_type(returns.trim())
+    {
+        v = before.trim_end();
+    }
+    v = v
+        .trim_end_matches([',', ';', ')', ']', '}', '.', ':', ' ', '"', '\'', '`'])
+        .trim_start();
+    if let Some((kind, value)) = v.split_once(" = ") {
+        return is_type(kind) && is_type(value);
+    }
+    v.is_empty() || is_type(v) || counted(words, v) || (folder && is_path(v))
 }
 
 fn weak_looks_secret(value: &str) -> bool {
     value.len() >= 8 && !value.bytes().all(|c| c.is_ascii_lowercase())
 }
 
-/// The bracket closing the one at `open`, else where the cap on lines and bytes falls. Brackets
-/// inside quotes don't count.
-fn closing(b: &[u8], open: usize) -> usize {
-    let (o, c) = match b[open] {
-        b'{' => (b'{', b'}'),
-        b'[' => (b'[', b']'),
-        _ => (b'(', b')'),
-    };
-    let end = b.len().min(open + CAP_BYTES);
-    let (mut depth, mut lines, mut quote) = (0usize, 0, None);
-    let mut i = open;
-    while i < end {
-        let x = b[i];
-        if x == b'\n' {
-            lines += 1;
-            if lines > CAP_LINES {
-                return i;
+/// The quote `line` leaves open, three in a row for a triple one. A quote after a letter or a
+/// digit, as in `it's`, opens nothing.
+fn open_quote(line: &[u8]) -> Option<&[u8]> {
+    let mut open: Option<&[u8]> = None;
+    let mut i = 0;
+    while i < line.len() {
+        let c = line[i];
+        if c == b'\\' {
+            i += 2;
+            continue;
+        }
+        if let Some(q) = open {
+            if line[i..].starts_with(q) {
+                open = None;
+                i += q.len();
+                continue;
             }
-            quote = None;
-        } else if x == b'\\' && b.get(i + 1) != Some(&b'\n') {
-            i += 1;
-        } else if let Some(q) = quote {
-            if x == q {
-                quote = None;
-            }
-        } else if matches!(x, b'"' | b'\'' | b'`') {
-            quote = Some(x);
-        } else if x == o {
-            depth += 1;
-        } else if x == c {
-            depth -= 1;
-            if depth == 0 {
-                return i;
+        } else if matches!(c, b'"' | b'\'' | b'`') {
+            let triple = c != b'`' && line[i..].starts_with(&[c, c, c]);
+            let word = |k: usize| line[k].is_ascii_alphanumeric();
+            // `f"…"`, `b'…'` and the like start a string too.
+            let opens = i == 0
+                || !word(i - 1)
+                || (b"rbfu".contains(&line[i - 1]) && (i == 1 || !word(i - 2)));
+            if triple || opens {
+                let len = if triple { 3 } else { 1 };
+                open = Some(&line[i..i + len]);
+                i += len;
+                continue;
             }
         }
         i += 1;
     }
-    boundary(b, end)
+    open
 }
 
-/// After `name:`, a type and then `=`: where the value starts. `&str = "x"`,
-/// `string | null = 'x'`, `Option<&'static str> = Some("x")`.
-fn after_type(s: &str, k: usize, line: usize) -> Option<usize> {
-    let b = s.as_bytes();
-    let first = b[k..line]
+/// Where the line starting at `from` ends.
+fn line_end(b: &[u8], from: usize) -> usize {
+    b[from..]
         .iter()
-        .take(16)
-        .take_while(|c| c.is_ascii_alphanumeric() || **c == b'_')
-        .count();
-    let known = matches!(
-        &b[k..k + first],
-        b"String"
-            | b"str"
-            | b"string"
-            | b"number"
-            | b"bool"
-            | b"char"
-            | b"Option"
-            | b"Vec"
-            | b"Box"
-            | b"Arc"
-            | b"Cow"
-            | b"Secret"
-            | b"SecretString"
-    );
-    if !known && b.get(k) != Some(&b'&') {
-        return None;
-    }
-    let mut depth = 0usize;
-    for i in k..line.min(k + 200) {
-        match b[i] {
-            b'<' | b'[' | b'(' => depth += 1,
-            b'>' | b']' | b')' => depth = depth.checked_sub(1)?,
-            b'=' if depth == 0 => {
-                return (!matches!(b.get(i + 1), Some(b'=' | b'>'))).then_some(i + 1);
+        .position(|&c| c == b'\n')
+        .map_or(b.len(), |n| from + n)
+}
+
+/// Where a value starting at `from`, on the line ending at `end`, stops: at the line's end,
+/// further only for an open quote or bracket, a line that says it goes on, and a chained call
+/// on the next one. At most [`OPEN_LINES`] lines further.
+fn goes_on(b: &[u8], mut from: usize, mut end: usize, own: usize) -> usize {
+    let mut left = OPEN_LINES;
+    while left > 0 && end < b.len() {
+        if let Some(q) = open_quote(&b[from..end]) {
+            while left > 0 && end < b.len() {
+                left -= 1;
+                from = end + 1;
+                end = line_end(b, from);
+                if b[from..end].windows(q.len()).any(|w| w == q) {
+                    break;
+                }
             }
-            b',' if depth > 0 => {}
-            c if c.is_ascii_alphanumeric() || b"_&':|?. ".contains(&c) => {}
-            _ => return None,
         }
+        let line = b[from..end].trim_ascii_end();
+        let next = end + 1;
+        if next > b.len() {
+            break;
+        }
+        if matches!(line.last(), Some(b'(' | b'[' | b'{')) {
+            // To the line that closes it, no further in than the name's.
+            while left > 0 && end < b.len() {
+                left -= 1;
+                from = end + 1;
+                end = line_end(b, from);
+                let text = b[from..end].trim_ascii_start();
+                if matches!(text.first(), Some(b')' | b']' | b'}'))
+                    && skip_blanks(b, from) - from <= own
+                {
+                    break;
+                }
+            }
+            continue;
+        }
+        let runs_on = [&b"\\"[..], b"||", b"??", b"&&", b"+", b"="]
+            .iter()
+            .any(|mark| line.ends_with(mark));
+        let at = skip_blanks(b, next);
+        let chained = at - next > own
+            && [&b"."[..], b"||", b"??", b"+ ", b"or "]
+                .iter()
+                .any(|mark| b[at..].starts_with(mark));
+        if !(runs_on || chained) {
+            break;
+        }
+        left -= 1;
+        from = next;
+        end = line_end(b, from);
     }
-    None
+    end
+}
+
+/// The value after a secret's name, from `k` on the line ending at `line`: the rest of the line,
+/// or the lines below when it starts there (a YAML block or list, a string or a bracket on the
+/// next line). `own` is the indentation of the name's line. `None` when there is nothing.
+fn value_span(b: &[u8], k: usize, line: usize, own: usize) -> Option<(usize, usize)> {
+    let rest = b[k..line].trim_ascii_end();
+    let block = rest.len() <= 4
+        && matches!(rest.first(), Some(b'|' | b'>'))
+        && rest[1..]
+            .iter()
+            .all(|c| c.is_ascii_digit() || matches!(c, b'+' | b'-'));
+    if !(rest.is_empty() || block) {
+        return Some((k, goes_on(b, k, line, own)));
+    }
+    let (mut end, mut last) = (line, line);
+    let mut first = true;
+    for _ in 0..BLOCK_LINES {
+        if end >= b.len() {
+            break;
+        }
+        let next = end + 1;
+        end = line_end(b, next);
+        let text = b[next..end].trim_ascii();
+        if text.is_empty() {
+            continue;
+        }
+        let at = skip_blanks(b, next);
+        let indent = at - next;
+        if first && !block && matches!(text[0], b'"' | b'\'' | b'`' | b'(' | b'[' | b'{') {
+            return Some((line + 1, goes_on(b, at, end, own)));
+        }
+        let item = !block && (text == b"-" || text.starts_with(b"- ")) && indent >= own;
+        if !(indent > own || item) {
+            break;
+        }
+        first = false;
+        last = end;
+    }
+    (last > line).then_some((line + 1, last))
 }
 
 /// `src/token.rs:12:5`: a file and a line in it, not a name and its value.
@@ -804,16 +843,15 @@ fn is_path(v: &str) -> bool {
     v.len() <= HARMLESS_MAX && rooted && !v.contains(['+', '='])
 }
 
-/// `KEY=value`, `key: value`, `"key": "value"`, `--token value`, `<password>x</password>`.
+/// `KEY=value`, `key: value`, `"key": "value"`, `--token value`, `<password>x</password>`. After
+/// a name that says "secret", everything to the end of the line goes, and no attempt is made to
+/// find where the value stops. After a name that only may, a value that looks like one goes.
 fn named_values(s: &str, spans: &mut Spans) {
     let b = s.as_bytes();
     let in_name = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.');
     let mut eol = Eol::new(s);
     let mut line_start = 0;
     let mut covered = 0;
-    // The next quote at or after a call's bracket, and how far no quote was found inside one:
-    // both only move forward, so calls without a literal stay cheap.
-    let (mut next_quote, mut plain_until) = (0, 0);
     let mut i = 0;
     while i < b.len() {
         if !in_name(b[i]) {
@@ -849,21 +887,11 @@ fn named_values(s: &str, spans: &mut Spans) {
         {
             kind = Named::Strong;
         }
-        let mut k = z;
-        let closed = quote_at(b, k);
-        k += closed.map_or(0, |q| q.0);
-        if b.get(k) == Some(&b']') {
-            k += 1;
-        }
-        let blank = skip_blanks(b, k);
-        let spaced = blank > k;
-        let wide = blank >= k + 2;
-        k = blank;
-        // TypeScript's `password?: string` and `password!: string`.
-        if matches!(b.get(k), Some(b'?' | b'!')) && b.get(k + 1) == Some(&b':') {
-            k += 1;
-        }
-        let rest = &b[k..];
+        let strong = kind == Named::Strong;
+        // `pass` alone is as often a test's outcome as a password.
+        let bare_pass = words == ["pass"] && !name.starts_with('-');
+        // A name that is a setting for where the session is, not for a secret.
+        let folder = matches!(name, "PWD" | "OLDPWD") || !strong;
         // At the start of a line, but for indentation, list marks, quotes and `export`.
         let lead = &s[line_start.min(a)..a];
         let starts_line = lead.len() <= 60
@@ -873,365 +901,253 @@ fn named_values(s: &str, spans: &mut Spans) {
                 .trim_start_matches("set ")
                 .trim_start_matches("env:")
                 .is_empty();
-        // A name that is a setting for where the session is, not for a secret.
-        let folder = matches!(name, "PWD" | "OLDPWD") || kind == Named::Weak;
-        let mut colon;
+        let mut k = z;
+        let closed = quote_at(b, k);
+        k += closed.map_or(0, |q| q.0);
+        if b.get(k) == Some(&b']') {
+            k += 1;
+        }
+        let after_name = k;
+        let blank = skip_blanks(b, k);
+        let spaced = blank > k;
+        let wide = blank - k;
+        k = blank;
+        // TypeScript's `password?: string` and `password!: string`.
+        if matches!(b.get(k), Some(b'?' | b'!')) && b.get(k + 1) == Some(&b':') {
+            k += 1;
+        }
+        let rest = &b[k..];
+        let mut colon = false;
         if rest.starts_with(b"::") {
             continue;
-        } else if rest.starts_with(b"===") || rest.starts_with(b"!==") {
-            (k, colon) = (k + 3, false);
-        } else if [&b"=>"[..], b":=", b"==", b"!=", b"+="]
+        } else if let Some(op) = [&b"==="[..], b"!==", b"=>", b":=", b"==", b"!=", b"+="]
             .iter()
-            .any(|op| rest.starts_with(op))
+            .find(|op| rest.starts_with(op))
         {
-            (k, colon) = (k + 2, false);
+            k += op.len();
         } else if rest.starts_with(b"=") || rest.starts_with(b":") {
             if k == z && rest[0] == b':' && is_line_reference(name, &rest[1..]) {
                 continue;
             }
-            (k, colon) = (k + 1, rest[0] == b':');
+            colon = rest[0] == b':';
+            k += 1;
         } else if rest.starts_with(b",") && closed.is_some() {
             let Some(item) = next_item(b, k) else {
                 continue;
             };
-            (k, colon) = (item, false);
-        } else if name.starts_with('-') && spaced && !rest.starts_with(b"-") {
-            colon = false;
+            k = item;
+        } else if spaced && name.starts_with('-') {
+            // A flag: what follows is its value.
+        } else if spaced && !bare_pass && quote_at(b, k).is_some() {
+            // `PASSWORD 'x'`, as SQL has it.
+        } else if strong && declares(&b[k..b.len().min(k + 64)], spaced) {
+            // `password string = …`, `password[] = …`: a type stands before the value.
+            k = after_name;
         } else if rest.starts_with(b">") && a > 0 && b[a - 1] == b'<' {
-            let from = k + 1;
-            let line = eol.at(from);
-            let to = s[from..line].find("</").map_or(line, |n| from + n);
-            if !harmless(s[from..to].trim()) {
-                spans.push((from, to));
-                covered = to;
+            k += 1;
+            let near = &b[k..b.len().min(k + 64)];
+            if let Some(n) = near.windows(2).position(|w| w == b"</")
+                && std::str::from_utf8(&near[..n]).is_ok_and(|v| harmless(v.trim()))
+            {
+                continue;
             }
-            continue;
-        } else if wide
+        } else if strong
             && starts_line
-            && kind == Named::Strong
+            && wide >= 2
             && name.bytes().any(|c| c.is_ascii_uppercase())
             && !name.bytes().any(|c| c.is_ascii_lowercase())
         {
-            // PowerShell's table of variables: `DB_PASSWORD      value`.
-            let value = s[k..eol.at(k)].trim_end();
-            if !(value.contains(char::is_whitespace)
-                || harmless(value)
-                || (folder && is_path(value)))
-            {
-                spans.push((k, k + value.len()));
-                covered = k + value.len();
+            // PowerShell's table of variables, `DB_PASSWORD      value`. A narrow gap before
+            // several words is prose.
+            if wide < 4 && s[k..eol.at(k)].trim_end().contains(char::is_whitespace) {
+                continue;
             }
-            continue;
         } else {
             continue;
         }
         k = skip_blanks(b, k);
-        // `password: &str = "x"`: the type isn't the value, what follows `=` is.
-        if colon && let Some(value) = after_type(s, k, eol.at(k)) {
-            (k, colon) = (skip_blanks(b, value), false);
+        let line = eol.at(k);
+        let own = skip_blanks(b, line_start) - line_start;
+        if strong {
+            // Only the whole rest of the line can be plainly harmless, and it is short then.
+            if line > k && line - k <= HARMLESS_MAX {
+                let rest = s[k..line].trim_end();
+                if plain(rest, &words, folder) || (bare_pass && is_outcome(rest)) {
+                    continue;
+                }
+                // `PASS: what was tested`, as shell test suites print.
+                if name == "PASS" && colon && starts_line && rest.contains(' ') {
+                    continue;
+                }
+            } else if (bare_pass && is_outcome(&s[k..boundary(b, (k + 64).min(line))]))
+                || (name == "PASS" && colon && starts_line)
+            {
+                continue;
+            }
+            if let Some((from, to)) = value_span(b, k, line, own) {
+                spans.push((from, to));
+                covered = to;
+            }
+            continue;
         }
-        // Pretty-printed JSON puts a long string on the line after its name.
+        // It only may be a secret. Pretty-printed JSON puts a string on the line after its name.
         if b.get(k) == Some(&b'\n') && quote_at(b, skip_blanks(b, k + 1)).is_some() {
             k = skip_blanks(b, k + 1);
-        }
-        if s[k..].starts_with(REMOVED) {
-            continue;
         }
         if matches!(b.get(k), Some(b'b' | b'r' | b'f')) && quote_at(b, k + 1).is_some() {
             k += 1;
         }
         let line = eol.at(k);
-        let rest_of_line = if line - k <= 16 {
-            s[k..line].trim()
-        } else {
-            "-"
-        };
-        // A YAML block (`|`, `>-`, `|2+`…), the more indented lines below; or, under a strong
-        // name, a list.
-        let block = rest_of_line.starts_with(['|', '>'])
-            && rest_of_line[1..]
-                .bytes()
-                .all(|c| c.is_ascii_digit() || matches!(c, b'+' | b'-'));
-        let list = rest_of_line.is_empty() && kind == Named::Strong && starts_line;
-        if colon && (block || list) {
-            let indent = |at: usize| skip_blanks(b, at) - at;
-            let own = indent(line_start);
-            let mut end = line;
-            let mut items = false;
-            while end < b.len() {
-                let next = end + 1;
-                let to = s[next..].find('\n').map_or(b.len(), |n| next + n);
-                let text = s[next..to].trim();
-                if !text.is_empty() {
-                    let item = list && (text == "-" || text.starts_with("- "));
-                    let more = indent(next) > own && (block || items || item);
-                    if !(more || (item && indent(next) >= own)) {
-                        break;
-                    }
-                    items |= item;
-                }
-                end = to;
-            }
-            if list && !items {
-                continue;
-            }
-            if end > line {
-                spans.push((line + 1, end));
-                covered = end;
-            }
-            continue;
-        }
-        // `pass` alone is as often a test's outcome as a password.
-        let bare_pass = words == ["pass"] && !name.starts_with('-');
-        if let Some((from, to)) = quoted(b, k, line) {
-            let value = &s[from..to];
-            let secret = !(value.is_empty()
-                || value == REMOVED
-                || is_variable(value)
-                || counted(&words, value)
-                || (bare_pass && is_outcome(value))
-                || (folder && is_path(value)));
-            if secret && (kind == Named::Strong || weak_looks_secret(value)) {
+        if colon && line - k <= 4 && matches!(b.get(k), Some(b'|' | b'>')) {
+            if let Some((from, to)) = value_span(b, k, line, own) {
                 spans.push((from, to));
                 covered = to;
             }
             continue;
         }
         if matches!(b.get(k), Some(b'{' | b'[')) {
-            if kind == Named::Strong {
-                let end = closing(b, k);
-                let inside = s[k + 1..end].replace(REMOVED, "");
-                if inside.bytes().any(|c| c.is_ascii_alphanumeric()) {
-                    spans.push((k + 1, end));
-                }
-                covered = end;
-            }
             continue;
         }
-        // A call or a tuple after a strong name: what is in its brackets, over lines too.
-        if kind == Named::Strong {
-            let mut open = k;
-            while open < b.len()
-                && open - k < 80
-                && (b[open].is_ascii_alphanumeric() || b"_:.!<>&?".contains(&b[open]))
-            {
-                open += 1;
-            }
-            if b.get(open) == Some(&b'(') {
-                if s[open + 1..].trim_start().starts_with(REMOVED) {
-                    continue;
+        let inside = quoted(b, k, line);
+        let (from, to) = inside.unwrap_or_else(|| {
+            // At the start of a line the value is the rest of it, spaces and all.
+            let query = a > 0 && matches!(b[a - 1], b'?' | b'&');
+            let mut to = k;
+            while to < line {
+                let c = b[to];
+                let closes_quote = matches!(c, b'"' | b'\'' | b'`')
+                    && b.get(to + 1)
+                        .is_none_or(|n| n.is_ascii_whitespace() || b",;)}]".contains(n));
+                if closes_quote
+                    || (query && matches!(c, b'&' | b'#'))
+                    || (c.is_ascii_whitespace() && (!starts_line || query))
+                {
+                    break;
                 }
-                if next_quote < open {
-                    next_quote = b[open..]
-                        .iter()
-                        .position(|&c| c == b'"' || c == b'\'')
-                        .map_or(b.len(), |n| open + n);
-                }
-                if next_quote - open < CAP_BYTES && open >= plain_until {
-                    let end = closing(b, open);
-                    if next_quote < end {
-                        spans.push((open + 1, end));
-                        covered = end;
-                        continue;
-                    }
-                    plain_until = end;
-                }
+                to += 1;
             }
+            (k, to)
+        });
+        let mut value = &s[from..to];
+        if inside.is_none() {
+            value = value.trim_end().trim_end_matches([',', ';', ')', '}', ']']);
         }
-        // `PASS: what was tested`, as shell test suites print, is no password.
-        if name == "PASS"
-            && colon
-            && starts_line
-            && s[k..line].trim_end().contains(char::is_whitespace)
-        {
-            continue;
-        }
-        // Unquoted. At the start of a line the value is the rest of it, spaces and all.
-        let query = a > 0 && matches!(b[a - 1], b'?' | b'&');
-        let mut to = k;
-        while to < line {
-            let c = b[to];
-            let closes_quote = matches!(c, b'"' | b'\'' | b'`')
-                && b.get(to + 1)
-                    .is_none_or(|n| n.is_ascii_whitespace() || b",;)}]".contains(n));
-            if closes_quote
-                || (query && matches!(c, b'&' | b'#'))
-                || (c.is_ascii_whitespace() && (!starts_line || query))
-            {
-                break;
-            }
-            to += 1;
-        }
-        let value = s[k..to].trim_end();
-        let first = value.split_whitespace().next().unwrap_or("");
-        let code = first == value
-            || first.ends_with([',', ';', ')', '{'])
-            || value.starts_with("&'static str");
-        let value = value.trim_end_matches([',', ';', ')', '}', ']']);
-        // `pass: 12` and `pass=0; fail=0` count tests.
-        let number = first.trim_end_matches([',', ';', ')', '}', ']', '.']);
-        let passed = bare_pass
-            && (is_outcome(first)
-                || (number.len() <= 6 && number.bytes().all(|c| c.is_ascii_digit())));
         if value.is_empty()
-            || (code && harmless(first))
-            || passed
+            || harmless(value)
             || counted(&words, value)
-            || (folder && is_path(value))
+            || is_path(value)
+            || !weak_looks_secret(value)
         {
             continue;
         }
-        if kind == Named::Strong || weak_looks_secret(value) {
-            spans.push((k, k + value.len()));
-            covered = k + value.len();
-        }
+        spans.push((from, from + value.len()));
+        covered = from + value.len();
     }
+}
+
+/// Whether a type comes between a name and `=`: Go's `password string = …`, C's `password[] = …`.
+fn declares(next: &[u8], spaced: bool) -> bool {
+    let after = if next.first() == Some(&b'[') && next.get(1) != Some(&b']') {
+        next.iter().position(|&c| c == b']').map(|n| n + 1)
+    } else if spaced || next.first() == Some(&b'[') {
+        ["[]string", "[]byte", "[]", "*string", "string", "String"]
+            .iter()
+            .find(|t| next.starts_with(t.as_bytes()))
+            .map(|t| t.len())
+    } else {
+        None
+    };
+    after.is_some_and(|n| {
+        let rest = next[n..].trim_ascii_start();
+        rest.first() == Some(&b'=') && rest.get(1) != Some(&b'=')
+    })
 }
 
 // ---------- a name and a value in two fields ----------
 
-/// `name: X` or `value: x`, quoted or not: where the value is, and where to look for the next.
-struct Field {
-    from: usize,
-    to: usize,
-    end: usize,
-    /// The value goes on past `to`.
-    cut: bool,
+/// Where the value of the field whose key ends at `j` starts: past its quote, `:` or `=`.
+fn after_key(b: &[u8], mut j: usize) -> Option<usize> {
+    j = skip_blanks(b, j + quote_at(b, j).map_or(0, |q| q.0));
+    matches!(b.get(j), Some(b':' | b'=')).then(|| skip_blanks(b, j + 1))
 }
 
-/// The field whose key starts at `i`. An unquoted value of a YAML key is the rest of its line.
-fn field(b: &[u8], low: &[u8], i: usize) -> Option<Field> {
-    let name = low[i..].starts_with(b"name");
-    if !name && !low[i..].starts_with(b"value") {
-        return None;
-    }
-    let mut j = i + if name { 4 } else { 5 };
-    let quoted_key = quote_at(b, j);
-    j = skip_blanks(b, j + quoted_key.map_or(0, |q| q.0));
-    if !matches!(b.get(j), Some(b':' | b'=')) {
-        return None;
-    }
-    j = skip_blanks(b, j + 1);
-    if b.get(j) == Some(&b'\n') && quote_at(b, skip_blanks(b, j + 1)).is_some() {
+/// Whether the field's value at `j` is one name that says "secret".
+fn names_a_secret(s: &str, mut j: usize) -> bool {
+    let b = s.as_bytes();
+    if b.get(j) == Some(&b'\n') {
         j = skip_blanks(b, j + 1);
     }
-    if matches!(b.get(j), Some(b'b' | b'r' | b'f')) && quote_at(b, j + 1).is_some() {
-        j += 1;
-    }
-    if let Some((len, _)) = quote_at(b, j) {
-        let (from, to) = quoted(b, j, b.len().min(j + CAP_BYTES))?;
-        return Some(Field {
-            from,
-            to,
-            end: (to + len).min(b.len()),
-            cut: false,
-        });
-    }
-    let stops: &[u8] = if name || quoted_key.is_some() {
-        b",}]\r\n"
-    } else {
-        b"\r\n"
-    };
-    // A name is short; a value longer than this is followed to its end only once it matters.
-    let cap = b.len().min(j + if name { 130 } else { 512 });
-    let mut to = j;
-    while to < cap
-        && !stops.contains(&b[to])
-        && !(b[to] == b'\\' && matches!(b.get(to + 1), Some(b'n' | b'r')))
-    {
-        to += 1;
-    }
-    let cut = to == cap && to < b.len() && !stops.contains(&b[to]);
-    let to = boundary(b, to);
-    Some(Field {
-        from: j,
-        to,
-        end: to,
-        cut,
-    })
-}
-
-/// Past the separators between two fields (a comma, lines, indentation) and the next key's
-/// opening quote: where that key starts.
-fn next_key(b: &[u8], end: usize) -> usize {
-    let mut j = end;
-    while j < b.len() && j - end < HARMLESS_MAX {
-        if b[j].is_ascii_whitespace() || b[j] == b',' {
-            j += 1;
-        } else if b[j] == b'\\' && matches!(b.get(j + 1), Some(b'n' | b'r' | b't')) {
-            j += 2;
-        } else {
-            break;
-        }
-    }
-    j + quote_at(b, j).map_or(0, |q| q.0)
-}
-
-/// The value of a field named like a secret goes to the end of what it holds.
-fn take_value(s: &str, value: &Field, spans: &mut Spans) -> usize {
-    let to = if value.cut {
-        s[value.to..].find('\n').map_or(s.len(), |n| value.to + n)
-    } else {
-        value.to
-    };
-    let text = s[value.from..to].trim_end();
-    if text.is_empty() || text == REMOVED || is_variable(text) {
-        return 0;
-    }
-    spans.push((value.from, value.from + text.len()));
-    value.from + text.len()
+    j += quote_at(b, j).map_or(0, |q| q.0);
+    let len = b[j..b.len().min(j + 129)]
+        .iter()
+        .take_while(|&&c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
+        .count();
+    len <= 128 && named(&words(&s[j..j + len])) == Some(Named::Strong)
 }
 
 /// `{"name": "DB_PASSWORD", "value": "x"}` in either order and over lines, as in Kubernetes and
-/// task definitions: the value of a field named like a secret.
+/// task definitions (`key` as `name` too). A field naming a secret takes the rest of its line,
+/// and the value within three lines of it goes from there to the end of its line.
 fn name_value_pairs(s: &str, low: &str, spans: &mut Spans) {
+    const NEAR: usize = 3;
     let b = s.as_bytes();
-    let lb = low.as_bytes();
     let starts_word = |i: usize| i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_');
-    // The names that say "secret" first: without one, no value is looked at.
-    let names: Vec<(usize, Field)> = low
-        .match_indices("name")
-        .filter(|&(i, _)| starts_word(i))
-        .filter_map(|(i, _)| Some((i, field(b, lb, i)?)))
-        .filter(|(_, f)| {
-            f.to - f.from <= 128 && named(&words(s[f.from..f.to].trim())) == Some(Named::Strong)
-        })
-        .collect();
-    // Name, then value.
-    let mut covered = 0;
-    for (_, name) in &names {
-        let j = next_key(b, name.end);
-        if j < covered || j >= b.len() || !lb[j..].starts_with(b"value") {
-            continue;
-        }
-        if let Some(value) = field(b, lb, j) {
-            covered = covered.max(take_value(s, &value, spans));
-        }
-    }
-    // Value, then name.
-    let mut next = 0;
-    let mut covered = 0;
-    for (i, _) in low.match_indices("value") {
-        while next < names.len() && names[next].0 <= i {
-            next += 1;
-        }
-        let Some(&(key, _)) = names.get(next) else {
-            break;
+    // Per line: where its first `value` starts, and where its first secret's name ends.
+    let mut lines: Vec<(usize, Option<usize>, Option<usize>)> = vec![];
+    let mut at = 0;
+    for line in low.split('\n') {
+        let end = at + line.len();
+        let field = |key: &str| {
+            line.match_indices(key)
+                .filter(|&(i, _)| starts_word(at + i))
+                .find_map(|(i, _)| after_key(b, at + i + key.len()))
         };
-        if i < covered || key - i > 4096 || !starts_word(i) {
+        let secret = ["name", "key"].iter().find_map(|key| {
+            line.match_indices(key)
+                .filter(|&(i, _)| starts_word(at + i))
+                .filter_map(|(i, _)| after_key(b, at + i + key.len()))
+                .find(|&j| names_a_secret(s, j))
+        });
+        lines.push((end, field("value"), secret));
+        at = end + 1;
+    }
+    let mut done = 0;
+    for (i, &(end, _, secret)) in lines.iter().enumerate() {
+        let Some(name) = secret else {
             continue;
+        };
+        // What follows the name itself on its line.
+        let mut after = name.min(end) + quote_at(b, name).map_or(0, |q| q.0);
+        while after < end && (b[after].is_ascii_alphanumeric() || b"_-.".contains(&b[after])) {
+            after += 1;
         }
-        if let Some(value) = field(b, lb, i)
-            && next_key(b, value.end) == key
+        if b[after..end]
+            .iter()
+            .any(|&c| c.is_ascii_alphanumeric() || c == b'[')
         {
-            covered = covered.max(take_value(s, &value, spans));
+            spans.push((after, end));
+        }
+        // The values near it, each looked at once.
+        for j in i.saturating_sub(NEAR).max(done)..lines.len().min(i + NEAR + 1) {
+            let (end, value, _) = lines[j];
+            done = j + 1;
+            let Some(k) = value else { continue };
+            let line = end.max(k);
+            let start = if j == 0 { 0 } else { lines[j - 1].0 + 1 };
+            let own = skip_blanks(b, start) - start;
+            if let Some((from, to)) = value_span(b, k, line, own)
+                && !(from == k && plain(&s[k..to], &[], false))
+            {
+                spans.push((from, to));
+            }
         }
     }
 }
 
 // ---------- URLs ----------
 
-/// `user:password@tcp(host)`, a database address with no scheme.
+/// `user:password@tcp(host)`, a database address with no scheme. A password there may hold
+/// spaces and quotes, so it starts at the first `:` of what stands before on the line.
 fn addresses(s: &str, spans: &mut Spans) {
     let b = s.as_bytes();
     for scheme in ["@tcp(", "@unix("] {
@@ -1239,20 +1155,17 @@ fn addresses(s: &str, spans: &mut Spans) {
         let mut floor = 0;
         for (at, _) in s.match_indices(scheme) {
             let mut a = at;
-            while a > floor && at - a < 512 && !b[a - 1].is_ascii_whitespace() {
-                if matches!(b[a - 1], b'"' | b'\'' | b'`') {
-                    break;
-                }
+            while a > floor && at - a < 512 && b[a - 1] != b'\n' {
                 a -= 1;
             }
             a = boundary(b, a);
             floor = at + 1;
-            let user = &s[a..at];
-            if let Some(colon) = user.find(':')
-                && !user.contains("://")
-                && !matches!(&user[colon + 1..], "" | REMOVED)
+            // Not the `:` of `dsn := …`, `dsn: …` or `scheme://`.
+            let colon = (a..at).find(|&i| b[i] == b':' && !b" =/".contains(&b[i + 1]));
+            if let Some(colon) = colon
+                && &s[colon + 1..at] != REMOVED
             {
-                spans.push((a + colon + 1, at));
+                spans.push((colon + 1, at));
             }
         }
     }
@@ -1494,8 +1407,9 @@ fn random_runs(s: &str, spans: &mut Spans) {
     );
 }
 
-/// `curl -u user:password` (and `-uuser:password`), `sshpass -p password`, `mysql -ppassword`
-/// and a netrc's `password x`, on one line or its own.
+/// `curl -u user:password` (and `-uuser:password`), `sshpass -p password`, `mysql -ppassword`,
+/// SQL's `IDENTIFIED BY` and a netrc's `password x`, on one line or its own. From the password
+/// on, the rest of the line goes.
 fn command_lines(s: &str, spans: &mut Spans) {
     let mut at = 0;
     // The last line that began like a netrc's.
@@ -1503,6 +1417,15 @@ fn command_lines(s: &str, spans: &mut Spans) {
     for (n, line) in s.split('\n').enumerate() {
         let start = at;
         at += line.len() + 1;
+        let end = start + line.trim_end().len();
+        let mut take = |from: usize| {
+            if from < end && !harmless(&s[from..end]) {
+                spans.push((from, end));
+            }
+        };
+        if let Some(i) = line.to_ascii_lowercase().find("identified by ") {
+            take(start + i + "identified by ".len());
+        }
         let mut first = line.split_whitespace();
         let alone = match (first.next(), first.next(), first.next()) {
             (Some("machine" | "login" | "account" | "default"), ..) => {
@@ -1527,8 +1450,8 @@ fn command_lines(s: &str, spans: &mut Spans) {
             if word.is_empty() {
                 continue;
             }
-            let bare = word.trim_matches(['"', '\'', '`', '\r']);
-            let from = here + word.find(bare).unwrap_or(0);
+            let bare = word.trim_start_matches(['"', '\'', '`']);
+            let from = here + word.len() - bare.len();
             let user_flag = last == "--user"
                 || last == "--proxy-user"
                 || (last.len() < 6
@@ -1537,30 +1460,21 @@ fn command_lines(s: &str, spans: &mut Spans) {
                     && last.ends_with(['u', 'U']));
             let joined = ["--user=", "--proxy-user=", "-u", "-U"]
                 .iter()
-                .find_map(|flag| bare.strip_prefix(flag))
-                .filter(|v| !v.is_empty());
+                .find(|flag| bare.starts_with(**flag) && bare.len() > flag.len());
             if curl && (user_flag || joined.is_some()) {
-                let value = if user_flag {
-                    bare
-                } else {
-                    joined.unwrap_or("")
-                };
-                if let Some(c) = value.find(':')
-                    && !harmless(&value[c + 1..])
-                {
-                    let end = from + bare.len();
-                    spans.push((end - value.len() + c + 1, end));
+                // The `:` may come after a space in a quoted user name.
+                let value = from + joined.filter(|_| !user_flag).map_or(0, |f| f.len());
+                let near = &s.as_bytes()[value..end.max(value).min(value + 128)];
+                if let Some(c) = near.iter().position(|&c| c == b':') {
+                    take(value + c + 1);
+                    break;
                 }
-            } else if ((sshpass && last == "-p") || (netrc && last == "password"))
-                && !harmless(bare)
-            {
-                spans.push((from, from + bare.len()));
-            } else if mysql
-                && let Some(value) = bare.strip_prefix("-p")
-                && !value.is_empty()
-                && !harmless(value)
-            {
-                spans.push((from + 2, from + bare.len()));
+            } else if (sshpass && last == "-p") || (netrc && last == "password") {
+                take(here);
+                break;
+            } else if (mysql || sshpass) && bare.len() > 2 && bare.starts_with("-p") {
+                take(from + 2);
+                break;
             }
             last = word;
         }

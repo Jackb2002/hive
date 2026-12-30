@@ -193,6 +193,8 @@ fn across(at: usize, secret: &str) -> String {
     let start = at - secret.len() / 2;
     let mut text = "x ".repeat(start / 2);
     text.push_str(secret);
+    // The rest of a secret's line goes, so the filler after it starts on the next.
+    text.push('\n');
     text.push_str(&"y ".repeat((RECORD_MAX + 8192) / 2));
     text
 }
@@ -275,7 +277,7 @@ fn a_search_never_finds_or_shows_a_removed_secret() {
         &s,
         rec(
             RecordKind::Check,
-            &format!("the login used password={SECRET_A} and failed"),
+            &format!("failed: the login used password={SECRET_A}"),
         ),
     );
     let found = |q: &str| {
