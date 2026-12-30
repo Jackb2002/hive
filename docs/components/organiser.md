@@ -178,10 +178,10 @@ A building agent sometimes finds that the spec or design can't meet its task, co
 
 No setting, permission or always-ask rule is different because of this. A yes covers the change and the task edits it names, never a start or a merge.
 
-**How a hold shows.** A ready task is moved to `blocked` with the reason on its card, so hived lets nobody claim or start it. A running one is told by the organiser and isn't merged, unless you then say to. The organiser keeps a note, `.hive/briefs/design-T<n>.md` (not committed): its state, the evidence, the affected tasks, and the work done as kept, changed or dropped.
+**How a hold shows.** A ready task is moved to `blocked` with the reason on its card, so hived lets nobody claim or start it. A running one is told by the organiser and isn't merged, unless you then say to. Once the design is changed, a running one that has to change waits in `blocked` until the task that writes the new docs is merged. The organiser keeps a note, `.hive/briefs/design-T<n>.md` (not committed): its state, the evidence, the affected tasks, and the work done as kept, changed or dropped.
 
 ### Walk-through: one dependent ready, one running
-An invented project. `docs/design.md#changes` says each change event carries the changed item, and the page redraws from it. The code sends only the item's id. Conveyor is on, `autonomy = "balanced"`, `approve_plans` is `no`, and all four tasks are low or medium:
+An invented project. `docs/design.md#changes` says each change event carries the changed item, and the page redraws from it. The code sends only the item's id. Conveyor is on, `autonomy = "balanced"`, `approve_plans` is `no`, `max_children` is 3, and all four tasks are low or medium:
 
 | Task | Is | Stage at the start |
 |---|---|---|
@@ -201,12 +201,12 @@ The proposal: events carry the item. It changes how it's built and keeps every d
 | 5 | Organiser | `SendMessage` to T6: stop what rests on it, carry on with the rest. Says `holding T7; told T6`. T8 starts as usual | needs-you | building | blocked | planned |
 | 6 | `planner` | Returns the proposal; the organiser adds it to the note | needs-you | building | blocked | planned |
 | 7 | Organiser | `decide("settle", …)` for T6 and T7, then `decide("answer", …, Q12)` | needs-you | building | blocked | planned |
-| 8 | Organiser | Lists work done as kept, changed or dropped. `edit_task`: `docs/design.md` added to T5's `files`; a `Replaces item 1: …` item on T6; T7's done-when rewritten and `depends` on T5 | needs-you | building | blocked | planned |
-| 9 | Organiser | `move_task(T5, "building", "design changed: …")`; T5 is told to write and commit the doc first | building | building | blocked | planned |
-| 10 | T5's session | Writes `docs/design.md`, commits, ends its turn | building | building | blocked | planned |
-| 11 | Organiser | Checks the commit, tells T5 to go on and T6 the decision, its list and `git show <commit>:docs/design.md` | building | building | blocked | planned |
-| 12 | Organiser | `move_task(T7, "planned", "design settled")`; note `handed back`. T7 isn't ready until T5 is `done` | building | building | planned | planned |
-| 13 | Organiser | Once both are built and reviewed as usual, merges T5, then T6; T7 is now ready and starts as any task does | done | done | planned | planned |
+| 8 | Organiser | Lists work done as kept, changed or dropped. `edit_task`: a `Replaces item 1: …` item on T6; T7's done-when rewritten and `depends` on T5 | needs-you | building | blocked | planned |
+| 9 | Organiser | Tells T6 to commit and wait, `move_task(T6, "blocked", "design changed: waits for T5")`, then adds `docs/design.md` to T5's `files` | needs-you | blocked | blocked | planned |
+| 10 | Organiser | `move_task(T5, "building", "design changed: …")`; T5 is told to write and commit the doc first, then the code | building | blocked | blocked | planned |
+| 11 | Organiser | `move_task(T7, "planned", "design settled")`; note `handed back`. T7 isn't ready until T5 is `done` | building | blocked | planned | planned |
+| 12 | Organiser | T5 is built, reviewed and merged as usual. T7 is now ready and starts as any task does | done | blocked | planned | planned |
+| 13 | Organiser | `move_task(T6, "building", "T5 is merged")`; T6 rebases, reads the new doc and builds on real events | done | building | planned | planned |
 
 (T8's stage moves once it starts; the design doesn't touch it.)
 
@@ -214,8 +214,8 @@ The proposal: events carry the item. It changes how it's built and keeps every d
 
 | You answer | Then |
 |---|---|
-| Yes | Steps 8 to 13; at step 9 T5 goes from `blocked` back to `building` |
-| No | The design is kept: T7 goes back to `planned`, T6 is told to go on, T5 stays `blocked` until you say what it should do |
+| Yes | Steps 8 to 13; at step 10 T5 goes from `blocked` back to `building` |
+| No | The design is kept: T7 goes back to `planned` and T6 is told to go on, if they can be built on it; T5 stays `blocked` until you say what it should do. Another report about that part asks you nothing new |
 
 ### Other cases
 | Case | What happens |
@@ -226,12 +226,13 @@ The proposal: events carry the item. It changes how it's built and keeps every d
 | A new organiser session midway | Reads every `design-T*.md` and carries on from its state |
 | The report doesn't hold up | Answered or queued like any other question; nothing is held |
 | hived refuses a `decide` | It is yours: the organiser asks |
-| hived refuses a doc in T5's `files` | The running task that has it writes that doc |
+| hived refuses a doc in T5's `files` | T5 waits until the running task that has the doc is `done` |
 | The app refuses a start, or there's no app | As for any start; in a terminal the messages to children are printed for you to paste |
-| You answer the `Design:` question before the organiser gets to it | No keeps the design, and nothing more is asked. Yes has it looked into, and you're asked about the change itself only if the organiser may not settle it |
-| Two tasks report the same design | One note; the second is told to wait |
+| You answer the `Design:` question before the organiser has settled it | No keeps the design, and nothing more is asked. Yes has it looked into, and you're asked about the change itself only if the organiser may not settle it |
+| Two tasks report the same design | One note; the second task's question is closed and it waits in `blocked` for the same decision |
 | Two designs hold one task | It stays `blocked` until both notes are settled |
-| T6 already waiting to merge | It waits while the note is open. If it has to change, it goes back to `building` |
+| T6 already waiting to merge | It waits while the note is open. If it has to change, it goes to `building`, then `blocked` until T5 is merged |
+| No organiser | The building session gets the proposal, asks you once, holds the tasks that rely on it, and carries on with its own; `/hive:organise` updates and frees the others |
 
 ## In the app, or in a terminal
 - **Claude desktop app:** when the organiser session has the app's session tools, it starts each child with `start_session` (fresh context, `cwd` set to the project root only when the organiser runs somewhere else, so the worktree is cut from the project's own repo; from the root it is left out, because the app can refuse it, its own worktree from the default branch, branch `t<n>-<slug>` plus the app's prefix and suffix, titled with the child's name, the brief as its prompt), finds children with `list_sessions` by title, renames itself `{Project} : Organiser`, and archives merged children with `archive_session`. A child's report reaches the organiser by itself when the child ends its turn.
