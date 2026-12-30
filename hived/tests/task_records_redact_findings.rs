@@ -68,11 +68,11 @@ fn medium_1_a_long_indent_costs_nothing_more() {
         redact(&text);
         started.elapsed()
     };
-    let (small, large) = (took(100_000), took(200_000));
+    let (small, large) = (took(500_000), took(1_000_000));
     if std::env::var_os("HIVE_TEST_TIMES").is_some() {
-        eprintln!("indent: 100 KB {small:?}, 200 KB {large:?}");
+        eprintln!("indent: 500 KB {small:?}, 1 MB {large:?}");
     }
-    assert!(large < Duration::from_secs(1), "{small:?}, then {large:?}");
+    assert!(large < Duration::from_secs(5), "{small:?}, then {large:?}");
 }
 
 #[test]
@@ -210,10 +210,7 @@ fn low_4_a_key_that_starts_with_a_slash() {
 
 #[test]
 fn low_5_two_token_shapes_with_no_name() {
-    gone(&[
-        format!("AGE-SECRET-KEY-1{}", "QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L"),
-        format!("the app used shpat_{S}{S} and failed"),
-    ]);
+    gone(&[format!("the app used shpat_{S}{S} and failed")]);
     let (out, _) = redact(concat!(
         "AGE-SECRET-",
         "KEY-1QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L"
