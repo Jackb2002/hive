@@ -25,8 +25,9 @@ hive_record_url() {
 }
 
 # hive_record_send <body file> <url>: 0 saved, 1 hived refused it (its reason on stdout),
-# 2 not delivered (hived is down, older than this route, or failing). The body goes through
-# stdin: Git Bash garbles non-ASCII text in a Windows program's arguments.
+# 2 not delivered (hived can't be reached, takes too long, or is older than this route),
+# 4 hived answered that it failed (5xx). The body goes through stdin: Git Bash garbles
+# non-ASCII text in a Windows program's arguments.
 hive_record_send() {
   local reply code
   command -v curl >/dev/null || return 2
@@ -40,6 +41,7 @@ hive_record_send() {
       return 1 ;;
     404 | 405) return 2 ;;
     4??) echo "hived refused it ($code)"; return 1 ;;
+    5??) return 4 ;;
     *) return 2 ;;
   esac
 }
@@ -53,17 +55,32 @@ hive_record_spool() {
   printf '%s\n' "$d/hive-hooks/records"
 }
 
+# hive_record_id: random, so that no two records or files share one: $RANDOM can repeat in
+# subshells of one shell.
+hive_record_id() {
+  local id
+  id="$(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n\r')"
+  printf '%s\n' "${id:-$$-$RANDOM$RANDOM}"
+}
+
 # hive_record_keep <body file>: into the spool, whole or not at all. At most 200 files are kept,
-# the oldest going first, and none for more than 30 days.
+# the oldest going first, and none for more than 30 days: what a killed writer or sender left
+# behind (.tmp-*, .sending-*) counts too.
 hive_record_keep() (
   umask 077
   dir="$(hive_record_spool)" && mkdir -p "$dir" 2>/dev/null || exit 1
   find "$dir" -type f -mtime +30 -exec rm -f {} + 2>/dev/null
-  have=("$dir"/*.json)
+  have=()
+  while IFS= read -r f; do
+    [ -z "$f" ] || have+=("$f")
+  done < <(find "$dir" -type f -name '.tmp-*' -mmin +10 2>/dev/null)
+  for f in "$dir"/*.json*; do
+    [ ! -f "$f" ] || have+=("$f")
+  done
   over=$(( ${#have[@]} - 199 ))
   [ "$over" -le 0 ] || rm -f "${have[@]:0:over}"
   # Named by the time first, so that the names' order is the order they were kept in.
-  name="$(date +%s)-$$-$RANDOM$RANDOM"
+  name="$(date +%s)-$(hive_record_id)"
   if cp "$1" "$dir/.tmp-$name" 2>/dev/null && mv "$dir/.tmp-$name" "$dir/$name.json" 2>/dev/null; then
     exit 0
   fi
@@ -72,27 +89,38 @@ hive_record_keep() (
 )
 
 # hive_record_flush <url>: send what the spool holds, oldest first, five at most. Each is renamed
-# while it is being sent, so two at once never send or lose the same one, and deleted only once
-# hived has answered for it.
+# to a name of this sender's own while it is sent, so two at once never send or lose the same
+# one, and deleted only once hived has answered for it. One that hived fails on stays and is
+# passed over; when hived can't be reached, the rest wait.
 hive_record_flush() (
+  umask 077
   dir="$(hive_record_spool)" && [ -d "$dir" ] || exit 0
-  # Left behind by a sender that was killed.
+  # Left behind by a sender that was killed: only when really old, as no send takes this long.
   while IFS= read -r f; do
-    [ -z "$f" ] || mv "$f" "${f%.sending}" 2>/dev/null
-  done < <(find "$dir" -type f -name '*.sending' -mmin +10 2>/dev/null)
-  n=0
+    [ -z "$f" ] || mv "$f" "${f%.sending*}" 2>/dev/null
+  done < <(find "$dir" -type f -name '*.sending*' -mmin +60 2>/dev/null)
+  me="$(hive_record_id)"
+  stamp="$dir/.tmp-age-$me"
+  sent=0; tried=0
   for f in "$dir"/*.json; do
-    [ -f "$f" ] && [ "$n" -lt 5 ] || break
-    mv "$f" "$f.sending" 2>/dev/null || continue
-    n=$((n + 1))
-    touch "$f.sending" 2>/dev/null
-    hive_record_send "$f.sending" "$1" >/dev/null
-    if [ $? -eq 2 ]; then
-      mv "$f.sending" "$f" 2>/dev/null
-      break
-    fi
-    rm -f "$f.sending"
+    [ "$sent" -lt 5 ] && [ "$tried" -lt 20 ] || break
+    [ -f "$f" ] || continue # another sender took it
+    mine="$f.sending-$$-$me"
+    # Its age, to give back if it isn't delivered (the 30 days go by it). Then its time is made
+    # now, without ever making a file, so that nobody takes it for a left-behind one.
+    : > "$stamp"
+    touch -r "$f" "$stamp" 2>/dev/null
+    touch -c "$f" 2>/dev/null
+    mv "$f" "$mine" 2>/dev/null || continue
+    tried=$((tried + 1))
+    hive_record_send "$mine" "$1" >/dev/null
+    case $? in
+      0 | 1) rm -f "$mine"; sent=$((sent + 1)) ;;
+      4) touch -c -r "$stamp" "$mine" 2>/dev/null; mv "$mine" "$f" 2>/dev/null ;;
+      *) touch -c -r "$stamp" "$mine" 2>/dev/null; mv "$mine" "$f" 2>/dev/null; break ;;
+    esac
   done
+  rm -f "$stamp"
   exit 0
 )
 
@@ -121,8 +149,8 @@ hive_record() (
   branch="$(hive_git symbolic-ref --quiet --short HEAD 2>/dev/null)"
   MSYS2_ARG_CONV_EXCL='*' jq -Rsc --arg project "$project" --arg kind "$1" --arg task "${2:-}" \
     --arg role "${3:-}" --arg level "${4:-}" --arg session "$session" --arg branch "$branch" \
-    --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    '{project: $project, kind: $kind, text: ., ts: $ts}
+    --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg key "$(hive_record_id)" \
+    '{project: $project, kind: $kind, text: ., ts: $ts, key: $key}
      + (if $task    != "" then {task: $task}       else {} end)
      + (if $role    != "" then {role: $role}       else {} end)
      + (if $level   != "" then {level: $level}     else {} end)

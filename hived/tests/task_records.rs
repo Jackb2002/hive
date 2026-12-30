@@ -566,11 +566,14 @@ fn import_briefs_and_export_on_the_command_line() {
         .unwrap()
         .register_project("kiln", &project.to_string_lossy(), "")
         .unwrap();
+    // None of these serves, but no hived of a test may ever be without a port of its own.
+    let port = support::spare_port().to_string();
     let run = |args: &[&str]| {
         let out = support::hived()
             .args(args)
             .current_dir(&project)
             .env("HIVE_DB", &database)
+            .env("HIVE_PORT", &port)
             .output()
             .unwrap();
         assert!(

@@ -41,7 +41,8 @@ if [ "$event" = "SubagentStop" ]; then
 fi
 
 # Task records (docs/components/handover.md#task-records). Saving one never changes what the gate
-# does: its output is dropped and it can't end the gate.
+# does: its output is dropped and it can't end the gate. What feeds it is silenced too (a text
+# nobody reads breaks the pipe, and bash says so).
 # keep_record <kind> <task> [role] [level]: the text on stdin.
 keep_record() { hive_record "$@" >/dev/null 2>&1; return 0; }
 
@@ -53,8 +54,8 @@ keep_stop_record() {
   if [ "$event" = "SubagentStop" ]; then
     case "$agent_name" in
       reviewer | tester | designer)
-        [ -z "$(field last_assistant_message)" ] || field last_assistant_message \
-          | keep_record review "" "$agent_name" "$agent_level" ;;
+        [ -z "$(field last_assistant_message)" ] || { field last_assistant_message \
+          | keep_record review "" "$agent_name" "$agent_level"; } 2>/dev/null ;;
     esac
     return 0
   fi
@@ -64,7 +65,7 @@ keep_stop_record() {
     | [splits("\n") | select(test("[^\\s]"))][0] // ""
     | sub("^[\\s#>*_`~-]+"; "") | sub("^1[.)]"; "") | sub("^[\\s#>*_`~-]+"; "")
     | select(test("^T[0-9]+([^0-9A-Za-z]|$)")) | capture("^(?<t>T[0-9]+)").t' 2>/dev/null | tr -d '\r')"
-  [ -z "$task" ] || field last_assistant_message | keep_record report "$task"
+  [ -z "$task" ] || { field last_assistant_message | keep_record report "$task"; } 2>/dev/null
 }
 
 # allow: let the agent stop. A subagent that stops sends agent.stop.
@@ -162,7 +163,8 @@ fi
 
 hive_set_result failed "$files_id"   # an earlier pass of the same files doesn't count any more
 gate_event fail "$tries"
-printf '%s\n' "${out:-(the check printed nothing)}" | keep_record check "" "$agent_name" "$agent_level"
+{ printf '%s\n' "${out:-(the check printed nothing)}" \
+  | keep_record check "" "$agent_name" "$agent_level"; } 2>/dev/null
 if ! { printf '%s\n' "$tries" > "$counter"; } 2>/dev/null; then
   echo "hive gate: checks failed, but the retry count can't be saved ($counter); letting the stop through." >&2
   allow

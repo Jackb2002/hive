@@ -183,7 +183,7 @@ PY
   stop_server
 fi
 rm -rf "$spool"
-(cd "$main" && echo x | env -u HIVE_PORT bash "$here/event.sh" record brief T1 >/dev/null); check "a scratch project without HIVE_PORT sends nothing" $? 1
+(cd "$main" && echo x | env -u HIVE_PORT HIVE_DEFAULT_PORT=1 bash "$here/event.sh" record brief T1 >/dev/null); check "a scratch project without HIVE_PORT sends nothing" $? 1
 check "and keeps nothing" "$(ls "$spool" 2>/dev/null | wc -l | tr -d ' ')" 0
 
 # The spool's limit.
