@@ -23,7 +23,8 @@ A live control room for each project, served by [hived](hived.md). Open it in th
 | **Board** | One column per [stage](../stages.md) (Backlog, Spec, Needs you and Blocked only when they hold a task); cards show task, agent, level, branch, time in stage. **New task** and **Rules** buttons are on the board |
 | **Needs you** | Pinned at the top; see below |
 | **Agents** | Each agent with level, model, current task, and how long it's been working |
-| **Task detail** | A drawer with the task's facts, actions, done-when checklist, gate runs, review findings and timeline |
+| **Task detail** | A drawer with the task's facts, actions, done-when checklist, gate runs, review findings, timeline and [records](#records-t49) |
+| **Records** | Search [task records](handover.md#task-records): every project (`#/records`) or one (`#/p/<project>/records`, the **Records** tab) |
 | **Event log** | Recent and live events, filterable by task, agent or kind |
 | **Settings** | The project's `hive.toml` values and presets (`#/p/<project>/settings`) |
 
@@ -42,6 +43,13 @@ A **Pause** button turns the project's checks off or on. The footer shows the bu
 | **Marks** | Gate runs (green dot, red diamond) on top, review findings (triangle, by worst of high, medium, low; critical, and any other word the task drawer shows as bad, counts as high; the rest as low) below; close ones share a mark with a count |
 
 Hover or focus shows the event; a click or Enter pins it and offers **Open T12**; Escape closes it. Each lane is one Tab stop: arrows move along and between lanes. **Play** replays the range in 60, 30 or 10 seconds with a playhead, shading what hasn't happened yet; events arriving meanwhile are counted, and drawn on **Stop** or at the end. `?demo&events=2000` serves a generated log.
+
+## Records (T49)
+The task's drawer has a **Records** section: its [task records](handover.md#task-records), newest first, each with its kind, version, role, level, time, and badges when text was cut or removed. Click one for its whole text. Filter by kind or search by words. **Delete records** asks first, naming the task and how many, and then deletes them all for good.
+
+The search page takes words, a task id and a kind, and lists matches with an extract and a link to the task. It says when nothing is found or the search fails.
+
+Stored text is only ever shown as text: no HTML, markdown or links. The page sends the token to read records. The code is `hived/assets/records.js` and `records.css`; live updates don't redraw what you are typing or reading there.
 
 ## Needs you
 Everything waiting for a person, oldest first. The reason is one of these:

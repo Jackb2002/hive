@@ -10,6 +10,7 @@ description: Review the current branch with hive's reviewer (and, unless the tas
    Once **all** have reported (or failed), resume the gate:
    `rm -f "$(git rev-parse --absolute-git-dir)/hive-agents-running"`
    Do this on every path out of the review, including errors or the user stopping it.
+   hive's stop hook keeps each reviewing agent's full answer as the task's record by itself; save nothing by hand.
 5. Merge their findings, remove duplicates, and sort by severity. For each, run `${CLAUDE_PLUGIN_ROOT}/scripts/event.sh` `review.finding '{"severity":"<s>","file":"<path>","summary":"<one line>"}'`. For a `from: spec` finding, `file` is the doc and `summary` starts `from the spec: `.
 
    **A wrong spec** (a `from: spec` finding of `medium` or above), light or full: don't give it to the implementer to work around. Check its evidence; if it doesn't hold, drop it and say why. If it holds, it counts neither as blocking nor for d's raise: handle the code findings as below, but never `move_task(id, "needs-you", "merge")`. Then, last, follow **The design is wrong** in [/hive:build](${CLAUDE_PLUGIN_ROOT}/skills/build/SKILL.md): `ask` with `Design:`, which moves the task to `needs-you`. `low` ones only go in the report.

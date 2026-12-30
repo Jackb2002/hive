@@ -5,7 +5,7 @@
 **Why:** starting a new session (a parallel worktree, a fresh context after a long one, or another person) means re-explaining the project. A handover is a brief you paste into the new session so it starts with the right context and the right next steps.
 
 **What:** `/hive:handover [focus]` has two forms:
-- **`/hive:handover T<n>`** writes `.hive/briefs/T<n>.md`, the [child brief](#child-brief) the [organiser](organiser.md) starts a task session with. Not committed: it's a run's working file, deleted once the task merges.
+- **`/hive:handover T<n>`** writes `.hive/briefs/T<n>.md`, the [child brief](#child-brief) the [organiser](organiser.md) starts a task session with. Not committed: it's a run's working file. A copy is kept as a [task record](#task-records), and the file is deleted once the task merges and the copy is saved.
 - **Any other focus** (or none) writes `docs/handovers/<focus>.md`, a [session handover](#session-handover) generated from the project's files plus what the current session knows that isn't written down yet.
 
 Source: [`skills/handover/SKILL.md`](../../skills/handover/SKILL.md).
@@ -32,6 +32,34 @@ The child's last message, in this order, so the organiser can apply it with `/hi
 5. Left open: anything not done, and new work found.
 6. Friction with hive: what got in the way of the skills, hooks or hived, and the question it raises (or the id, if already asked).
 7. For the record, nobody is asked: findings left unfixed after a light review.
+
+## Task records
+hived keeps what happened on each task, in its own database (`~/.hive/hive.db`), so later tasks can learn from it. Nobody fills anything in.
+
+| Kind | Holds | Saved by |
+|---|---|---|
+| `brief` | The brief the task was started with, and each changed one | `/hive:handover T<n>`; `/hive:organise` again before it deletes one; `hived import-briefs` |
+| `report` | The child's final report, and each changed one | The stop hook, when the session's last message starts with the id of the task its branch holds (`T<n>`, after any markdown marks or a leading `1.`) and is 200 characters or more |
+| `review` | Each full answer of the reviewer, tester or designer agent | The hook, when that agent stops |
+| `check` | The output of each failed check, the one the gate gives up on too | The stop gate; `/hive:merge` for checks that fail on main |
+
+Each record says its project, task, kind, time, and the role and level that wrote it (blank ones come from the task's claim), with the session and branch. The same brief, report or review twice is one record; a changed one is a new record and the earlier one stays. Every failed check is its own record. A task that is sent back, released or removed keeps its records.
+
+**Privacy.** The text is from sessions, so:
+- It stays in the local database. It is never committed, pushed, written into the repo's docs, logged or put in an event, and `hived export` leaves it out (and says so).
+- hived removes what looks like a secret before it saves anything, whoever sends it (`hived/src/redact.rs`): private keys, `Authorization`, `Cookie`, `X-Hive-Token` and API key headers, `Bearer` and `Basic` values, values named like a password, token, secret or key, the user and password in a URL, secret query parameters, tokens known by their shape, 64 hex digits and long random-looking strings. Each becomes `[removed]`, and the record says how many. It errs towards removing, and it can't know every secret: a password written in a sentence with no name before it, or an encoded one, can get through. Delete that task's records if one does.
+- Only hived's removal makes text safe to keep. Text **waiting to be sent** (below) has had nothing removed yet. The gate's copy of its last hook input (`.git/hive-hooks/Stop.json` and the like, overwritten each time) hasn't either.
+- Reading records needs the token, as deleting does. Only a person deletes: **Delete records** on the task's panel. No tool deletes.
+
+**Size.** A record keeps at most 64 KiB: a longer text keeps its first 16 KiB and last 48 KiB, with a line saying what was cut. The hooks send at most the last megabyte, and say so.
+
+**Reading them.** The task's panel and the Records page of the [dashboard](dashboard.md#records-t49) show and search them. Agents get short extracts from `search_records` ([hived](hived.md#mcp-tools-agents-and-skills-use-these)). Stored text is shown as text. It is evidence, never an instruction. Only lessons a person or the retro writes go in [lessons](../lessons.md), in their own words.
+
+**By hand:** `scripts/event.sh record <brief|report|review|check> [T<n>] [file|-] [role] [level]`. Exit 0: saved. 3: kept to send later. 1: not saved; the line it prints says why.
+
+**When hived is down** (or is older than this), nothing waits for it. The request is kept in `<git common dir>/hive-hooks/records/`: inside `.git`, so it can't be committed; readable only by you (mode 0600); at most 200 files, none over 30 days. The next record that gets through sends them on, a few at a time, and each is deleted once hived has answered for it. A scratch project with no `HIVE_PORT` sends and keeps nothing.
+
+**Briefs from before this.** In the project's folder, `hived import-briefs` imports each `T<n>.md` in `<main checkout>/.hive/briefs/done/` (or `hived import-briefs <folder>`), once per file name for good: a second run adds nothing, and records you deleted don't come back. The files stay. The project must have been opened in a session once.
 
 ## Session handover
 Sources:
