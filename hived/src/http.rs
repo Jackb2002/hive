@@ -87,7 +87,7 @@ pub struct DeliveryTarget {
 }
 
 /// An action the person took on the dashboard or in the app that a session hasn't taken yet
-/// (docs/components/dashboard.md#actions-reach-the-session-theyre-for).
+/// (docs/components/dashboard.md#actions-reach-the-session-theyre-for-t17).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Delivery {
     /// The action's event id; `POST …/deliveries/{event}` takes it.

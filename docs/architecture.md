@@ -17,10 +17,10 @@ agent for the task's role (implementer by default) ──edits──► post-edi
 stop gate (lint + test from hive.toml) ── fails → sends the errors back, retries (max_stop_retries)
       │ passes
       ▼
-/hive:review ── reviewer + tester agents ── findings → fix → gate again
+/hive:review ── reviewer + tester agents (low risk: reviewer only) ── findings → fix → gate again
       │ clean
       ▼
-needs-you: you approve the merge (or a project can let clean reviews merge)
+needs-you: you approve the merge (or, with needs_you set to failures or manual-checks, clean reviews merge without you)
       │
       ▼
 /hive:merge ── rebase, merge, checks on main ── task done

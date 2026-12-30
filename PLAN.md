@@ -4,7 +4,7 @@
 
 **What:** a Claude Code plugin that turns a spec into a task board, then has agents build tasks in parallel worktrees, gated by checks you can run (tests, lint) and reviewed by a separate agent. It works with any language; checks are configured per project in `hive.toml`.
 
-**Status (2026-12-22):** v0 to v2 are built, and hive now builds itself from its own board in hived. Left on the board: T21 conveyor mode for the organiser (in progress); then T22 children asking for more files, T23 replaying a run on the dashboard, T26 the panel starting children itself, T27 a migration race when several hived start at once, T29 checking macOS, Linux and a new Windows session, T30 events from projects with accents or quotes in their name, T31 faster renumbering tests. After that, v3: a second project in another language. `/hive:status` has the live state.
+**Status (2026-12-30):** v0 to v2 are built, and hive builds itself from its own board in hived. Since T32, the board also finished T21 conveyor mode for the organiser, T22 children asking for more files, T23 the timeline on the dashboard, T26 a start from the dashboard pressed once in the panel, T37 risk and autonomy, T42 a lighter process for low risk, T45 the Autonomous preset, T46 the shared hived design (design only) and T50 faster checks. Left on the board: T29 checking macOS, Linux and a new Windows session; T39 to T41 learning from how runs go (where problems are found, stopping and redesigning on a wrong design, hive measuring itself); T47 needs-you cards that fit their content; T48 the organiser diagnosing a check that keeps failing; T49 keeping briefs, reports and reviews; T51 testing finished tasks together; T52 a Claude Project as organiser; T53 sign-in to a hosted hived. In backlog: T36 manual checks after the merge, T38 agent level and effort per task. Then v3: a second project in another language. `/hive:status` has the live state.
 
 Not proven yet: the current version has only been run on Windows, and nothing records v2's "done when" as met ([roadmap](docs/roadmap.md)).
 
@@ -17,7 +17,7 @@ Not proven yet: the current version has only been run on Windows, and nothing re
 | [docs/board-format.md](docs/board-format.md) | **Contract:** the board's fields and rules, and the Markdown `hived export` prints |
 | [docs/config.md](docs/config.md) | **Contract:** the `hive.toml` format |
 | [docs/roles.md](docs/roles.md) | **Principle:** roles (the kind of job) and levels (how senior), and which role does which stage |
-| [docs/settings.md](docs/settings.md) | Project settings and presets (prototype, careful, ui-heavy); the dashboard's settings screen edits these |
+| [docs/settings.md](docs/settings.md) | Project settings and presets (prototype, careful, ui-heavy, autonomous); the dashboard's settings screen edits these |
 | [docs/components/skills.md](docs/components/skills.md) | Every `/hive:` command, and the rule that hive needs hived |
 | [docs/components/agents.md](docs/components/agents.md) | The eight agents, one per role, and their levels |
 | [docs/components/hooks.md](docs/components/hooks.md) | Quality gates after each edit and before a stop; the gate queue and pause |
@@ -29,6 +29,7 @@ Not proven yet: the current version has only been run on Windows, and nothing re
 | [docs/components/hived.md](docs/components/hived.md) | `hived`, the Rust server that holds the board and the events |
 | [docs/hived-contract.md](docs/hived-contract.md) | **Contract:** hived's schema, MCP tools, HTTP routes and stage moves |
 | [docs/components/dashboard.md](docs/components/dashboard.md) | The live dashboard that hived serves: board, needs you, agents, event log, settings |
+| [docs/shared-hived.md](docs/shared-hived.md) | Design, not built: one hosted hived shared by several machines and accounts |
 | [docs/components/panel-mod.md](docs/components/panel-mod.md) | The panel beside the chat in the desktop app: the board and actions, live from hived |
 | [docs/research/desktop-app.md](docs/research/desktop-app.md) | Research from 2026-12-20: how much of hive can live in the desktop app |
 | [docs/research/mod-capabilities.md](docs/research/mod-capabilities.md) | Research: what a desktop-app mod can do, and what was proven |

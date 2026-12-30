@@ -2,7 +2,7 @@
 
 [← plan](../PLAN.md)
 
-Every change in a project is an event: one JSON object per line. The dashboard is built entirely from events, so anything not sent as an event is invisible.
+Every change in a project is an event: one JSON object per line. The dashboard is not built from events alone. It reads hived's tables (tasks, claims, questions, rules, agents) through `GET /api/projects/{p}`, and uses events for the log, the task timeline and live updates. A change with no event doesn't show live or in the log.
 
 ## Format
 ```json
@@ -13,7 +13,7 @@ Every change in a project is an event: one JSON object per line. The dashboard i
 | Field | Required | Notes |
 |---|---|---|
 | `ts` | yes | UTC, ISO 8601 |
-| `project` | yes | `project.name` from `hive.toml` |
+| `project` | yes | `project.name` from `hive.toml`, in any language or with accents. A name with a double quote in it is refused: the hooks send no event and say so on stderr |
 | `kind` | yes | From the table below |
 | `task`, `agent`, `level`, `session`, `branch` | when known | `agent` is the agent's name without the plugin prefix (`implementer`); `level` comes from the `model:` line of hive's own agents, so other agents (`Explore`) have none. Main-session events have no `agent` |
 | `data` | no | Extra fields for that kind |

@@ -1,7 +1,7 @@
 # hive's checks on Linux, macOS and Windows.
 #
-# Runs only when a person starts it (Actions tab, "checks", "Run workflow"): the repository is
-# private, so every run uses paid-plan minutes, and macOS and Windows minutes count for more.
+# Runs only when a person starts it (Actions tab, "checks", "Run workflow"). The repository is
+# public, so standard runners are free; it is started by hand by choice.
 # To run it by itself too, add triggers under `on:`, for example:
 #   on:
 #     workflow_dispatch:

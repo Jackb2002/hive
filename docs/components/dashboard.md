@@ -66,9 +66,21 @@ On needs-you items, cards and the task panel: tick a manual check, answer a ques
 
 ## Editing the board (T24)
 The board lives only in hived, so the dashboard is where a person changes it by hand (a session can too, through the [tools](skills.md#hive-needs-hived)). Each form sends the token, shows hived's own error text, and leaves stages, claims and ticks alone.
-- **New task:** title, spec link, files (one glob a line), done-when (one item a line; `Manual check:` for manual ones), depends, role, and stage (`backlog`, `spec` or `planned`, default `planned`). `POST /api/projects/{p}/tasks`; hived gives out the id and the new card appears from the stream (`task.added`).
+- **New task:** title, spec link, files (one glob a line), done-when (one item a line; `Manual check:` for manual ones), depends, role, risk (see [conveyor and risk](#conveyor-and-risk)), and stage (`backlog`, `spec` or `planned`, default `planned`). `POST /api/projects/{p}/tasks`; hived gives out the id and the new card appears from the stream (`task.added`).
 - **Edit task:** the same fields, filled in, from the task panel. Sends only what changed with `PATCH /api/projects/{p}/tasks/{id}` (`task.edited`); a done-when item whose text is unchanged keeps its tick. **Remove** (`DELETE /api/projects/{p}/tasks/{id}`, after one confirm) is offered only for an unclaimed task in `backlog`, `spec`, `planned`, `blocked` or `done` that nothing depends on; hived's `409` says why otherwise.
 - **Rules:** the board's intro and rules (one rule a line), read with `GET /api/projects/{p}/rules` and saved with `PUT /api/projects/{p}/rules` (`rules.changed`).
+
+## Conveyor and risk
+[Conveyor mode](organiser.md#conveyor-mode) is off by default. With it off, the page shows a risk level only where a task has one. The rules are in [conveyor mode](organiser.md#conveyor-mode) and [conveyor, risk and decisions](../hived-contract.md#conveyor-risk-and-decisions); this section says what you see.
+- **Header:** with conveyor on, a badge `conveyor on · <autonomy>` (`careful`, `balanced` or `hands-off`), and `, paused` while paused.
+- **Cards:** a risk badge: `low risk`, `medium risk`, `high risk`, `always asks`, or `not rated yet` (conveyor on, and hive hasn't rated the task). The reason shows on hover. Done tasks have no badge.
+- **Task drawer:** a Risk row with the level, the reason, and who set it (you or hive). A task that always asks has **Let hive decide again**, which gives the rating back to hive. A card the setting stops says why in one line.
+- **New task and Edit task:** a **Risk** field: Hive decides (Not set when conveyor is off), Low, Medium or High. A level you set is a floor: hive may raise it, never go below it. With conveyor on, a title alone in New task (no done-when items, no stage picked) starts in Backlog, and hive works out the rest.
+- **Needs you:** your items come first. Items the organiser handles first are under **With the organiser first**.
+- **Decided by organiser:** the latest calls the organiser made with `decide`, five at a time (**show all** for more), each with its reason and **Send back**. Sending one back sets the task to high risk and makes it always ask until you set or clear its risk.
+- **Settings:** the settings screen has **Conveyor**, **How much runs unasked** (the `autonomy` choices) and **Push after merge**.
+
+`hived export` leaves risk out of the board Markdown ([board format](../board-format.md)).
 
 ## Drag between columns (T13)
 Drag a card to another column instead of hunting for its button. It is only a faster way to the actions that already exist: nothing moves without one short question, and hived stays the judge of what's allowed.
@@ -217,6 +229,9 @@ Why this one:
 | Tick or untick (`task.tick`) | the task's session | which item; when every manual check is ticked, move it to `review` |
 | Answer (`question.answered`) | the session that asked (its `question.open`), else the task's session, else the organiser | the question and the answer; carry on with it |
 | Release (`task.release`) | the session that held the claim | the claim is gone; stop work on it |
+| Start request (`start.requested`) | the organiser | run `/hive:organise start T4` |
+| Send back of a decision (`decision.returned`) | the organiser | the decision sent back, with the note |
+| New task you add while conveyor is on (`task.added`), until hive has rated it | the organiser | the new task; work it out and rate it |
 
 "The task's session" is the session of the task's latest `task.claim` before the action. With no session recorded (a claim made without hived's MCP session), the action goes to the organiser instead. If that session has ended and the task has since been claimed by another session, the new holder gets it (except a release, which was about the old claim). The move a release makes is not delivered on its own: the release says it all. Only the last tick on a task says "every manual check is ticked".
 

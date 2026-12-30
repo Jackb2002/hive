@@ -172,7 +172,7 @@ It asks for what [always asks](#what-always-asks), a start or merge above the pr
 - **Report** ([form](handover.md#report)) as its last message.
 
 ## Gates across sessions
-The [gate](hooks.md) judges only its own session's work: each worktree has its own git dir (so the `hive-agents-running` marker and `.git/hive-hooks/` are per worktree), the retry counter is per session, and `git status` sees only that worktree's files. `/hive:merge` re-runs the checks on the default branch after each merge. To confirm in the first real run: no child's gate ever reports another child's files.
+The [gate](hooks.md) judges only its own session's work: each worktree has its own git dir (so the `hive-agents-running` marker and `.git/hive-hooks/` are per worktree), the retry counter is per session, and `git status` sees only that worktree's files. `/hive:merge` re-runs the checks on the default branch after each merge. A child's gate should never report another child's files; no check of that across a real run is recorded.
 
 ## Prompts that need you
 Every prompt the person has to answer (an `ask`, a task moved to `needs-you`, a question in a session) follows one rule, so it can be answered on the spot, from the dashboard or panel, without opening anything:
@@ -186,5 +186,4 @@ Every prompt the person has to answer (an `ask`, a task moved to `needs-you`, a 
 - **Approved merges.** After Approve the card reads "Approved, waiting for the organiser to merge" with no other buttons.
 
 ## Not verified yet
-- The app path end to end: starting, finding and archiving real child sessions wasn't run while kiln was live; it follows the session tools' documented inputs.
-- The organiser was walked against the [contract](../hived-contract.md#mcp-tools), not run against a live hived. The T24 board tools (`add_task` for left-open items, `get_rules` for briefs) likewise.
+- Real child sessions have run. hive's own tasks are built by child sessions the organiser starts and whose branches it merges, against a live hived. No run of the terminal path (the commands printed for each child, above) is recorded.
