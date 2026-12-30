@@ -280,8 +280,56 @@ fn build_json(built: u64, schema: u64) -> Vec<u8> {
         .into_bytes()
 }
 
-/// Fake whatever holds the port. `answer(method, path)` gives `(status, body)`, or `None` to
-/// hold the connection open without a word.
+/// Reads one request off `s`, body included; its method and path.
+fn read_request(s: &mut TcpStream) -> Option<(String, String)> {
+    let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        match s.read(&mut byte) {
+            Ok(1) => head.push(byte[0]),
+            _ => return None,
+        }
+    }
+    let head = String::from_utf8_lossy(&head).into_owned();
+    let mut parts = head.split_whitespace();
+    let method = parts.next().unwrap_or("").to_string();
+    let path = parts.next().unwrap_or("").to_string();
+    let len: usize = head
+        .lines()
+        .find_map(|l| l.strip_prefix("Content-Length: "))
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(0);
+    let mut body = vec![0u8; len];
+    let _ = s.read_exact(&mut body);
+    Some((method, path))
+}
+
+fn reply(s: &mut TcpStream, status: u16, text: &str) {
+    let resp = format!(
+        "HTTP/1.1 {status} Fake\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+        text.len()
+    );
+    let _ = s.write_all(resp.as_bytes());
+}
+
+/// The next connection to `listener`, or `None` once `deadline` has passed.
+fn accept_by(listener: &TcpListener, deadline: Instant) -> Option<TcpStream> {
+    listener.set_nonblocking(true).unwrap();
+    loop {
+        match listener.accept() {
+            Ok((s, _)) => {
+                s.set_nonblocking(false).unwrap();
+                return Some(s);
+            }
+            Err(_) if Instant::now() >= deadline => return None,
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+}
+
+/// Fake whatever holds the port. `answer(method, path)` gives `(status, body)`, status 0 to
+/// close the connection without a word, or `None` to hold it open without one.
 fn fake_holder(
     answer: impl Fn(&str, &str) -> Option<(u16, String)> + Send + Sync + 'static,
 ) -> u16 {
@@ -293,35 +341,13 @@ fn fake_holder(
             let Ok(mut s) = conn else { continue };
             let answer = answer.clone();
             std::thread::spawn(move || {
-                let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
-                let mut head = Vec::new();
-                let mut byte = [0u8; 1];
-                while !head.ends_with(b"\r\n\r\n") {
-                    match s.read(&mut byte) {
-                        Ok(1) => head.push(byte[0]),
-                        _ => return,
-                    }
-                }
-                let head = String::from_utf8_lossy(&head).into_owned();
-                let mut parts = head.split_whitespace();
-                let method = parts.next().unwrap_or("").to_string();
-                let path = parts.next().unwrap_or("").to_string();
-                let len: usize = head
-                    .lines()
-                    .find_map(|l| l.strip_prefix("Content-Length: "))
-                    .and_then(|v| v.trim().parse().ok())
-                    .unwrap_or(0);
-                let mut body = vec![0u8; len];
-                let _ = s.read_exact(&mut body);
+                let Some((method, path)) = read_request(&mut s) else {
+                    return;
+                };
                 match answer(&method, &path) {
                     None => std::thread::sleep(Duration::from_secs(60)),
-                    Some((status, text)) => {
-                        let resp = format!(
-                            "HTTP/1.1 {status} Fake\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
-                            text.len()
-                        );
-                        let _ = s.write_all(resp.as_bytes());
-                    }
+                    Some((0, _)) => {}
+                    Some((status, text)) => reply(&mut s, status, &text),
                 }
             });
         }
@@ -739,6 +765,75 @@ fn a_holder_that_agrees_but_never_lets_go_is_given_up_on() {
         "took {:?}",
         started.elapsed()
     );
+}
+
+#[test]
+fn a_holder_that_always_drops_the_ask_is_given_up_on_with_the_reason() {
+    let mut s = Scratch::new("drops");
+    s.port = fake_holder(|method, path| match (method, path) {
+        ("GET", "/api/build") => Some((200, old_build_json())),
+        ("POST", "/api/handover") => Some((0, String::new())),
+        _ => Some((404, String::new())),
+    });
+    let started = Instant::now();
+    let out = s.run(NEW, &[]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{err}");
+    assert!(err.contains("dropped the request to hand over"), "{err}");
+    assert!(!err.contains("agreed"), "{err}");
+    assert!(
+        started.elapsed() < Duration::from_secs(25),
+        "took {:?}",
+        started.elapsed()
+    );
+}
+
+/// The holder is already handing over to a middle build when the newest asks it: the ask is
+/// closed unanswered. The newest must look again and take the port from the middle one.
+#[test]
+fn a_dropped_ask_is_followed_by_asking_whoever_holds_the_port_next() {
+    let s = Scratch::new("dropped-then-mid");
+    drop(db::open(&s.db()).unwrap());
+    let holder = TcpListener::bind(("127.0.0.1", s.port)).unwrap();
+    let mut new = Killed(s.spawn(NEW, &[], "new.log"));
+
+    // Requests until the newest asks for the port; that connection is left open for now.
+    let start = Instant::now() + Duration::from_secs(30);
+    let asking = loop {
+        let Some(mut conn) = accept_by(&holder, start) else {
+            panic!("the newest never asked for the port. Logs:\n{}", s.logs());
+        };
+        match read_request(&mut conn) {
+            Some((method, _)) if method == "POST" => break conn,
+            Some(_) => reply(&mut conn, 200, &old_build_json()),
+            None => {}
+        }
+    };
+    // Closes the ask once the middle one serves, or by itself well inside the 3 s the newest
+    // waits for an answer. Whichever comes first, the newest has to end up serving.
+    let held_until = Instant::now() + Duration::from_millis(1500);
+    let (mid_serves, served) = std::sync::mpsc::channel::<()>();
+    let closer = std::thread::spawn(move || {
+        let _ = served.recv_timeout(held_until.saturating_duration_since(Instant::now()));
+        drop(asking);
+    });
+
+    // The middle one sees an old holder too; the port is free by the time it binds.
+    let _mid = Killed(s.spawn(MID, &[], "mid.log"));
+    if let Some(mut conn) = accept_by(&holder, held_until)
+        && read_request(&mut conn).is_some()
+    {
+        reply(&mut conn, 200, &old_build_json());
+    }
+    drop(holder);
+    while Instant::now() < held_until && s.served_built() != Some(MID) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = mid_serves.send(());
+    closer.join().unwrap();
+
+    s.wait_serving(NEW, Duration::from_secs(20), "the newest ends up serving");
+    assert!(is_running(&mut new.0), "{}", s.logs());
 }
 
 // ---------------------------------------------------------------------------------------------

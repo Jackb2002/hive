@@ -183,10 +183,13 @@ pub fn may_ask() -> bool {
 
 /// Binds `port`, or, when it is held by an older hived, asks that one to hand over and binds
 /// it once it has let go. If another older hived binds the port in the gap, it asks that one
-/// too, until [`BIND_AFTER_HANDOVER`] runs out.
+/// too, until [`BIND_AFTER_HANDOVER`] runs out. A holder that drops the ask is most likely
+/// already handing over to someone else, so the holder is looked at again for as long.
 pub async fn take_port(port: u16, token: &str, me: &Build) -> Result<TcpListener, NotTaken> {
     let mut asked: Option<tokio::time::Instant> = None;
     let mut unknown_tries = 0;
+    // When an ask was first dropped (no agreement yet), and why the last one was.
+    let mut dropped: Option<(tokio::time::Instant, String)> = None;
     loop {
         let bind_err = match crate::http::bind(port).await {
             Ok(l) => return Ok(l),
@@ -198,6 +201,12 @@ pub async fn take_port(port: u16, token: &str, me: &Build) -> Result<TcpListener
             return Err(NotTaken::Refused(format!(
                 "the old hived agreed to hand over, but port {port} is still taken: {bind_err}"
             )));
+        }
+        if asked.is_none()
+            && let Some((since, why)) = &dropped
+            && since.elapsed() >= BIND_AFTER_HANDOVER
+        {
+            return Err(NotTaken::Refused(why.clone()));
         }
         match holder(port).await {
             Holder::Hived(theirs) if !me.newer_than(&theirs) => {
@@ -212,12 +221,19 @@ pub async fn take_port(port: u16, token: &str, me: &Build) -> Result<TcpListener
                 Ok(()) => {
                     asked.get_or_insert_with(tokio::time::Instant::now);
                 }
-                // Once one agreed, a failed ask is the old one shutting down: keep trying.
+                // Not agreed yet: a dropped ask is retried, any other failure ends it.
+                Err(e) if asked.is_none() && is_dropped(&e) => {
+                    let since = dropped.map_or_else(tokio::time::Instant::now, |(at, _)| at);
+                    let why =
+                        format!("the hived on port {port} dropped the request to hand over: {e:#}");
+                    dropped = Some((since, why));
+                }
                 Err(e) if asked.is_none() => return Err(NotTaken::Refused(format!("{e:#}"))),
+                // Once one agreed, a failed ask is the old one shutting down: keep trying.
                 Err(_) => {}
             },
             // Nothing answered: the holder may have just let go (or is only probing the port).
-            Holder::Unknown(_) if asked.is_some() => {}
+            Holder::Unknown(_) if asked.is_some() || dropped.is_some() => {}
             Holder::Unknown(_) if unknown_tries < 3 => unknown_tries += 1,
             Holder::Unknown(why) => {
                 return Err(NotTaken::Refused(format!(
@@ -255,6 +271,35 @@ pub async fn ask_handover(port: u16, token: &str, me: &Build) -> Result<()> {
     bail!("the hived on port {port} wouldn't hand over ({status}): {why}")
 }
 
+/// The reply ended before its headers did: the other side closed on us.
+#[derive(Debug)]
+struct CutOff(u16);
+
+impl std::fmt::Display for CutOff {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "empty or cut-off reply from port {}", self.0)
+    }
+}
+
+impl std::error::Error for CutOff {}
+
+/// Whether a request failed because the connection was refused or closed on it, as against a
+/// timeout or a reply that says something.
+fn is_dropped(e: &anyhow::Error) -> bool {
+    use std::io::ErrorKind as K;
+    e.is::<CutOff>()
+        || e.downcast_ref::<std::io::Error>().is_some_and(|e| {
+            matches!(
+                e.kind(),
+                K::ConnectionRefused
+                    | K::ConnectionReset
+                    | K::ConnectionAborted
+                    | K::BrokenPipe
+                    | K::UnexpectedEof
+            )
+        })
+}
+
 /// One HTTP/1.1 request to `127.0.0.1:<port>`; returns the status and body.
 async fn request(
     port: u16,
@@ -283,6 +328,11 @@ async fn request(
     let raw = tokio::time::timeout(ASK_TIMEOUT, go)
         .await
         .with_context(|| format!("no answer from port {port}"))??;
+    // Checked before the status: `HTTP/1.1 4` would otherwise read as status 4.
+    let http = raw.starts_with("HTTP/") || "HTTP/".starts_with(&raw);
+    if http && !raw.contains("\r\n\r\n") {
+        return Err(CutOff(port).into());
+    }
     let status = raw
         .split_whitespace()
         .nth(1)
@@ -388,6 +438,45 @@ mod tests {
         assert!(b(8, 2).newer_than(&b(8, 1)));
         assert!(!b(8, 1).newer_than(&b(8, 1)));
         assert!(!b(8, 100).newer_than(&b(9, 1)));
+    }
+
+    /// Asks a fake that reads the request, sends `reply` and closes.
+    async fn asked(reply: &'static str) -> anyhow::Error {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        // Not joined: if nothing connected it would wait for ever.
+        std::thread::spawn(move || {
+            let mut s = l.accept().unwrap().0;
+            let mut req = Vec::new();
+            let mut buf = [0u8; 1024];
+            // The whole request, so that closing sends no reset.
+            while !req.ends_with(b"}") {
+                let n = s.read(&mut buf).unwrap();
+                if n == 0 {
+                    return;
+                }
+                req.extend_from_slice(&buf[..n]);
+            }
+            s.write_all(reply.as_bytes()).unwrap();
+        });
+        ask_handover(port, "token", &b(1, 1)).await.unwrap_err()
+    }
+
+    #[tokio::test]
+    async fn only_an_empty_or_cut_off_reply_counts_as_dropped() {
+        for cut in ["", "HT", "HTTP/1.1 4", "HTTP/1.1 200 OK\r\nContent-Le"] {
+            let e = asked(cut).await;
+            assert!(is_dropped(&e), "{cut:?}: {e:#}");
+        }
+        for said in [
+            "hello, I am not hived\n",
+            "HTTP/1.1 500 No\r\n\r\n",
+            "HTTP/1.1 409 No\r\n\r\n",
+        ] {
+            let e = asked(said).await;
+            assert!(!is_dropped(&e), "{said:?}: {e:#}");
+        }
     }
 
     #[test]
