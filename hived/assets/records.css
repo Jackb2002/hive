@@ -1,0 +1,21 @@
+/* Task records (T49): the drawer's section and the search page. Stored text wraps, so nothing
+   scrolls sideways on a phone. */
+.rec-filters { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.rec-filters input, .rec-filters select {
+  font: inherit; color: var(--text); background: var(--panel-2);
+  border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; min-width: 0;
+}
+.rec-words { flex: 2 1 160px; }
+.rec-task { flex: 1 1 110px; }
+ul.records { list-style: none; margin: 0; padding: 0; }
+.records li { padding: 8px 0; border-top: 1px solid var(--line); }
+.rec-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.rec-extract { overflow-wrap: anywhere; margin-top: 2px; }
+.rec-text {
+  margin: 6px 0 0; padding: 8px; background: var(--panel-2); border-radius: 6px;
+  font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.rec-delete[hidden] { display: none; }
+.rec-delete { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.records-page { margin: 16px; }
+.top .records-link { color: var(--muted); }
