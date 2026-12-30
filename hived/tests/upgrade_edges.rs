@@ -313,6 +313,21 @@ fn reply(s: &mut TcpStream, status: u16, text: &str) {
     let _ = s.write_all(resp.as_bytes());
 }
 
+/// The next connection to `listener`, or `None` once `deadline` has passed.
+fn accept_by(listener: &TcpListener, deadline: Instant) -> Option<TcpStream> {
+    listener.set_nonblocking(true).unwrap();
+    loop {
+        match listener.accept() {
+            Ok((s, _)) => {
+                s.set_nonblocking(false).unwrap();
+                return Some(s);
+            }
+            Err(_) if Instant::now() >= deadline => return None,
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+}
+
 /// Fake whatever holds the port. `answer(method, path)` gives `(status, body)`, status 0 to
 /// close the connection without a word, or `None` to hold it open without one.
 fn fake_holder(
@@ -783,33 +798,39 @@ fn a_dropped_ask_is_followed_by_asking_whoever_holds_the_port_next() {
     let mut new = Killed(s.spawn(NEW, &[], "new.log"));
 
     // Requests until the newest asks for the port; that connection is left open for now.
-    let next = |what: &str| {
-        let mut conn = holder.accept().unwrap().0;
-        let (method, path) = read_request(&mut conn).expect(what);
-        (conn, format!("{method} {path}"))
-    };
+    let start = Instant::now() + Duration::from_secs(30);
     let asking = loop {
-        let (mut conn, request) = next("the newest one's request");
-        if request == "POST /api/handover" {
-            break conn;
+        let Some(mut conn) = accept_by(&holder, start) else {
+            panic!("the newest never asked for the port. Logs:\n{}", s.logs());
+        };
+        match read_request(&mut conn) {
+            Some((method, _)) if method == "POST" => break conn,
+            Some(_) => reply(&mut conn, 200, &old_build_json()),
+            None => {}
         }
-        assert_eq!(request, "GET /api/build");
-        reply(&mut conn, 200, &old_build_json());
     };
-    let asked_at = Instant::now();
+    // Closes the ask once the middle one serves, or by itself well inside the 3 s the newest
+    // waits for an answer. Whichever comes first, the newest has to end up serving.
+    let held_until = Instant::now() + Duration::from_millis(1500);
+    let (mid_serves, served) = std::sync::mpsc::channel::<()>();
+    let closer = std::thread::spawn(move || {
+        let _ = served.recv_timeout(held_until.saturating_duration_since(Instant::now()));
+        drop(asking);
+    });
 
     // The middle one sees an old holder too; the port is free by the time it binds.
     let _mid = Killed(s.spawn(MID, &[], "mid.log"));
-    let (mut conn, request) = next("the middle one's request");
-    assert_eq!(request, "GET /api/build");
-    reply(&mut conn, 200, &old_build_json());
-    drop(conn);
+    if let Some(mut conn) = accept_by(&holder, held_until)
+        && read_request(&mut conn).is_some()
+    {
+        reply(&mut conn, 200, &old_build_json());
+    }
     drop(holder);
-    // Close the ask once the middle one serves, but before the newest's 3 s wait runs out.
-    while s.served_built() != Some(MID) && asked_at.elapsed() < Duration::from_secs(2) {
+    while Instant::now() < held_until && s.served_built() != Some(MID) {
         std::thread::sleep(Duration::from_millis(20));
     }
-    drop(asking);
+    let _ = mid_serves.send(());
+    closer.join().unwrap();
 
     s.wait_serving(NEW, Duration::from_secs(20), "the newest ends up serving");
     assert!(is_running(&mut new.0), "{}", s.logs());

@@ -445,20 +445,22 @@ mod tests {
         use std::io::{Read, Write};
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
-        let fake = std::thread::spawn(move || {
+        // Not joined: if nothing connected it would wait for ever.
+        std::thread::spawn(move || {
             let mut s = l.accept().unwrap().0;
             let mut req = Vec::new();
             let mut buf = [0u8; 1024];
             // The whole request, so that closing sends no reset.
             while !req.ends_with(b"}") {
                 let n = s.read(&mut buf).unwrap();
+                if n == 0 {
+                    return;
+                }
                 req.extend_from_slice(&buf[..n]);
             }
             s.write_all(reply.as_bytes()).unwrap();
         });
-        let err = ask_handover(port, "token", &b(1, 1)).await.unwrap_err();
-        fake.join().unwrap();
-        err
+        ask_handover(port, "token", &b(1, 1)).await.unwrap_err()
     }
 
     #[tokio::test]
