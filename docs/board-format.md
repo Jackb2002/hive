@@ -41,6 +41,7 @@ This page documents the board's fields and rules, and the Markdown that `hived e
 | `files` | glob patterns of files this task may touch, separated by commas; a comma inside `{…}` belongs to the pattern (`src/{a,b}.rs`). Tasks that could be ready at the same time must not overlap, unless the project sets `[organiser] overlap = "rebase"` ([overlapping tasks](components/organiser.md#overlapping-tasks)) |
 | `spec` | link to the doc section describing the work, on one line |
 | `done-when` | checklist that can be checked objectively; the gates cover tests and lint on top. An item starting with `Manual check:` needs a person: see [manual items](#manual-items). Items are ticked only through `tick` |
+| `risk` | `low`, `medium`, `high`, or none. hive rates it, through `add_task`, `edit_task` or the organiser's `decide` tool; you can set it on the dashboard. It decides what [conveyor mode](components/organiser.md#conveyor-mode) (off by default) runs unasked. `hived export` leaves it out ([rules](hived-contract.md#conveyor-risk-and-decisions)) |
 
 ## Board rules
 The project's rules (`get_rules`, `set_rules`; `## Rules` in the export): one-line rules every task must follow, written once instead of in each task's done-when. The planner sets them; the implementer and reviewer read them as part of every task. The intro is free text shown above them; it can't contain a line that reads as a board heading (`# Board:`, `## Rules`, `## T<n>: …`).

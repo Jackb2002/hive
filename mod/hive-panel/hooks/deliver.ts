@@ -1,6 +1,6 @@
 // Actions reaching the session they're for (T17): hived keeps what's pending; this session
 // takes the ones meant for it and submits each as a prompt, so the model acts on it without
-// anyone typing. Design: hive/docs/components/dashboard.md#actions-reach-the-session-theyre-for.
+// anyone typing. Design: hive/docs/components/dashboard.md#actions-reach-the-session-theyre-for-t17.
 import type { EngineInterface } from 'claude-code'
 
 import type { Delivery } from '../types'

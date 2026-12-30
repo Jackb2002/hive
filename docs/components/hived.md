@@ -4,7 +4,7 @@
 
 **Why:** in v0 each worktree had its own copy of the board and the event log, so parallel sessions couldn't see each other and nothing could be shown live ([architecture](../architecture.md#the-known-problem-in-v0)). hived fixed that.
 
-**What:** one small Rust program per machine, serving every hive project. It holds the board (tasks and the project's rules) and the events. Since T24 it is the only place the board lives: sessions read and change it through the MCP tools, the dashboard through HTTP, and `hived export <project>` prints it as [Markdown](../board-format.md) for reading. Nothing writes a board file into the repo ([contract](../hived-contract.md#the-board-lives-in-hived-t24)).
+**What:** one small Rust program per machine, serving every hive project. It holds the board (tasks and the project's rules) and the events. Since T24 it is the only place the board lives: sessions read and change it through the MCP tools, the dashboard through HTTP, and `hived export <project>` prints it as [Markdown](../board-format.md) for reading, without risk. Nothing writes a board file into the repo ([contract](../hived-contract.md#the-board-lives-in-hived-t24)).
 
 **One machine today.** Each session's `hived --mcp` opens the database file itself, the web server listens on `127.0.0.1` only, and one token file serves everything on the PC. Letting several machines and accounts use one board is designed, not built: [shared hived](../shared-hived.md).
 
@@ -20,7 +20,7 @@
 | Table | Holds |
 |---|---|
 | `projects` | name, root path, `hive.toml` snapshot |
-| `tasks` | id, title, [stage](../stages.md), depends, files globs, spec link, done-when, [role](../roles.md) |
+| `tasks` | id, title, [stage](../stages.md), depends, files globs, spec link, done-when, [role](../roles.md), [risk](../hived-contract.md#conveyor-risk-and-decisions) and its reason |
 | `agents` | role, [level](agents.md), model |
 | `assignments` | task ↔ agent ↔ session ↔ branch/worktree, start and end times |
 | `events` | every [event](../events.md), append-only |
@@ -42,6 +42,7 @@
 | `roundup()` | Status counts, ready tasks, open questions, next step ([roundup](roundup.md)) |
 | `add_task(…)` / `edit_task(id, …)` / `remove_task(id)` | Change the board's tasks; hived gives out the ids and never reuses one |
 | `get_rules()` / `set_rules(rules, intro?)` | The board's rules and intro |
+| `decide(action, reason, …)` | The organiser's calls under [conveyor mode](organiser.md#conveyor-mode): `action` is one of `start`, `merge`, `answer`, `tick`, `settle`, `pass`, `rate`. Refused unless `[organiser] conveyor = "on"`, which is off by default. Records each call as `organiser.decided` ([contract](../hived-contract.md#conveyor-risk-and-decisions)) |
 
 ## HTTP (dashboard, hooks and the panel)
 Every route checks the `Host` header. Reads need no login. Write routes, marked (token), need the header `X-Hive-Token` with the token from `~/.hive/token`. Hooks and gates use the routes with no token. Shapes: [contract](../hived-contract.md#http), [v2 routes](../v2-plan.md#new-routes), [deliveries](dashboard.md#what-hived-adds) and [pause](hooks.md#pause).
@@ -65,6 +66,7 @@ Every route checks the `Host` header. Reads need no login. Write routes, marked 
 | `POST /api/projects/{p}/questions/{id}/answer` | Answer a question (token) |
 | `GET /api/projects/{p}/deliveries` | Actions waiting for a session (no token) |
 | `POST /api/projects/{p}/deliveries/{event}`, `…/deliveries/{event}/return` | A session takes an action, or gives it back (token) |
+| `POST /api/projects/{p}/decisions/{event}/return` | Sends an organiser decision back, as you (token) |
 
 Binds to `127.0.0.1` only. It never leaves the machine. The token file is created on first start.
 

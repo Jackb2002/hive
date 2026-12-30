@@ -1,5 +1,5 @@
 //! Actions reaching the session they're for (T17,
-//! docs/components/dashboard.md#actions-reach-the-session-theyre-for).
+//! docs/components/dashboard.md#actions-reach-the-session-theyre-for-t17).
 //!
 //! An action is an event the person (`you`) made from the dashboard or app. It is pending
 //! until a session takes it with `action.delivered {event}`; who may take it is worked out

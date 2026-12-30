@@ -12,7 +12,7 @@
     {
       "name": "hive-panel",
       "source": "./mod/hive-panel",
-      "description": "Read-only hive board beside the chat in the Claude desktop app: tasks by stage, open questions, and a status line."
+      "description": "hive's live board beside the chat in the Claude desktop app, with needs-you actions (tick, answer, approve, send back, release), pause and a status line."
     }
   ]
 }
