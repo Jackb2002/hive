@@ -1749,6 +1749,8 @@ function renderDrawer() {
   if (!t) {
     drawer.replaceChildren(h("button", { class: "close", type: "button", onclick: closeDrawer }, "Close"),
       h("h1", null, id), h("p", { class: "muted" }, S.state ? "No such task in this project." : "Loading…"));
+    // A removed task keeps its records: they can still be read and deleted here.
+    if (S.state && typeof recordsSection === "function") drawer.append(recordsSection(S.name, id, "gone"));
     return;
   }
   const ag = agentOn(t.id);
