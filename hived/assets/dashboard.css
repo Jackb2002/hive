@@ -155,6 +155,13 @@ main { padding: 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap:
   background: var(--panel); border: 1px solid var(--needs-line); border-radius: 6px; padding: 8px 10px;
 }
 .need:hover { border-color: var(--needs); }
+/* Fit the content. An implicit grid column is as wide as its widest unbreakable child, which
+   let a long nowrap option stretch everything past the border. */
+.need { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.need .btn { white-space: normal; max-width: 100%; text-align: left; }
+.need .drag-grip + .row { padding-right: 20px; }
+/* A card with an answer box takes two columns, where there is room for two. */
+@media (min-width: 761px) { .need:has(textarea.act-field) { grid-column: span 2; } }
 .need .row { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
 .need .what { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .need .what.link { background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }

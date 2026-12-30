@@ -56,6 +56,8 @@ Everything waiting for a person, oldest first. The reason is one of these:
 
 Everything else should flow without you. Time spent in this lane is the main measure of how well hive runs.
 
+A card holds all it shows: long options, words and links wrap inside it. Where there's room for two columns, a card with an answer box takes two.
+
 ## Built with
 Plain HTML and a small script served by hived; live updates from `/api/projects/{p}/stream`. No build step, so agents can change it easily.
 
@@ -184,6 +186,8 @@ Drag, the question and the keyboard all work on `?demo` (the same code; `demo.js
 | demo paused | 409 paused text |
 | release | as now |
 Demo events carry no token, so they reach no session (T17).
+
+For the needs-you cards, kiln's demo has a short question (Q1), long options in both lists (Q91 under Needs you, Q92 under With the organiser first), a manual check (T5) and a merge (T2).
 
 ### Manual check (done-when 6)
 1. Open the dashboard at `/?demo`. Drag a needs-you card (in the lane or its column) over the board: Building and Review light up; Planned, Spec and the rest dim; Done shows the lock text.
