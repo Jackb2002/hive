@@ -170,6 +170,88 @@ fn formats(p: &str) -> Vec<(&'static str, String)> {
     if !p.contains("\"#") {
         all.push(("Rust raw", format!("let password = r#\"{p}\"#;")));
     }
+    // (a) After a line that a `\\` wraps.
+    all.extend([
+        ("wrapped shell", format!("DB_PASSWORD=\\\n{shell}")),
+        (
+            "wrapped flag",
+            format!("tool --password \\\n  {shell} --port 1"),
+        ),
+        (
+            "wrapped curl",
+            format!(
+                "curl -s \\\n  -u {} \\\n  https://example.com",
+                shell.replacen('\'', "'user:", 1)
+            ),
+        ),
+        (
+            "wrapped mysql",
+            format!("mysql -h db \\\n  -u root -p{shell} app"),
+        ),
+        (
+            "wrapped sshpass",
+            format!("sshpass \\\n  -p {shell} ssh host"),
+        ),
+        (
+            "wrapped header",
+            format!(
+                "curl \\\n  -H \"Authorization: Bearer {}\" url",
+                &shell_dq[1..shell_dq.len() - 1]
+            ),
+        ),
+    ]);
+    // (b) As what stands in when a variable is empty.
+    all.extend([
+        (
+            "shell default",
+            format!(
+                "PGPASS=\"${{DB_PASSWORD:-{}}}\"",
+                &shell_dq[1..shell_dq.len() - 1]
+            ),
+        ),
+        (
+            "JavaScript or",
+            format!("connect(process.env.DB_PASSWORD || {sq})"),
+        ),
+        (
+            "JavaScript nullish",
+            format!("const db = process.env.DB_PASSWORD ?? {dq};"),
+        ),
+        ("JavaScript assign", format!("opts.password ||= {dq}")),
+        (
+            "JavaScript nullish assign",
+            format!("opts.password ??= {sq}"),
+        ),
+        (
+            "Python or",
+            format!("connect(os.getenv(\"DB_PASSWORD\") or {sq})"),
+        ),
+        (
+            "Python getenv",
+            format!("connect(os.getenv(\"DB_PASSWORD\", {dq}))"),
+        ),
+        (
+            "Rust unwrap_or",
+            format!("connect(env::var(\"DB_PASSWORD\").unwrap_or({dq}.into()))"),
+        ),
+        (
+            "C# nullish",
+            format!("Open(Environment.GetEnvironmentVariable(\"DB_PASSWORD\") ?? {dq});"),
+        ),
+    ]);
+    // (c) A name and a value with no `=` or `:`.
+    all.extend([
+        ("Dockerfile ENV", format!("ENV DB_PASSWORD {p}")),
+        ("setx", format!("setx DB_PASSWORD {p}")),
+        ("fish set", format!("set -x API_TOKEN {p}")),
+        ("redis config", format!("requirepass {p}")),
+        (
+            "aws configure",
+            format!("aws configure set aws_secret_access_key {p}"),
+        ),
+        ("markdown table", format!("| DB_PASSWORD | {p} |")),
+        ("markdown bold", format!("**Password** {p}")),
+    ]);
     all
 }
 
