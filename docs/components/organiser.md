@@ -30,6 +30,7 @@
 | **Merge order** | `/hive:merge`: serial-file tasks first, then one branch at a time (rebase, renumber migrations, merge, gate on the default branch, `done`). A conflict or a red gate goes back to `building`, and the child is told |
 | **Housekeeping** | After a merge, archives the child's session (and so its worktree) by itself; with `archive_after_merge = "no"` it asks first. Never clears or reuses one: a fresh context per task is the point |
 | **Friction** | Anything a child reports about hive itself becomes an `about: hive` question |
+| **A wrong design** | Holds the tasks that rely on it until the design is settled ([when the design is wrong](#when-the-design-is-wrong)) |
 | **Calls for you** | Only with [`conveyor = "on"`](#conveyor-mode): it rates each task's risk and runs those your [`autonomy`](#how-much-runs-unasked) setting allows without asking, each call recorded with its reason |
 
 ## Command: `/hive:organise`
@@ -156,6 +157,82 @@ It asks for what [always asks](#what-always-asks), a start or merge above the pr
 - **Push:** never, unless `[organiser] push_after_merge = "yes"`. Then it pushes the default branch to its own upstream, plainly, once the checks have passed. A refused push comes to you; it never forces.
 - **Rolling out hived** applies only to hive's own repo, after a merge that changed `hived/`: [Updating hived](../install.md#updating-hived), where `hived upgrade` tries the migrations on a copy of the database first. If it refuses, the organiser stops merging and tells you.
 
+## When the design is wrong
+A building agent sometimes finds that the spec or design can't meet its task, contradicts the code, or could only be met with a workaround. A workaround would be built on by the next task, so hive stops, settles the design and only then carries on. The steps are in the [skill](../../skills/organise/SKILL.md#design-found-wrong); they apply with conveyor on or off.
+
+| Who | Does |
+|---|---|
+| Building agent | Stops instead of working around it, and reports the evidence, what it affects, the change it suggests and what is built. Its session asks a question starting `Design:` |
+| Reviewer | Also asks whether the spec itself is right, and reports a wrong one as `from the spec` |
+| Organiser | Checks the evidence, holds what relies on the design, gets a proposal, settles it or asks you, updates tasks and docs, hands the work back |
+| Architect (`planner`) | Proposes the changed design. Changes nothing |
+| You | Answer one yes or no, when the organiser may not settle it |
+
+**Settled without asking** only when all of these hold; otherwise you're asked:
+- conveyor is on, and every affected task that isn't `done` is one your [`autonomy`](#how-much-runs-unasked) allows, the one that found it included;
+- nothing in the change is on the [always-ask list](#what-always-asks), a spec that contradicts itself included;
+- `approve_plans` isn't `yes`;
+- it changes how the thing is built, not what you asked for: no feature, promise or done-when result is taken away;
+- this part of the design hasn't been changed for the same problem before;
+- the organiser would stand behind the proposal: with two that are equally good, or none, it doesn't.
+
+No setting, permission or always-ask rule is different because of this. A yes covers the change and the task edits it names, never a start or a merge.
+
+**How a hold shows.** A ready task is moved to `blocked` with the reason on its card, so hived lets nobody claim or start it. A running one is told by the organiser and isn't merged, unless you then say to. The organiser keeps a note, `.hive/briefs/design-T<n>.md` (not committed): its state, the evidence, the affected tasks, and the work done as kept, changed or dropped.
+
+### Walk-through: one dependent ready, one running
+An invented project. `docs/design.md#changes` says each change event carries the changed item, and the page redraws from it. The code sends only the item's id. Conveyor is on, `autonomy = "balanced"`, `approve_plans` is `no`, and all four tasks are low or medium:
+
+| Task | Is | Stage at the start |
+|---|---|---|
+| T5 | Show changes live. Done-when: a change shows with no further request | `building` |
+| T6 | A count badge fed by the events. Relies on the design | `building` |
+| T7 | An activity list built from the events. Relies on it; ready | `planned` |
+| T8 | A dark theme. Doesn't rely on it; ready | `planned` |
+
+The proposal: events carry the item. It changes how it's built and keeps every done-when result, so the organiser may settle it.
+
+| # | Who | Call | T5 | T6 | T7 | T8 |
+|---|---|---|---|---|---|---|
+| 1 | T5's agent | Stops and returns the evidence | building | building | planned | planned |
+| 2 | T5's session | Commits, `ask("Design: T5 can't be built as …", T5)`: Q12 | needs-you | building | planned | planned |
+| 3 | Organiser | Reads the spec and T5's code, writes `design-T5.md` | needs-you | building | planned | planned |
+| 4 | Organiser | `move_task(T7, "blocked", "design in question: see design-T5.md")` | needs-you | building | blocked | planned |
+| 5 | Organiser | `SendMessage` to T6: stop what rests on it, carry on with the rest. Says `holding T7; told T6`. T8 starts as usual | needs-you | building | blocked | planned |
+| 6 | `planner` | Returns the proposal; the organiser adds it to the note | needs-you | building | blocked | planned |
+| 7 | Organiser | `decide("settle", …)` for T6 and T7, then `decide("answer", …, Q12)` | needs-you | building | blocked | planned |
+| 8 | Organiser | Lists work done as kept, changed or dropped. `edit_task`: `docs/design.md` added to T5's `files`; a `Replaces item 1: …` item on T6; T7's done-when rewritten and `depends` on T5 | needs-you | building | blocked | planned |
+| 9 | Organiser | `move_task(T5, "building", "design changed: …")`; T5 is told to write and commit the doc first | building | building | blocked | planned |
+| 10 | T5's session | Writes `docs/design.md`, commits, ends its turn | building | building | blocked | planned |
+| 11 | Organiser | Checks the commit, tells T5 to go on and T6 the decision, its list and `git show <commit>:docs/design.md` | building | building | blocked | planned |
+| 12 | Organiser | `move_task(T7, "planned", "design settled")`; note `handed back`. T7 isn't ready until T5 is `done` | building | building | planned | planned |
+| 13 | Organiser | Once both are built and reviewed as usual, merges T5, then T6; T7 is now ready and starts as any task does | done | done | planned | planned |
+
+(T8's stage moves once it starts; the design doesn't touch it.)
+
+**When you're asked** (say `autonomy = "careful"` and T6 is medium), step 7 is different: the organiser calls `ask("Change the design T5 found wrong? …")` with no task (Q14), `decide("pass", …)` on it, `answer(Q12, "not settled yet: the person is asked in Q14")`, `move_task(T5, "building", …)` and `move_task(T5, "blocked", "design in question: Q14")`. T5 and T7 are `blocked`, T6 is `building` and waits to merge.
+
+| You answer | Then |
+|---|---|
+| Yes | Steps 8 to 13; at step 9 T5 goes from `blocked` back to `building` |
+| No | The design is kept: T7 goes back to `planned`, T6 is told to go on, T5 stays `blocked` until you say what it should do |
+
+### Other cases
+| Case | What happens |
+|---|---|
+| Conveyor off | The same hold and proposal; you're always asked. No `decide` calls |
+| Paused | Checked, held, proposed and settled; the work is handed back on the first turn after `/hive:resume` |
+| The organiser's folder isn't the project | No difference: it uses the project root for the note and git, as everywhere |
+| A new organiser session midway | Reads every `design-T*.md` and carries on from its state |
+| The report doesn't hold up | Answered or queued like any other question; nothing is held |
+| hived refuses a `decide` | It is yours: the organiser asks |
+| hived refuses a doc in T5's `files` | The running task that has it writes that doc |
+| The app refuses a start, or there's no app | As for any start; in a terminal the messages to children are printed for you to paste |
+| You answer the `Design:` question before the organiser gets to it | No keeps the design, and nothing more is asked. Yes has it looked into, and you're asked about the change itself only if the organiser may not settle it |
+| Two tasks report the same design | One note; the second is told to wait |
+| Two designs hold one task | It stays `blocked` until both notes are settled |
+| T6 already waiting to merge | It waits while the note is open. If it has to change, it goes back to `building` |
+
 ## In the app, or in a terminal
 - **Claude desktop app:** when the organiser session has the app's session tools, it starts each child with `start_session` (fresh context, `cwd` set to the project root only when the organiser runs somewhere else, so the worktree is cut from the project's own repo; from the root it is left out, because the app can refuse it, its own worktree from the default branch, branch `t<n>-<slug>` plus the app's prefix and suffix, titled with the child's name, the brief as its prompt), finds children with `list_sessions` by title, renames itself `{Project} : Organiser`, and archives merged children with `archive_session`. A child's report reaches the organiser by itself when the child ends its turn.
 - **Anywhere else:** the organiser prints the commands (`git worktree add … -b t<n>-<slug> <default>`, then `claude -n "<name>" "$(cat .hive/briefs/T<n>.md)"` in that folder) and, after a merge, the `git worktree remove` and `git branch -d` to run. You paste each child's report into `/hive:organise report`.
@@ -187,3 +264,4 @@ Every prompt the person has to answer (an `ask`, a task moved to `needs-you`, a 
 
 ## Not verified yet
 - Real child sessions have run. hive's own tasks are built by child sessions the organiser starts and whose branches it merges, against a live hived. No run of the terminal path (the commands printed for each child, above) is recorded.
+- [When the design is wrong](#when-the-design-is-wrong) was walked through against the [contract](../hived-contract.md#stage-moves), not run with live sessions.
