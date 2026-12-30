@@ -45,7 +45,7 @@ A **Pause** button turns the project's checks off or on. The footer shows the bu
 Hover or focus shows the event; a click or Enter pins it and offers **Open T12**; Escape closes it. Each lane is one Tab stop: arrows move along and between lanes. **Play** replays the range in 60, 30 or 10 seconds with a playhead, shading what hasn't happened yet; events arriving meanwhile are counted, and drawn on **Stop** or at the end. `?demo&events=2000` serves a generated log.
 
 ## Records (T49)
-The task's drawer has a **Records** section: its [task records](handover.md#task-records), newest first, each with its kind, version, role, level, time, and badges when text was cut or removed. Click one for its whole text. Filter by kind or search by words. **Delete records** asks first, naming the task and how many, and then deletes them all for good.
+The task's drawer has a **Records** section: its [task records](handover.md#task-records), newest first, each with its kind, version, role, level, time, and badges when text was cut or removed. Click one for its whole text. Filter by kind or search by words. **Delete records** asks first, naming the task and how many, and then deletes them all for good. A task that is no longer on the board keeps the section, under **No such task in this project**.
 
 The search page takes words, a task id and a kind, and lists matches with an extract and a link to the task. It says when nothing is found or the search fails.
 

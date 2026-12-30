@@ -37,8 +37,9 @@ One file, `~/.hive/hive.db`, shared by every `hived` process on the machine: WAL
 | `events` | `id` (autoincrement) | Append-only, `kind` checked against [events](events.md). `id` is the stream cursor. No foreign keys, so hooks can send before a project is registered |
 | `questions` | `(project, id)` | `Q1`…; `about` project/hive; `status` open/answered |
 | `boards` | `project` | The project's `intro`, `rules` (JSON list) and `last_id` ([board](#the-board-lives-in-hived-t24)) |
-| `records` | `id` (autoincrement) | [Task records](components/handover.md#task-records) (migration `0012`): `project`, `task`, `kind` (brief, report, review, check), `ts`, `role`, `level`, `session`, `branch`, `body` (secrets removed, then at most 64 KiB), `bytes` (as sent), `cut`, `redacted`. No foreign key, so they outlive their task |
+| `records` | `id` (autoincrement) | [Task records](components/handover.md#task-records) (migration `0012`): `project`, `task`, `kind` (brief, report, review, check), `ts`, `role`, `level`, `session`, `branch`, `body` (secrets removed, then at most 64 KiB), `bytes` (as sent), `cut`, `redacted`, `sent_key` (the sender's id, unique per project). No foreign key, so they outlive their task |
 | `record_imports` | `(project, file)` | Done briefs already imported |
+| `record_deletions` | `(project, task)` | When a task's records were last deleted (`at`): a record whose `ts` isn't after it is not saved |
 
 Tests in `db.rs` insert every `Stage`, `EventKind` and `Level` to keep the SQL and the enums in step.
 
@@ -180,7 +181,7 @@ Binds 127.0.0.1 only, port 7473; `HIVE_PORT` overrides it, matching the hooks. E
 | `GET /` | The [dashboard](components/dashboard.md) |
 | `GET /assets/{file}` | The dashboard's CSS and JS. Built into the binary; `HIVED_ASSETS=<dir>` serves them from disk instead, so changes show without rebuilding |
 | `POST /events` | Body: one `Event`. `202 {"id": n}`; `400` when it doesn't parse or validate |
-| `POST /records` | Body `{project, kind, text, task?, branch?, role?, level?, session?, ts?}`: saves a [task record](components/handover.md#task-records). `202 {"id"}` (the latest record's id when it is the same brief, report or review again); `200 {"saved": false, "why"}` (unknown project, no task for it, a report that isn't the branch's task, no text); `415` unless `Content-Type` is `application/json`; `400`; `413` over 4 MB. No token, `Host` checked. It never answers stored text |
+| `POST /records` | Body `{project, kind, text, task?, branch?, role?, level?, session?, ts?, key?}` (`key`: the sender's random id, up to 64 of `A-Za-z0-9-_`; the same one again answers the first record's id; an unknown `level` counts as none): saves a [task record](components/handover.md#task-records). `202 {"id"}` (the latest record's id when it is the same brief, report or review again); `200 {"saved": false, "why"}` (unknown project, no task for it, a report that isn't the branch's task or has no branch, no text, the task's records deleted since its `ts`); `415` unless `Content-Type` is `application/json`; `400`; `413` over 4 MB. No token, `Host` checked. It never answers stored text |
 | `GET /api/records`, `GET /api/projects/{p}/records` | `?task=&kind=&q=&limit=`: `{records: [RecordHit], total}`, newest first, across projects or in one (`404` unknown project). Every word of `q` must be in the text, or the task's id or title; case is ignored (ASCII). `limit` 1–100, default 20. `RecordHit` = `{id, project, task, kind, ts, role, level, session, branch, bytes, cut, redacted, version, versions, extract}`. Token; `Cache-Control: no-store` |
 | `GET /api/projects/{p}/records/{id}` | The record with its `text` instead of the extract; `404` when the project has no such record. Token |
 | `DELETE /api/projects/{p}/tasks/{id}/records` | `{"deleted": n}`: that task's records and nothing else, also for a task no longer on the board. Token |

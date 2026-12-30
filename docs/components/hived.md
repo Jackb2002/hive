@@ -26,7 +26,7 @@
 | `events` | every [event](../events.md), append-only |
 | `questions` | open and answered questions; one from `widen_files` also keeps the globs it asked for, why, and whether only the person may grant them |
 | `boards` | each project's rules, intro, and the highest task id given out |
-| `records`, `record_imports` | [Task records](handover.md#task-records): briefs, reports, reviews and failed checks, with secrets removed; which done briefs were imported |
+| `records`, `record_imports`, `record_deletions` | [Task records](handover.md#task-records): briefs, reports, reviews and failed checks, with secrets removed; which done briefs were imported; when a task's records were deleted |
 | `delivery_floor` | Internal. The newest event id when migration `0005` ran; older actions are never pending |
 
 ## MCP tools (agents and skills use these)
