@@ -1318,7 +1318,7 @@ fn migration_0011_keeps_every_row_its_id_and_the_counter() {
     let version: i64 = c
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 11);
+    assert_eq!(version, 12);
     assert_schema_11_shape(&c);
     c.execute(
         "INSERT INTO events (ts, project, kind) VALUES ('t', 'kiln', 'task.stage')",
@@ -1388,7 +1388,7 @@ fn a_schema_10_file_opens_and_grants_after_the_migration() {
     let version: i64 = c
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 11);
+    assert_eq!(version, 12);
     assert_eq!(seq(&c), Some(40));
     assert_eq!(rows(&c).len(), 30);
     drop(c);
