@@ -12,12 +12,12 @@ Each project tailors hive to its workflow in `hive.toml`. The settings screen (v
 | Level per role | Lead, Senior or Junior for each role | `[roles] <role> = "<level>"` | works (v2) |
 | Stages | `approve_plans = "yes"` is enforced: new plans wait in `spec` for your approval. `/hive:plan` writes new tasks there, and hived refuses to claim a task in `spec` (`not ready`). You move it to `planned` in chat, or with Approve plan on the dashboard. hived itself doesn't stop a move from `spec` to `planned`. `design_review = "ui-tasks"` turns the Designer's step on for UI tasks; it is off unless set | `[workflow] approve_plans`, `design_review` | works (v2) |
 | When to involve you | Every merge, only failures, or manual checks only. With `failures` or `manual-checks`, `/hive:merge` merges clean reviews without waiting for your approval | `[workflow] needs_you` | works (v2) |
-| Parallel limit | How many task sessions run at once | `[organiser] max_children` | works (v2) |
+| Parallel limit | How many task sessions run at once: 2 if unset, though the settings screen then shows 3 | `[organiser] max_children` | works (v2) |
 | Overlapping tasks | Refuse (default): tasks that share files run one after another. Rebase: they run at once and are rebased at merge ([how](components/organiser.md#overlapping-tasks)) | `[organiser] overlap` | works (v2) |
 | Conveyor | Off (default): the organiser asks before it starts or merges. On: tasks go from planned to merged and archived without asking, as far as the next setting allows ([how](components/organiser.md#conveyor-mode)). Only the Autonomous preset turns it on; the other presets turn it off | `[organiser] conveyor` | works (v2) |
 | How much runs unasked | Careful (default): only low-risk tasks. Balanced: low and medium. Hands-off: every level. hive rates each task itself; you only pick this. Whatever you pick, it [always asks](components/organiser.md#what-always-asks) about possible data loss, money, publishing, security and its own rules, checks it can't fix and unclear specs. Only used by conveyor. Autonomous sets hands-off; the other presets set careful | `[organiser] autonomy` | works (v2) |
 | Push after merge | No (default), or yes: conveyor pushes the default branch after each merge. Autonomous sets yes; the other presets set no | `[organiser] push_after_merge` | works (v2) |
-| Session housekeeping | Archive after merge: yes (default) archives a merged task's session without asking; no asks first | `[organiser] archive_after_merge` | works (v2) |
+| Session housekeeping | Archive after merge: yes archives a merged task's session without asking; no asks first. Set it by hand if it is missing: the settings screen then shows no, while `/hive:organise` takes it as yes ([config](config.md)) | `[organiser] archive_after_merge` | works (v2) |
 
 ## Presets
 Starter `hive.toml` files in `templates/presets/`; pick one, then adjust.

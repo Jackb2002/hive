@@ -41,8 +41,8 @@ Per-project choices and presets are described in [settings](settings.md).
 | `checks.on_edit` | Runs after every file edit. Should be fast (formatting) |
 | `checks.on_stop` | Must pass before an agent can finish. Lint and tests |
 | `checks.max_stop_retries` | How many times the stop gate blocks before letting the agent stop and report failure |
-| `organiser.max_children` | How many task sessions the organiser runs at once; 2 if unset |
-| `organiser.archive_after_merge` | `"yes"` (also when unset) archives a merged task's session without asking; `"no"` asks first |
+| `organiser.max_children` | How many task sessions the organiser runs at once; 2 if unset. Set it: while it is missing, the dashboard's settings screen shows 3 |
+| `organiser.archive_after_merge` | `"yes"` archives a merged task's session without asking; `"no"` asks first. Set it: while it is missing, `/hive:organise` takes it as yes, but `/hive:merge` run by itself asks, and the settings screen shows no |
 | `organiser.overlap` | `"rebase"` lets tasks whose `files` meet run at once, rebased at merge; anything else, or unset, means `"refuse"`. Serial files run alone under both, also while the task holding them waits in `needs-you` or `blocked`. Read from the main checkout's file ([overlapping tasks](components/organiser.md#overlapping-tasks)) |
 | `organiser.conveyor` | `"on"` lets the organiser start, merge and archive the tasks `autonomy` allows without asking; anything else, or unset, means off. Read from the main checkout's file ([conveyor mode](components/organiser.md#conveyor-mode)) |
 | `organiser.autonomy` | How much risk runs unasked with conveyor on: `"careful"` low, `"balanced"` low and medium, `"hands-off"` every level; anything else, or unset, means `"careful"`. Some things [always ask](components/organiser.md#what-always-asks). Yours to choose: no session changes it. Read from the main checkout's file. Does nothing without conveyor |
