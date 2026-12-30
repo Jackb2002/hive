@@ -1,5 +1,5 @@
 //! Task records (T49): saving, versions, search, deleting, the import and the routes.
-//! Servers bind 127.0.0.1 port 0 on databases in this test's own folder or in memory; nothing
+//! Servers bind a spare port on databases in this test's own folder or in memory; nothing
 //! touches `~/.hive`. Secret-shaped strings are made up and put together with `concat!`.
 
 mod support;

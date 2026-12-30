@@ -23,6 +23,7 @@ hived="${HIVED:-$here/../hived/target/debug/hived}"
 [ -x "$hived" ] || { echo "FAIL: no hived at $hived"; exit 1; }
 
 port="${HIVE_TEST_PORT:?}"; down="${HIVE_TEST_DOWN:?}"; rec="${HIVE_TEST_REC:?}"; recdir="${HIVE_TEST_REC_DIR:?}"
+for p in "$port" "$down" "$rec"; do [ "$p" != 7473 ] || { echo "refusing to run on 7473, the live hive" >&2; exit 2; }; done
 p404="${HIVE_TEST_404:?}"; p500="${HIVE_TEST_500:?}"; hang="${HIVE_TEST_HANG:?}"; silent="${HIVE_TEST_SILENT:?}"
 
 work="$(cd "$(mktemp -d)" && pwd -P)"
