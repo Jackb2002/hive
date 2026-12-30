@@ -1,6 +1,6 @@
 //! Hook edge cases for task records (T49), run by `scripts/test-task-records-edges.sh`: hived
 //! down, answering 404, 500, nothing, or never answering; a full or damaged unsent folder; two
-//! flushes at once; and the stop gate's exit code, stdout and stderr against `main`'s gate.sh.
+//! flushes at once; and the stop gate's exit code, stdout and stderr with and without records.
 //! This file starts the dummy servers, the script starts its own hived, and nothing touches
 //! `~/.hive` or port 7473.
 
@@ -130,17 +130,6 @@ fn run_part(part: &str, dir: &Path) {
     let script = scripts.join("test-task-records-edges.sh");
     let rec_dir = dir.join("recorded");
     std::fs::create_dir_all(&rec_dir).unwrap();
-    let main_gate = Command::new("git")
-        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))
-        .args(["show", "main:scripts/gate.sh"])
-        .output()
-        .unwrap();
-    assert!(
-        main_gate.status.success(),
-        "git show main:scripts/gate.sh failed"
-    );
-    let main_gate_path = dir.join("main-gate.sh");
-    std::fs::write(&main_gate_path, &main_gate.stdout).unwrap();
     let down = support::spare_port();
     let out = bash()
         .arg(script.to_string_lossy().replace('\\', "/"))
@@ -157,10 +146,6 @@ fn run_part(part: &str, dir: &Path) {
         .env("HIVE_TEST_500", server(Mode::Failing, dir).to_string())
         .env("HIVE_TEST_HANG", server(Mode::Hang, dir).to_string())
         .env("HIVE_TEST_SILENT", server(Mode::Silent, dir).to_string())
-        .env(
-            "HIVE_TEST_MAIN_GATE",
-            main_gate_path.to_string_lossy().replace('\\', "/"),
-        )
         .env("HIVE_TEST_WORK", dir.to_string_lossy().replace('\\', "/"))
         .output()
         .unwrap();
@@ -195,7 +180,7 @@ fn hooks_keep_records_when_hived_is_down_odd_or_full() {
 }
 
 #[test]
-fn the_stop_gate_matches_main_for_every_stop() {
+fn saving_a_record_never_changes_what_the_stop_gate_does() {
     support::die_with_the_tests();
     let dir = folder("gate");
     run_part("gate", &dir);

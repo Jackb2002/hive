@@ -3,11 +3,12 @@
 #   HIVE_TEST_PART=hooks  hived down, answering 404 or 500, silent, or never answering; a full
 #                         unsent folder; a folder that is a file; two flushes at once; a damaged
 #                         and a stale unsent file; a scratch project; an over-long text.
-#   HIVE_TEST_PART=gate   the stop gate's exit code, stdout and stderr against main's gate.sh for
-#                         pass, fail, exhausted, paused, and subagent stops; the report and review
+#   HIVE_TEST_PART=gate   saving a record never changes what the stop gate does: its exit code,
+#                         stdout and stderr against the same gate without records, for pass,
+#                         fail, exhausted, paused, and subagent stops; the report and review
 #                         rules when hived is up; and the time a hung hived can add.
 # Run by hived/tests/task_records_hooks_edges.rs, which starts the dummy servers and passes their
-# ports (HIVE_TEST_DOWN, _REC, _404, _500, _HANG, _SILENT) and main's gate.sh (HIVE_TEST_MAIN_GATE).
+# ports (HIVE_TEST_DOWN, _REC, _404, _500, _HANG, _SILENT).
 # Starts its own hived (HIVE_TEST_PORT) on its own database. Never touches ~/.hive or port 7473.
 # Written for bash 3.2 (macOS) and Git Bash: no associative arrays, no mapfile, no bash 4 syntax.
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -229,10 +230,16 @@ fi
 # ---------- part: gate ----------
 
 if [ "$part" = gate ]; then
-  base="$work/g"; mkdir -p "$base" "$work/main/scripts" "$work/main/agents"
-  cp "$here/lib.sh" "$here/events.sh" "$work/main/scripts/"
-  cp "$HIVE_TEST_MAIN_GATE" "$work/main/scripts/gate.sh"
-  cp "$here"/../agents/*.md "$work/main/agents/"
+  base="$work/g"; mkdir -p "$base" "$work/plain/scripts" "$work/plain/agents"
+  # The gate without records: this checkout's own gate, with a hive_record that does nothing. The
+  # gate's own record functions are emptied too: a fault in one would be on both sides, and hidden.
+  cp "$here/lib.sh" "$here/events.sh" "$work/plain/scripts/"
+  awk '/^allow\(\) \{/ { print "keep_record() { cat >/dev/null; return 0; }"; print "keep_stop_record() { return 0; }" } { print }' \
+    "$here/gate.sh" > "$work/plain/scripts/gate.sh"
+  check "the gate without records has its record functions emptied" \
+    "$(grep -c '^keep_record() {' "$work/plain/scripts/gate.sh")/$(grep -c '^keep_stop_record() {' "$work/plain/scripts/gate.sh")" "2/2"
+  echo 'hive_record() { cat >/dev/null; return 0; }' > "$work/plain/scripts/event.sh"
+  cp "$here"/../agents/*.md "$work/plain/agents/"
   hived_mcp_main="$base/main"
   mkproj "$hived_mcp_main" "true"
   wt="$hived_mcp_main/.claude/worktrees/t1"
@@ -247,32 +254,33 @@ if [ "$part" = gate ]; then
   }
   # run <variant> <dir> <json> <port> <slot>: the gate as the app runs it, in <dir>. Its exit code
   # goes to $work/rc.<variant>, its output to out.<variant> and err.<variant>. The session is the
-  # folder's name, so main's and branch's runs never share a retry counter.
+  # folder's name, so the two variants' runs never share a retry counter.
   run() {
     local script="$here/gate.sh" json
-    [ "$1" = main ] && script="$work/main/scripts/gate.sh"
+    [ "$1" = plain ] && script="$work/plain/scripts/gate.sh"
     json="$(printf '%s' "$3" | jq -c --arg s "$(basename "$2")" '.session_id = $s')"
     printf '%s' "$json" | (cd "$2" && env HIVE_PORT="$4" HIVE_GATE_SLOT="$5" bash "$script") > "$work/out.$1" 2> "$work/err.$1"
     echo $? > "$work/rc.$1"
   }
   stop_json() { jq -cn --arg s "$1" --arg e "${2:-Stop}" '{hook_event_name: $e, session_id: $s}'; }
 
-  # compare <name> <on_stop> <changed> <json> <port> <slot> <wanted exit> [runs]: main's gate and
-  # the branch's, side by side (each in its own fixture), must agree on exit, stdout and stderr.
+  # compare <name> <on_stop> <changed> <json> <port> <slot> <wanted exit> [runs]: the gate
+  # without records (plain) and with them (saving), side by side (each in its own fixture), must
+  # agree on exit, stdout and stderr.
   compare() {
     local name="$1" on_stop="$2" changed="$3" json="$4" port_="$5" slot="$6" want="$7" runs="${8:-1}" k v
-    for v in main branch; do fixture "$base/$name-$v" "$on_stop" "$changed"; done
+    for v in plain saving; do fixture "$base/$name-$v" "$on_stop" "$changed"; done
     pids=""
-    for v in main branch; do
+    for v in plain saving; do
       ( for k in $(seq "$runs"); do run "$v" "$base/$name-$v" "$json" "$port_" "$slot"; done ) &
       pids="$pids $!"
     done
     wait $pids
-    rc_main="$(cat "$work/rc.main")"; rc_branch="$(cat "$work/rc.branch")"
-    out_main="$(cat "$work/out.main")"; out_branch="$(cat "$work/out.branch")"
-    err_main="$(cat "$work/err.main")"; err_branch="$(cat "$work/err.branch")"
-    check "$name: exit, stdout and stderr match main" "$rc_main|$out_main|$err_main" "$rc_branch|$out_branch|$err_branch"
-    check "$name: exit $want" "$rc_branch" "$want"
+    rc_plain="$(cat "$work/rc.plain")"; rc_saving="$(cat "$work/rc.saving")"
+    out_plain="$(cat "$work/out.plain")"; out_saving="$(cat "$work/out.saving")"
+    err_plain="$(cat "$work/err.plain")"; err_saving="$(cat "$work/err.saving")"
+    check "$name: exit, stdout and stderr match the gate without records" "$rc_plain|$out_plain|$err_plain" "$rc_saving|$out_saving|$err_saving"
+    check "$name: exit $want" "$rc_saving" "$want"
   }
 
   fail_json="$(stop_json s-fail)"
@@ -284,41 +292,42 @@ if [ "$part" = gate ]; then
   compare "subagent implementer, passing" "true" yes "$(stop_json s-impl2 SubagentStop | jq -c '. + {agent_type: "hive:implementer", agent_id: "i2"}')" "$down" "$down" 0
   compare "subagent reviewer" "echo BROKEN-CHECK; exit 3" yes "$(stop_json s-rev SubagentStop | jq -c --arg m "No findings." '. + {agent_type: "hive:reviewer", agent_id: "r1", last_assistant_message: $m}')" "$down" "$down" 0
   compare "background agents running" "echo BROKEN-CHECK; exit 3" yes "$(stop_json s-bg | jq -c '. + {background_tasks: [{type: "subagent"}]}')" "$down" "$down" 0
-  mkdir -p "$base/paused-main" "$base/paused-branch"
-  for v in main branch; do
+  mkdir -p "$base/paused-plain" "$base/paused-saving"
+  for v in plain saving; do
     fixture "$base/paused-$v" "echo BROKEN-CHECK; exit 3" yes
     : > "$base/paused-$v/.git/hive-paused"
   done
   paused_pids=""
-  for v in main branch; do ( run "$v" "$base/paused-$v" "$(stop_json s-pause)" "$down" "$down" ) & paused_pids="$paused_pids $!"; done
+  for v in plain saving; do ( run "$v" "$base/paused-$v" "$(stop_json s-pause)" "$down" "$down" ) & paused_pids="$paused_pids $!"; done
   wait $paused_pids
-  check "paused: exit, stdout and stderr match main" \
-    "$(cat "$work/rc.main")|$(cat "$work/out.main")|$(cat "$work/err.main")" \
-    "$(cat "$work/rc.branch")|$(cat "$work/out.branch")|$(cat "$work/err.branch")"
-  check "paused: passes and says so" "$(cat "$work/rc.branch")/$(grep -c paused "$work/err.branch")" "0/1"
+  check "paused: exit, stdout and stderr match the gate without records" \
+    "$(cat "$work/rc.plain")|$(cat "$work/out.plain")|$(cat "$work/err.plain")" \
+    "$(cat "$work/rc.saving")|$(cat "$work/out.saving")|$(cat "$work/err.saving")"
+  check "paused: passes and says so" "$(cat "$work/rc.saving")/$(grep -c paused "$work/err.saving")" "0/1"
 
-  # A hung hived: the branch's gate is at most a few seconds slower than main's. Both run at once,
-  # and each times itself.
-  for v in main branch; do fixture "$base/hang-$v" "echo BROKEN-CHECK; exit 3" yes; done
+  # A hung hived: saving makes the gate at most a few seconds slower than without records.
+  # Both run at once, and each times itself.
+  for v in plain saving; do fixture "$base/hang-$v" "echo BROKEN-CHECK; exit 3" yes; done
   hang_pids=""
-  for v in main branch; do
+  for v in plain saving; do
     ( began=$SECONDS; run "$v" "$base/hang-$v" "$fail_json" "$hang" "$hang"; echo $((SECONDS - began)) > "$work/t.$v" ) &
     hang_pids="$hang_pids $!"
   done
   wait $hang_pids
-  t_main="$(cat "$work/t.main")"; t_branch="$(cat "$work/t.branch")"
-  check "a hung hived adds at most 8 s ($t_main s for main, $t_branch s here)" "$(( t_branch - t_main <= 8 ))" 1
+  t_plain="$(cat "$work/t.plain")"; t_saving="$(cat "$work/t.saving")"
+  check "a hung hived adds at most 8 s ($t_plain s without records, $t_saving s with)" "$(( t_saving - t_plain <= 8 ))" 1
 
   # The failure is kept, as a check, and the spool keeps it while hived is down.
-  spool="$base/fail-branch/.git/hive-hooks/records"
+  spool="$base/fail-saving/.git/hive-hooks/records"
   check "a failed check is kept to send later when hived is down" "$(ls "$spool" 2>/dev/null | wc -l | tr -d ' ')" 1
+  check "the gate without records keeps none" "$(ls "$base/fail-plain/.git/hive-hooks/records" 2>/dev/null | wc -l | tr -d ' ')" 0
 
   # A record that isn't made (a name hived won't take) leaves its text unread: the gate's errors
   # say nothing of it.
   fixture "$base/quiet" "true" yes
   printf '[project]\nname = "no such name!"\n\n[checks]\non_stop = "head -c 300000 /dev/zero | tr -c x x; exit 3"\n' > "$base/quiet/hive.toml"
-  run branch "$base/quiet" "$(stop_json s-quiet)" "$down" "$down"
-  check "a record not made adds nothing to the gate's errors" "$(cat "$work/rc.branch")/$(grep -ciE 'broken pipe|write error|hive: record' "$work/err.branch")" "2/0"
+  run saving "$base/quiet" "$(stop_json s-quiet)" "$down" "$down"
+  check "a record not made adds nothing to the gate's errors" "$(cat "$work/rc.saving")/$(grep -ciE 'broken pipe|write error|hive: record' "$work/err.saving")" "2/0"
 
   # Reports and reviews with hived up: the rules of handover.md#task-records.
   cd "$wt" || exit 1
