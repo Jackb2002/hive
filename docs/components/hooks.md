@@ -53,6 +53,9 @@ One switch per project turns the checks off: the marker file `hive-paused` in th
 - **Turn it on or off:** `/hive:pause` and `/hive:resume` (`scripts/pause.sh`), or the Pause / Resume button on the dashboard and in the panel (`POST /api/projects/{p}/pause` and `/resume` with the token). Each change sends one event, `project.paused` or `project.resumed` (`data.by`); doing it twice changes nothing. `GET /api/projects/{p}` carries `paused: {since, by}` while paused, read from the marker each time.
 - `scripts/lib.sh` has `hive_paused_file` and `hive_paused` for scripts.
 
+## What they keep
+The stop gate also saves [task records](handover.md#task-records): the output of each failed check, a reviewing agent's last message, and the session's report. Saving one never changes what the gate checks, prints or decides, and never makes it fail; with hived down (or failing) it is kept in `.git` to send later.
+
 ## Things to watch for (log them in [lessons](../lessons.md))
 - Slow test suites making every stop slow. Consider scoping tests to the task's crate.
 - Agents weakening or deleting tests to get through the gate. The reviewer should flag this.

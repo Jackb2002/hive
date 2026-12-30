@@ -243,10 +243,54 @@ archive_after_merge = "yes"
     return [...many[p].log, ...st.events.filter((e) => e.id > many[p].sampleEnd)];
   }
 
+  // ---------- task records (T49): a few made-up ones per task asked about ----------
+
+  const gone = new Set(); // "project/task" deleted
+  const SAMPLE = [
+    ["brief", "organiser", "lead", "Hive: T\nBuild the sample task.\n<b>shown as text</b>"],
+    ["check", "developer", "senior", "test sample ... FAILED\nAuthorization: [removed]\nassertion failed: left == right"],
+    ["review", "reviewer", "senior", "One finding: the empty case isn't tested."],
+    ["report", "developer", "senior", "T is built. Every done-when item is met."],
+  ];
+  function records(project, only) {
+    const tasks = only ? [only] : ["T1", "T2"];
+    return tasks.flatMap((task, n) => gone.has(`${project}/${task}`) ? [] : SAMPLE.map(([kind, role, level, text], i) => ({
+      id: (Number(task.slice(1)) || n) * 10 + i, project, task, kind, role, level,
+      ts: new Date(Date.now() - (SAMPLE.length - i) * 36e5).toISOString(),
+      cut: false, redacted: kind === "check" ? 1 : 0, version: 1, versions: 1,
+      text: text.replace(/\bT\b/, task), extract: text.replace(/\bT\b/, task).replace(/\n/g, " "),
+    }))).reverse();
+  }
+  function found(project, query) {
+    const task = query.get("task");
+    const kind = query.get("kind");
+    const words = (query.get("q") || "").toLowerCase().split(/\s+/).filter(Boolean);
+    const list = records(project, task).filter((r) => (!kind || r.kind === kind) && words.every((w) => r.text.toLowerCase().includes(w)));
+    return json(200, { records: list.slice(0, Number(query.get("limit") || 20)), total: list.length });
+  }
+  async function recordRoute(method, path, query, body) {
+    const m = path.match(/^\/api\/(?:projects\/([^/]+)\/)?(?:records(?:\/(\d+))?|tasks\/([^/]+)\/records)$/);
+    if (!m) return null;
+    if (body.__token !== TOKEN) return fail(401, "missing or wrong X-Hive-Token");
+    const project = m[1] ? decodeURIComponent(m[1]) : null;
+    if (method === "DELETE" && m[3]) {
+      const n = records(project, m[3]).length;
+      gone.add(`${project}/${m[3]}`);
+      return json(200, { deleted: n });
+    }
+    if (method === "GET" && m[2]) {
+      const r = records(project).concat(records(project, `T${Math.floor(Number(m[2]) / 10)}`)).find((x) => x.id === Number(m[2]));
+      return r ? json(200, r) : fail(404, "no such record in this project");
+    }
+    return method === "GET" ? found(project || "kiln", query) : null;
+  }
+
   // ---------- the fake routes ----------
 
   async function route(method, path, query, body) {
     if (method === "GET" && path === "/api/presets") return json(200, PRESETS);
+    const rec = await recordRoute(method, path, query, body);
+    if (rec) return rec;
     let m = path.match(/^\/api\/projects\/([^/]+)(\/.*)?$/);
     if (!m) return null;
     const p = decodeURIComponent(m[1]);

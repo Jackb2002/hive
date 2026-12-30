@@ -241,6 +241,8 @@ document.addEventListener("keydown", (e) => {
 
 function parseRoute() {
   const parts = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
+  if (parts[0] === "records") return { view: "records", name: null };
+  if (parts[0] === "p" && parts[1] && parts[2] === "records") return { view: "records", name: parts[1] };
   if (parts[0] === "p" && parts[1] && parts[2] === "settings") return { view: "settings", name: parts[1] };
   if (parts[0] === "p" && parts[1]) {
     const tab = parts[2] === "timeline" ? "timeline" : "board";
@@ -251,6 +253,7 @@ function parseRoute() {
 }
 const projectHref = (name) => `#/p/${enc(name)}`;
 const settingsHref = (name) => `${projectHref(name)}/settings`;
+const recordsHref = (name) => `${projectHref(name)}/records`;
 /** The open project view's own address: the board or the Timeline. */
 const viewHref = (name) => (S.route.tab === "timeline" ? tlHref(name) : projectHref(name));
 const taskHref = (name, id) => `${viewHref(name)}/t/${enc(id)}`;
@@ -283,6 +286,14 @@ async function onRoute() {
     S.mode = null;
     await loadProjects();
     renderProjects();
+  } else if (S.route.view === "records") {
+    closeStream();
+    if (S.route.name !== S.name) resetProject(S.route.name);
+    S.state = null;
+    S.mode = "records";
+    renderHeader();
+    loadProjects().then(renderHeader);
+    put($("main"), recordsPage(S.route.name));
   } else if (S.route.view === "settings") {
     if (S.route.name !== S.name) resetProject(S.route.name);
     closeStream();
@@ -866,7 +877,7 @@ function renderHeader() {
   crumb.replaceChildren();
   const sum = $("summary");
   sum.replaceChildren();
-  const inProject = S.route.view === "project" || S.route.view === "settings";
+  const inProject = S.route.view === "project" || S.route.view === "settings" || (S.route.view === "records" && !!S.name);
   $("live").hidden = S.route.view !== "project";
   if (!inProject) {
     document.title = "hive";
@@ -875,17 +886,18 @@ function renderHeader() {
   const names = S.projects.map((p) => p.name);
   if (!names.includes(S.name)) names.push(S.name);
   const settings = S.route.view === "settings";
-  const tab = settings ? "settings" : S.route.tab;
+  const tab = settings ? "settings" : S.route.view === "records" ? "records" : S.route.tab;
   const link = (key, href, label) => h("a", { href, class: tab === key ? "on" : "", "aria-current": tab === key ? "page" : null }, label);
   crumb.append(
     h("span", { class: "faint" }, "/"),
     h("select", {
       "aria-label": "Project",
-      onchange: (ev) => { location.hash = (settings ? settingsHref : viewHref)(ev.target.value); },
+      onchange: (ev) => { location.hash = (settings ? settingsHref : tab === "records" ? recordsHref : viewHref)(ev.target.value); },
     }, names.map((n) => h("option", { value: n, selected: n === S.name }, n))),
     h("nav", { class: "tabs", "aria-label": "Views" },
       link("board", projectHref(S.name), "Board"),
       link("timeline", tlHref(S.name), "Timeline"),
+      link("records", recordsHref(S.name), "Records"),
       link("settings", settingsHref(S.name), "Settings")),
   );
   document.title = `${S.name}${tab === "board" ? "" : ` ${tab}`} · hive`;
@@ -1733,10 +1745,12 @@ function renderDrawer() {
   const id = S.route.view === "project" ? S.route.task : null;
   const t = id && S.state ? tasksById().get(id) : null;
   drawer.hidden = scrim.hidden = !id || isStale();
-  if (!id) return;
+  if (!id) { if (typeof recordsClosed === "function") recordsClosed(); return; }
   if (!t) {
     drawer.replaceChildren(h("button", { class: "close", type: "button", onclick: closeDrawer }, "Close"),
       h("h1", null, id), h("p", { class: "muted" }, S.state ? "No such task in this project." : "Loading…"));
+    // A removed task keeps its records: they can still be read and deleted here.
+    if (S.state && typeof recordsSection === "function") drawer.append(recordsSection(S.name, id, "gone"));
     return;
   }
   const ag = agentOn(t.id);
@@ -1811,6 +1825,7 @@ function renderDrawer() {
           summary(e) || e.kind,
           e.agent ? h("span", { class: "faint" }, ` — ${e.agent}`) : null)))
         : tl && tl.loading ? null : h("p", { class: "muted" }, "No events for this task yet.")),
+    typeof recordsSection === "function" ? recordsSection(S.name, t.id, `${t.stage} ${gates.length} ${fs.length}`) : null,
   );
 }
 

@@ -8,9 +8,11 @@
 //! against serde by a test.
 
 use crate::model::{AlwaysAsk, Level, QuestionAbout, Risk, Role, Stage};
+use crate::store::records::RecordKind;
 use crate::tools::{
     AddTaskInput, AnswerInput, AskInput, ClaimTaskInput, DecideAction, DecideInput, EditTaskInput,
-    ListTasksInput, MoveTaskInput, SetRulesInput, TaskIdInput, TickInput, WidenInput,
+    ListTasksInput, MoveTaskInput, SearchRecordsInput, SetRulesInput, TaskIdInput, TickInput,
+    WidenInput,
 };
 use rmcp::schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::Deserialize;
@@ -424,6 +426,49 @@ pub struct SetRulesParams {
     /// Free text shown above the rules; omit to keep it.
     #[serde(default)]
     pub intro: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct SearchRecordsParams {
+    /// Each word must be in a record's text, or in its task's title or id.
+    #[serde(default)]
+    pub words: Option<String>,
+    /// Only this task's records (`T3`).
+    #[serde(default)]
+    pub task: Option<String>,
+    /// Only one kind: brief, report, review or check.
+    #[serde(default)]
+    pub kind: Option<RecordKindParam>,
+    /// How many, at most 10; 5 when not given.
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(rename_all = "lowercase")]
+pub enum RecordKindParam {
+    Brief,
+    Report,
+    Review,
+    Check,
+}
+
+impl From<SearchRecordsParams> for SearchRecordsInput {
+    fn from(p: SearchRecordsParams) -> Self {
+        SearchRecordsInput {
+            words: p.words,
+            task: p.task,
+            kind: p.kind.map(|k| match k {
+                RecordKindParam::Brief => RecordKind::Brief,
+                RecordKindParam::Report => RecordKind::Report,
+                RecordKindParam::Review => RecordKind::Review,
+                RecordKindParam::Check => RecordKind::Check,
+            }),
+            limit: p.limit,
+        }
+    }
 }
 
 impl From<SetRulesParams> for SetRulesInput {

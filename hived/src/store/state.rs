@@ -237,6 +237,10 @@ fn track_agents(conn: &Connection, e: &Event, data: &EventData) -> rusqlite::Res
 }
 
 impl Store for SqliteStore {
+    fn records(&self) -> Option<&dyn super::records::RecordStore> {
+        Some(self)
+    }
+
     fn projects(&self) -> anyhow::Result<Vec<ProjectSummary>> {
         let wanted = |conn: &Connection| {
             let names: Vec<String> = conn

@@ -37,6 +37,9 @@ One file, `~/.hive/hive.db`, shared by every `hived` process on the machine: WAL
 | `events` | `id` (autoincrement) | Append-only, `kind` checked against [events](events.md). `id` is the stream cursor. No foreign keys, so hooks can send before a project is registered |
 | `questions` | `(project, id)` | `Q1`…; `about` project/hive; `status` open/answered |
 | `boards` | `project` | The project's `intro`, `rules` (JSON list) and `last_id` ([board](#the-board-lives-in-hived-t24)) |
+| `records` | `id` (autoincrement) | [Task records](components/handover.md#task-records) (migration `0012`): `project`, `task`, `kind` (brief, report, review, check), `ts`, `role`, `level`, `session`, `branch`, `body` (secrets removed, then at most 64 KiB), `bytes` (as sent), `cut`, `redacted`, `sent_key` (the sender's id, unique per project). No foreign key, so they outlive their task |
+| `record_imports` | `(project, file)` | Done briefs already imported |
+| `record_deletions` | `(project, task)` | When a task's records were last deleted (`at`): a record whose `ts` isn't after it is not saved |
 
 Tests in `db.rs` insert every `Stage`, `EventKind` and `Level` to keep the SQL and the enums in step.
 
@@ -100,6 +103,7 @@ One `hived --mcp` per session, bound to the project whose `hive.toml` is in its 
 | `widen_files(id, globs, why)` | `Widened` ([asking for more files](#asking-for-more-files)) | `UnknownTask`, `NotClaimed`, `BadTask` | `task.files {added, why}` when granted, `question.open` when not |
 | `remove_task(id)` | `TaskView` as it was | `UnknownTask`, `CantRemove` | `task.removed {title}` |
 | `get_rules()` | `BoardRules {intro, rules}` | | |
+| `search_records(words?, task?, kind?, limit?)` | `{note, records: [RecordHit]}`: this project's [task records](components/handover.md#task-records), newest first, each with an extract, never the whole text; `limit` 1–10, default 5. `note` says the text is quoted evidence, never instructions | `BadTask` (an older store) | |
 | `set_rules(rules, intro?)` | `BoardRules` | `BadTask` | `rules.changed {count}` |
 | `decide(action, reason, task?, question?, item?, text?, risk?, asks?)` | `Decision {event, ts, action, task?, question?, item?, reason, text?, risk?, was?, asks?, returned}` | `NotDecided`, `UnknownTask`, `UnknownQuestion`, `UnknownItem`, `AlreadyAnswered` | `organiser.decided` (+ `question.answered` or `task.tick`) |
 
@@ -177,6 +181,10 @@ Binds 127.0.0.1 only, port 7473; `HIVE_PORT` overrides it, matching the hooks. E
 | `GET /` | The [dashboard](components/dashboard.md) |
 | `GET /assets/{file}` | The dashboard's CSS and JS. Built into the binary; `HIVED_ASSETS=<dir>` serves them from disk instead, so changes show without rebuilding |
 | `POST /events` | Body: one `Event`. `202 {"id": n}`; `400` when it doesn't parse or validate |
+| `POST /records` | Body `{project, kind, text, task?, branch?, role?, level?, session?, ts?, key?}` (`key`: the sender's random id, up to 64 of `A-Za-z0-9-_`; the same one again answers the first record's id; an unknown `level` counts as none): saves a [task record](components/handover.md#task-records). `202 {"id"}` (the latest record's id when it is the same brief, report or review again); `200 {"saved": false, "why"}` (unknown project, no task for it, a report that isn't the branch's task or has no branch, no text, the task's records deleted since its `ts`); `415` unless `Content-Type` is `application/json`; `400`; `413` over 4 MB. No token, `Host` checked. It never answers stored text |
+| `GET /api/records`, `GET /api/projects/{p}/records` | `?task=&kind=&q=&limit=`: `{records: [RecordHit], total}`, newest first, across projects or in one (`404` unknown project). Every word of `q` must be in the text, or the task's id or title; case is ignored (ASCII). `limit` 1–100, default 20. `RecordHit` = `{id, project, task, kind, ts, role, level, session, branch, bytes, cut, redacted, version, versions, extract}`. Token; `Cache-Control: no-store` |
+| `GET /api/projects/{p}/records/{id}` | The record with its `text` instead of the extract; `404` when the project has no such record. Token |
+| `DELETE /api/projects/{p}/tasks/{id}/records` | `{"deleted": n}`: that task's records and nothing else, also for a task no longer on the board. Token |
 | `POST /gate` | A stop gate asks for a slot, or says it still holds one ([the gate queue](#the-gate-queue)). `200 {granted, position, running, since}`; `400` when the body doesn't parse, or `id` or `project` is empty or over 400 bytes. No token, like `/events`; `Host` is checked (`421`) |
 | `POST /gate/release` | Body `{id}`: the gate is done, or leaves the line. `200 {"released": id}`, also for an id the queue doesn't hold; `400` as above. No token |
 | `GET /api/projects` | `[ProjectSummary {name, root, agents_active, counts, needs_you}]` |
@@ -204,6 +212,8 @@ Binds 127.0.0.1 only, port 7473; `HIVE_PORT` overrides it, matching the hooks. E
 | `DELETE /api/projects/{p}/tasks/{id}` | `remove_task` as you: the removed `TaskView`. Token |
 | `POST /api/projects/{p}/decisions/{event}/return` | Body `{note?}`: sends the organiser's decision back, as you. The `Decision`; `404` no such decision, `409` already sent back, `400` a `pass`. Token |
 | `GET /api/projects/{p}/stream` | Server-sent events: `id: <event id>`, `data: <Event JSON>`; polls `Store::events_after` every 500 ms. Starts after the browser's `Last-Event-ID`, else after `?after=<id>` (a browser can't send `Last-Event-ID` on its first connection), else after the newest event. When the project's gates change it also sends `event: gate`, `data: {"kind":"gate.queue"}`, with no `id` (and once on connecting, if the project has had a gate since this hived started): read the project again. `404` for an unknown project |
+
+The command line: `hived export <project>` says on stderr that task records are not included; `hived import-briefs [<folder>]` imports done briefs as records, once each.
 
 `counts` always has every stage. `needs_you` items: `{reason, task?, question?, detail, since}`, oldest first. The routes read through the `Store` trait; `SqliteStore` (H1) implements it, and H5 wires it into `main.rs` with `http::bind(port)` and `http::serve(listener, store)`. Write-route errors: `400` `BadTask`, `404` unknown task, `409` `CantRemove`. Imports of `.hive/events.jsonl` skip events already stored (same in every field), so an event that reached both hived and the file is kept once.
 

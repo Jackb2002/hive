@@ -1,5 +1,6 @@
 //! `HiveTools` on SQLite. Every change runs in one `BEGIN IMMEDIATE` transaction with its events.
 
+use super::records::{RecordFilter, RecordStore};
 use super::*;
 use crate::event::{EventKind, NeedsYouReason};
 use crate::model::{Question, QuestionAbout, QuestionStatus};
@@ -8,6 +9,7 @@ use crate::tools::{
     EditTaskInput, HiveTools, ListTasksInput, Listed, MoveTaskInput, Risks, Roundup, SetRulesInput,
     TaskIdInput, TickInput, ToolResult, WidenInput, Widened, Widenings,
 };
+use crate::tools::{FoundRecords, RECORDS_NOTE, SearchRecordsInput};
 use rusqlite::{Transaction, TransactionBehavior};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -708,6 +710,26 @@ impl HiveTools for SqliteStore {
 
     fn set_rules(&self, input: SetRulesInput) -> ToolResult<BoardRules> {
         self.write(|tx, project, _| self.set_rules_in(tx, project, input))
+    }
+
+    fn search_records(&self, input: SearchRecordsInput) -> ToolResult<FoundRecords> {
+        // This session's project only.
+        let project = self.bound(&self.lock())?;
+        let found = RecordStore::find_records(
+            self,
+            &RecordFilter {
+                project: Some(project),
+                task: input.task,
+                kind: input.kind.map(|k| k.as_str().to_string()),
+                words: input.words,
+                limit: Some(input.limit.unwrap_or(5).clamp(1, 10)),
+            },
+        )
+        .map_err(storage)?;
+        Ok(FoundRecords {
+            note: RECORDS_NOTE,
+            records: found.records,
+        })
     }
 }
 

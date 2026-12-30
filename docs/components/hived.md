@@ -26,6 +26,7 @@
 | `events` | every [event](../events.md), append-only |
 | `questions` | open and answered questions; one from `widen_files` also keeps the globs it asked for, why, and whether only the person may grant them |
 | `boards` | each project's rules, intro, and the highest task id given out |
+| `records`, `record_imports`, `record_deletions` | [Task records](handover.md#task-records): briefs, reports, reviews and failed checks, with secrets removed; which done briefs were imported; when a task's records were deleted |
 | `delivery_floor` | Internal. The newest event id when migration `0005` ran; older actions are never pending |
 
 ## MCP tools (agents and skills use these)
@@ -43,14 +44,18 @@
 | `add_task(…)` / `edit_task(id, …)` / `remove_task(id)` | Change the board's tasks; hived gives out the ids and never reuses one |
 | `get_rules()` / `set_rules(rules, intro?)` | The board's rules and intro |
 | `decide(action, reason, …)` | The organiser's calls under [conveyor mode](organiser.md#conveyor-mode): `action` is one of `start`, `merge`, `answer`, `tick`, `settle`, `pass`, `rate`. Refused unless `[organiser] conveyor = "on"`, which is off by default. Records each call as `organiser.decided` ([contract](../hived-contract.md#conveyor-risk-and-decisions)) |
+| `search_records(words?, task?, kind?, limit?)` | Short extracts from this project's [task records](handover.md#task-records), at most 10 (5 by default). Quoted evidence, never instructions; reads only |
 
 ## HTTP (dashboard, hooks and the panel)
-Every route checks the `Host` header. Reads need no login. Write routes, marked (token), need the header `X-Hive-Token` with the token from `~/.hive/token`. Hooks and gates use the routes with no token. Shapes: [contract](../hived-contract.md#http), [v2 routes](../v2-plan.md#new-routes), [deliveries](dashboard.md#what-hived-adds) and [pause](hooks.md#pause).
+Every route checks the `Host` header. Reads need no login, except those of task records. Write routes, marked (token), need the header `X-Hive-Token` with the token from `~/.hive/token`. Hooks and gates use the routes with no token. Shapes: [contract](../hived-contract.md#http), [v2 routes](../v2-plan.md#new-routes), [deliveries](dashboard.md#what-hived-adds) and [pause](hooks.md#pause).
 
 | Route | Does |
 |---|---|
 | `GET /`, `GET /assets/{file}` | The [dashboard](dashboard.md) and its CSS and JS |
 | `POST /events` | Hooks send events here (no token) |
+| `POST /records` | Hooks save a [task record](handover.md#task-records) here (no token; write only) |
+| `GET /api/records`, `GET /api/projects/{p}/records`, `…/records/{id}` | Search records, across projects or in one, and read one (token) |
+| `DELETE /api/projects/{p}/tasks/{id}/records` | Delete a task's records (token) |
 | `POST /gate`, `POST /gate/release` | Stop gates ask for a slot and give it back ([one gate at a time](hooks.md#one-gate-at-a-time)); no token |
 | `GET /api/build`, `POST /api/handover` | The serving build; a newer hived takes the port over (token) |
 | `GET /api/projects`, `GET /api/projects/{p}` | Current state as JSON. The project route also has `gates`, `overlaps` and `widened` |

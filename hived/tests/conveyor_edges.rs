@@ -1645,11 +1645,12 @@ fn snapshot(c: &rusqlite::Connection) -> Snapshot {
     let tables = names(
         c,
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
-         AND name != 'events' ORDER BY name",
+         AND name NOT IN ('events', 'records', 'record_imports', 'record_deletions') ORDER BY name",
     );
     let indexes = names(
         c,
-        "SELECT name FROM sqlite_master WHERE type = 'index' ORDER BY name",
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name NOT IN ('records', 'record_imports', 'record_deletions')
+         ORDER BY name",
     );
     (events, tables, indexes)
 }

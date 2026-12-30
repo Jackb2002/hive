@@ -267,6 +267,10 @@ impl EventFilter {
 /// read-only store only implements the first four.
 pub trait Store: Send + Sync + 'static {
     fn projects(&self) -> anyhow::Result<Vec<ProjectSummary>>;
+    /// The task records (T49), of a store that keeps them.
+    fn records(&self) -> Option<&dyn crate::store::records::RecordStore> {
+        None
+    }
     /// Each task's overlaps with running tasks, under `overlap = "rebase"`.
     fn overlaps(&self, _project: &str) -> anyhow::Result<crate::tools::Overlaps> {
         Ok(Default::default())
@@ -591,6 +595,7 @@ pub fn router_with(
             &format!("{project}/deliveries/{{event}}/return"),
             post(give_back),
         )
+        .merge(crate::http_records::routes())
         .layer(middleware::from_fn_with_state(state.clone(), check_host))
         .with_state(state)
 }
@@ -827,7 +832,18 @@ where
 }
 
 /// The dashboard's files: (name, content type, embedded text).
-const ASSETS: [(&str, &str, &str); 5] = [
+const ASSETS: [(&str, &str, &str); 7] = [
+    // The task records (T49): the drawer's section and the search page.
+    (
+        "records.css",
+        "text/css; charset=utf-8",
+        include_str!("../assets/records.css"),
+    ),
+    (
+        "records.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../assets/records.js"),
+    ),
     (
         "index.html",
         "text/html; charset=utf-8",

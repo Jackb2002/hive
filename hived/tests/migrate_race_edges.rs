@@ -216,6 +216,7 @@ fn clash_for(k: usize) -> &'static str {
         7 | 8 => "CREATE TABLE events_new (x)",
         // 0010 adds four columns; the fourth clashes, after three have been added.
         9 => "ALTER TABLE tasks ADD COLUMN asks TEXT",
+        11 => "CREATE TABLE record_deletions (x)",
         _ => "CREATE TABLE events_new (x)",
     }
 }

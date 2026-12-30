@@ -3,6 +3,8 @@
 # Exit 2 blocks the stop and sends the errors to Claude. Gives up after max_stop_retries blocks.
 # Events (docs/events.md): gate.run for each check, needs-you when it gives up, and agent.stop
 # for every subagent it lets stop.
+# It also keeps records (docs/components/handover.md#task-records): each failed check's output,
+# a reviewing agent's last message, and the session's report.
 #
 # Who is gated:
 # - the implementer subagent (SubagentStop with agent_type *implementer): this is the agent doing the work;
@@ -15,6 +17,7 @@
 # (docs/components/hooks.md#one-gate-at-a-time).
 source "$(dirname "$0")/lib.sh"
 source "$(dirname "$0")/events.sh"
+source "$(dirname "$0")/event.sh"   # hive_record
 input="$(cat)"
 [ -f "$HIVE_TOML" ] || exit 0
 hive_use_session_dir
@@ -37,6 +40,34 @@ if [ "$event" = "SubagentStop" ]; then
   read -r agent_name agent_model agent_level <<< "$(hive_agent_info "$(field agent_type)")"
 fi
 
+# Task records (docs/components/handover.md#task-records). Saving one never changes what the gate
+# does: its output is dropped and it can't end the gate. What feeds it is silenced too (a text
+# nobody reads breaks the pipe, and bash says so).
+# keep_record <kind> <task> [role] [level]: the text on stdin.
+keep_record() { hive_record "$@" >/dev/null 2>&1; return 0; }
+
+# The last message of a stop that is let through: a review from the reviewing agents, and from
+# the session itself a report, when it is one (it starts with its task's id and says something).
+keep_stop_record() {
+  command -v jq >/dev/null || return 0
+  local task
+  if [ "$event" = "SubagentStop" ]; then
+    case "$agent_name" in
+      reviewer | tester | designer)
+        [ -z "$(field last_assistant_message)" ] || { field last_assistant_message \
+          | keep_record review "" "$agent_name" "$agent_level"; } 2>/dev/null ;;
+    esac
+    return 0
+  fi
+  [ "$event" = "Stop" ] || return 0
+  task="$(printf '%s' "$input" | jq -r '
+    .last_assistant_message // "" | strings | select(length >= 200)
+    | [splits("\n") | select(test("[^\\s]"))][0] // ""
+    | sub("^[\\s#>*_`~-]+"; "") | sub("^1[.)]"; "") | sub("^[\\s#>*_`~-]+"; "")
+    | select(test("^T[0-9]+([^0-9A-Za-z]|$)")) | capture("^(?<t>T[0-9]+)").t' 2>/dev/null | tr -d '\r')"
+  [ -z "$task" ] || { field last_assistant_message | keep_record report "$task"; } 2>/dev/null
+}
+
 # allow: let the agent stop. A subagent that stops sends agent.stop.
 allow() {
   if [ "$event" = "SubagentStop" ]; then
@@ -44,6 +75,7 @@ allow() {
       '{role: $role} + (if $model != "" then {model: $model} else {} end) + (if $id != "" then {id: $id} else {} end)' 2>/dev/null)" \
       "$agent_name" "$agent_level"
   fi
+  keep_stop_record
   exit 0
 }
 
@@ -131,6 +163,8 @@ fi
 
 hive_set_result failed "$files_id"   # an earlier pass of the same files doesn't count any more
 gate_event fail "$tries"
+{ printf '%s\n' "${out:-(the check printed nothing)}" \
+  | keep_record check "" "$agent_name" "$agent_level"; } 2>/dev/null
 if ! { printf '%s\n' "$tries" > "$counter"; } 2>/dev/null; then
   echo "hive gate: checks failed, but the retry count can't be saved ($counter); letting the stop through." >&2
   allow
