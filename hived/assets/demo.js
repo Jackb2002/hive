@@ -66,6 +66,20 @@ archive_after_merge = "yes"
     return { name, title, summary, toml: `# hive preset: ${title}. Settings: docs/settings.md\n` + Object.entries(base).reduce((t, [k, val]) => setKey(t, k, val), "") };
   });
 
+  // Needs-you cards to look at (the sample's Q1 is the short question and T2 the merge): a
+  // question with long options in each list, and a manual check on T5.
+  const askedAt = new Date(Date.now() - 200e3).toISOString().replace(/\.\d+Z$/, "Z");
+  const LONG_QUESTIONS = [
+    ["Q91", "T3", "The process list is slow with thousands of processes. How should it be fixed?"],
+    ["Q92", "T5", "Clipboard history keeps images too, which can use a lot of memory. What should it keep?"],
+  ].map(([id, task, text]) => ({
+    id, task, text, about: "project", status: "open", answer: null, raised_at: askedAt, answered_at: null,
+    context: "- Yes: redraw only the rows that are on screen, and read the rest when the person scrolls to them\n"
+      + "- No: keep it as it is for now, note the limit in the docs and open a follow-up task for after the release\n"
+      + "src/a_very_long_unbroken_name_that_has_to_wrap_inside_the_card_rather_than_cross_its_border.rs",
+  }));
+  const MANUAL_CHECK = "Manual check: copy two different things, open the history window from the menu bar, and see both listed with the newest first";
+
   // ---------- tiny hive.toml reader and writer (one key = value per line) ----------
 
   function values(toml) {
@@ -122,6 +136,12 @@ archive_after_merge = "yes"
 
   /** Adds what the fake routes changed to a real ProjectState. */
   function overlay(st) {
+    if (st.name === "kiln") {
+      const t5 = st.tasks.find((t) => t.id === "T5");
+      if (t5) t5.done_when.push({ text: MANUAL_CHECK, done: false, manual: true });
+      st.open_questions.push(...LONG_QUESTIONS.map((q) => ({ ...q })));
+      st.conveyor = { ...st.conveyor, with_organiser: [...(st.conveyor?.with_organiser || []), "Q92"] };
+    }
     st.tasks.forEach((t, i) => {
       if (i % 5 !== 4) t.role = ROLES[i % ROLES.length];
       for (const [k, v] of Object.entries(O.ticks[t.id] || {})) if (t.done_when[k]) t.done_when[k].done = v;
