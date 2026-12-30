@@ -14,9 +14,11 @@ CREATE TABLE records (
   body      TEXT NOT NULL,            -- secrets removed, then cut to the size limit
   bytes     INTEGER NOT NULL,         -- size of the text as sent
   cut       INTEGER NOT NULL DEFAULT 0 CHECK (cut IN (0,1)),
-  redacted  INTEGER NOT NULL DEFAULT 0  -- how many things were removed
+  redacted  INTEGER NOT NULL DEFAULT 0,  -- how many things were removed
+  sent_key  TEXT                      -- the sender's random id, so a second send adds nothing
 );
 CREATE INDEX records_by_task ON records(project, task, id);
+CREATE UNIQUE INDEX records_by_key ON records(project, sent_key) WHERE sent_key IS NOT NULL;
 
 -- Which finished briefs were imported, once each for ever.
 CREATE TABLE record_imports (
@@ -24,4 +26,12 @@ CREATE TABLE record_imports (
   file     TEXT NOT NULL,
   at       TEXT NOT NULL,
   PRIMARY KEY (project, file)
+);
+
+-- When a task's records were last deleted: an older one that arrives later is not saved.
+CREATE TABLE record_deletions (
+  project  TEXT NOT NULL,
+  task     TEXT NOT NULL,
+  at       TEXT NOT NULL,
+  PRIMARY KEY (project, task)
 );

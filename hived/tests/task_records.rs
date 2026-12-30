@@ -61,6 +61,7 @@ fn record(kind: RecordKind, text: &str) -> NewRecord {
         level: None,
         session: None,
         ts: None,
+        key: None,
     }
 }
 
@@ -405,7 +406,7 @@ fn the_tool_answers_this_projects_extracts_and_says_they_are_evidence() {
 // ---------- the routes ----------
 
 async fn start(store: Arc<SqliteStore>) -> SocketAddr {
-    let listener = http::bind(0).await.unwrap();
+    let listener = http::bind(support::spare_port()).await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(http::serve_with(listener, store, TOKEN.into()));
     addr

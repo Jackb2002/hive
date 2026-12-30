@@ -14,6 +14,10 @@ use std::path::Path;
 pub const RECORD_MAX: usize = 64 * 1024;
 /// Of a longer one: this much of its start, and the rest of [`RECORD_MAX`] from its end.
 const RECORD_HEAD: usize = 16 * 1024;
+/// Room kept inside [`RECORD_MAX`] for the line saying what was cut.
+const CUT_LINE: usize = 100;
+/// The longest id a sender may give a record.
+const KEY_MAX: usize = 64;
 /// The most a search answers when not told, and the most it ever answers.
 pub const RECORDS_LIMIT: usize = 20;
 pub const RECORDS_LIMIT_MAX: usize = 100;
@@ -60,6 +64,9 @@ pub struct NewRecord {
     pub session: Option<String>,
     #[serde(default)]
     pub ts: Option<String>,
+    /// The sender's own random id for this record: the same one again is the same record.
+    #[serde(default)]
+    pub key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,7 +139,8 @@ pub trait RecordStore {
     fn find_records(&self, filter: &RecordFilter) -> Result<Found>;
     /// `None` when the project has no such record.
     fn record(&self, project: &str, id: i64) -> Result<Option<RecordText>>;
-    /// Deletes that task's records, and nothing else: how many there were.
+    /// Deletes that task's records, and nothing else: how many there were. One made before this
+    /// that arrives afterwards isn't saved.
     fn delete_task_records(&self, project: &str, task: &str) -> Result<usize>;
 }
 
@@ -173,7 +181,7 @@ fn cut(text: String) -> (String, bool) {
     while !text.is_char_boundary(head) {
         head -= 1;
     }
-    let mut tail = text.len() - (RECORD_MAX - RECORD_HEAD);
+    let mut tail = text.len() - (RECORD_MAX - RECORD_HEAD - CUT_LINE);
     while !text.is_char_boundary(tail) {
         tail += 1;
     }
@@ -187,18 +195,65 @@ fn cut(text: String) -> (String, bool) {
     (out, true)
 }
 
-/// Saves one record inside a transaction. Redacts before anything else, and cuts after.
-fn save(conn: &Connection, r: &NewRecord) -> rusqlite::Result<SaveOutcome> {
+/// A record ready to be written: its text redacted and cut, its short fields redacted and
+/// bounded. Made before the database is locked, since redacting a long text takes a while.
+struct Prepared {
+    text: String,
+    bytes: i64,
+    cut: bool,
+    redacted: i64,
+    role: Option<String>,
+    level: Option<String>,
+    session: Option<String>,
+    /// As stored; the claim is looked up by the branch as sent.
+    branch: Option<String>,
+    key: Option<String>,
+}
+
+fn prepare(r: &NewRecord) -> Prepared {
+    let (text, redacted) = redact(&r.text);
+    let (text, was_cut) = cut(text);
+    Prepared {
+        text,
+        bytes: r.text.len() as i64,
+        cut: was_cut,
+        redacted: redacted as i64,
+        role: label(r.role.as_deref()),
+        // A level that isn't one counts as none given.
+        level: r.level.clone().filter(|l| l.parse::<Level>().is_ok()),
+        session: label(r.session.as_deref()),
+        branch: label(r.branch.as_deref()),
+        key: r.key.clone().filter(|k| {
+            !k.is_empty()
+                && k.len() <= KEY_MAX
+                && k.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+        }),
+    }
+}
+
+/// Saves one prepared record inside a transaction.
+fn save(conn: &Connection, r: &NewRecord, p: &Prepared) -> rusqlite::Result<SaveOutcome> {
     use SaveOutcome::{NotSaved, Saved};
     if !project_exists(conn, &r.project)? {
         return Ok(NotSaved("hived doesn't have that project"));
     }
-    let bytes = r.text.len();
-    let (text, redacted) = redact(&r.text);
-    if text.trim().is_empty() {
+    // Sent twice (the first answer was lost): the record it made.
+    if let Some(key) = &p.key {
+        let sent: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM records WHERE project = ?1 AND sent_key = ?2",
+                params![r.project, key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(id) = sent {
+            return Ok(Saved(id));
+        }
+    }
+    if p.text.trim().is_empty() {
         return Ok(NotSaved("there is no text"));
     }
-    let (text, was_cut) = cut(text);
     // The task's claim on this branch: the open one, else the latest that ended.
     let branch = r.branch.as_deref().map(str::trim).filter(|b| !b.is_empty());
     let claim: Option<(String, String, String)> = match branch {
@@ -216,14 +271,27 @@ fn save(conn: &Connection, r: &NewRecord) -> rusqlite::Result<SaveOutcome> {
     let given = r.task.as_deref().map(str::trim).filter(|t| !t.is_empty());
     let claimed = claim.as_ref().map(|c| c.0.as_str());
     // A report is its own branch's task's, whatever it starts with.
-    if r.kind == RecordKind::Report && branch.is_some() && given.is_some() && given != claimed {
+    if r.kind == RecordKind::Report && given.is_some() && given != claimed {
         return Ok(NotSaved("the branch isn't working on that task"));
     }
     let Some(task) = given.or(claimed).filter(|t| is_task_id(t)) else {
         return Ok(NotSaved("no task for it"));
     };
+    // A record made before the task's records were deleted stays deleted: a copy sent late, or
+    // an import. Times are to the second, so one made in the same second counts as before.
+    if let Some(ts) = r.ts.as_deref().filter(|t| is_time(t)) {
+        let deleted: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM record_deletions
+             WHERE project = ?1 AND task = ?2 AND at >= ?3)",
+            params![r.project, task, ts],
+            |row| row.get(0),
+        )?;
+        if deleted {
+            return Ok(NotSaved("that task's records were deleted since"));
+        }
+    }
     let of_claim = claim.as_ref().filter(|c| c.0 == task);
-    let (mut role, mut level) = (label(r.role.as_deref()), r.level.clone());
+    let (mut role, mut level) = (p.role.clone(), p.level.clone());
     if r.kind == RecordKind::Brief {
         role = role.or_else(|| Some("organiser".into()));
         level = level.or_else(|| Some("lead".into()));
@@ -232,7 +300,6 @@ fn save(conn: &Connection, r: &NewRecord) -> rusqlite::Result<SaveOutcome> {
         level = level.or_else(|| Some(r_level.clone()));
     }
     let role = role.unwrap_or_else(|| "unknown".into());
-    let level = level.filter(|l| l.parse::<Level>().is_ok());
     // The same text again says nothing new; every failed check is its own attempt.
     if r.kind != RecordKind::Check {
         let latest: Option<(i64, String, i64)> = conn
@@ -245,8 +312,8 @@ fn save(conn: &Connection, r: &NewRecord) -> rusqlite::Result<SaveOutcome> {
             )
             .optional()?;
         if let Some((id, body, size)) = latest
-            && body == text
-            && (!was_cut || size == bytes as i64)
+            && body == p.text
+            && (!p.cut || size == p.bytes)
         {
             return Ok(Saved(id));
         }
@@ -256,8 +323,8 @@ fn save(conn: &Connection, r: &NewRecord) -> rusqlite::Result<SaveOutcome> {
             .filter(|t| is_time(t))
             .unwrap_or_else(time::now);
     conn.execute(
-        "INSERT INTO records (project, task, kind, ts, role, level, session, branch, body, bytes, cut, redacted)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        "INSERT INTO records (project, task, kind, ts, role, level, session, branch, body, bytes, cut, redacted, sent_key)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             r.project,
             task,
@@ -265,12 +332,13 @@ fn save(conn: &Connection, r: &NewRecord) -> rusqlite::Result<SaveOutcome> {
             ts,
             role,
             level,
-            label(r.session.as_deref()),
-            label(branch),
-            text,
-            bytes as i64,
-            was_cut,
-            redacted as i64,
+            p.session,
+            p.branch,
+            p.text,
+            p.bytes,
+            p.cut,
+            p.redacted,
+            p.key,
         ],
     )?;
     Ok(Saved(conn.last_insert_rowid()))
@@ -396,7 +464,9 @@ impl SqliteStore {
                 level: None,
                 session: None,
                 ts,
+                key: None,
             };
+            let prepared = prepare(&record);
             let mut conn = self.lock();
             conn.pragma_update(None, "secure_delete", "ON")?;
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -412,7 +482,7 @@ impl SqliteStore {
                 report.already.push(name);
                 continue;
             }
-            match save(&tx, &record)? {
+            match save(&tx, &record, &prepared)? {
                 SaveOutcome::Saved(_) => {
                     tx.commit()?;
                     report.imported.push(name);
@@ -435,11 +505,12 @@ impl SqliteStore {
 
 impl RecordStore for SqliteStore {
     fn save_record(&self, record: NewRecord) -> Result<SaveOutcome> {
+        let prepared = prepare(&record);
         let mut conn = self.lock();
         // Whatever SQLite moves or frees while writing is zeroed, so a deletion leaves no copy.
         conn.pragma_update(None, "secure_delete", "ON")?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let outcome = save(&tx, &record)?;
+        let outcome = save(&tx, &record, &prepared)?;
         tx.commit()?;
         Ok(outcome)
     }
@@ -529,12 +600,19 @@ impl RecordStore for SqliteStore {
     }
 
     fn delete_task_records(&self, project: &str, task: &str) -> Result<usize> {
-        let conn = self.lock();
+        let mut conn = self.lock();
         conn.pragma_update(None, "secure_delete", "ON")?;
-        let n = conn.execute(
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let n = tx.execute(
             "DELETE FROM records WHERE project = ?1 AND task = ?2",
             params![project, task],
         )?;
+        // Written when there was nothing to delete too: a record may still be on its way.
+        tx.execute(
+            "INSERT OR REPLACE INTO record_deletions (project, task, at) VALUES (?1, ?2, ?3)",
+            params![project, task, time::now()],
+        )?;
+        tx.commit()?;
         // Empties the write-ahead log, which still holds the text. Another reader can be in
         // the way; the next checkpoint does it then.
         let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
